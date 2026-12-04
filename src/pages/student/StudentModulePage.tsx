@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
@@ -32,12 +32,37 @@ import type {
   StudentProfile,
 } from '../../types/programme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
-import { StudentAnnouncementsSection } from './StudentAnnouncementsSection';
-import { StudentAttendanceSection } from './StudentAttendanceSection';
-import { StudentClassesSection } from './StudentClassesSection';
-import { StudentHomeSection } from './StudentHomeSection';
-import { StudentNotificationsSection } from './StudentNotificationsSection';
-import { StudentProfileSection } from './StudentProfileSection';
+
+const StudentAnnouncementsSection = lazy(() =>
+  import('./StudentAnnouncementsSection').then((m) => ({
+    default: m.StudentAnnouncementsSection,
+  }))
+);
+const StudentAttendanceSection = lazy(() =>
+  import('./StudentAttendanceSection').then((m) => ({
+    default: m.StudentAttendanceSection,
+  }))
+);
+const StudentClassesSection = lazy(() =>
+  import('./StudentClassesSection').then((m) => ({
+    default: m.StudentClassesSection,
+  }))
+);
+const StudentHomeSection = lazy(() =>
+  import('./StudentHomeSection').then((m) => ({
+    default: m.StudentHomeSection,
+  }))
+);
+const StudentNotificationsSection = lazy(() =>
+  import('./StudentNotificationsSection').then((m) => ({
+    default: m.StudentNotificationsSection,
+  }))
+);
+const StudentProfileSection = lazy(() =>
+  import('./StudentProfileSection').then((m) => ({
+    default: m.StudentProfileSection,
+  }))
+);
 
 export type StudentSectionKey =
   | 'overview'
@@ -198,30 +223,41 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
           description="Please wait..."
           progress={profileProgress}
         />
-      ) : section === 'overview' ? (
-        <StudentHomeSection
-          profile={profile}
-          studentId={studentId}
-          classes={classes}
-          attendance={attendance}
-          announcements={announcements}
-          notifications={notifications}
-          liveClass={liveClass}
-        />
-      ) : section === 'classes' ? (
-        <StudentClassesSection classes={classes} attendance={attendance} />
-      ) : section === 'attendance' ? (
-        <StudentAttendanceSection
-          records={attendance}
-          classes={classes}
-          profile={profile}
-        />
-      ) : section === 'announcements' ? (
-        <StudentAnnouncementsSection announcements={announcements} />
-      ) : section === 'notifications' ? (
-        <StudentNotificationsSection notifications={notifications} />
       ) : (
-        <StudentProfileSection profile={profile} studentId={studentId} />
+        <Suspense
+          fallback={
+            <LoadingState
+              title={`Loading ${meta.sectionLabel}`}
+              description="Preparing section..."
+            />
+          }
+        >
+          {section === 'overview' ? (
+            <StudentHomeSection
+              profile={profile}
+              studentId={studentId}
+              classes={classes}
+              attendance={attendance}
+              announcements={announcements}
+              notifications={notifications}
+              liveClass={liveClass}
+            />
+          ) : section === 'classes' ? (
+            <StudentClassesSection classes={classes} attendance={attendance} />
+          ) : section === 'attendance' ? (
+            <StudentAttendanceSection
+              records={attendance}
+              classes={classes}
+              profile={profile}
+            />
+          ) : section === 'announcements' ? (
+            <StudentAnnouncementsSection announcements={announcements} />
+          ) : section === 'notifications' ? (
+            <StudentNotificationsSection notifications={notifications} />
+          ) : (
+            <StudentProfileSection profile={profile} studentId={studentId} />
+          )}
+        </Suspense>
       )}
     </DashboardLayout>
   );

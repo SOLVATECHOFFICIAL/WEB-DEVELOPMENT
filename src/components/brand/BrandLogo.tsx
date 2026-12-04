@@ -26,6 +26,9 @@ export function BrandLogo({
       <img
         src={PROGRAMME_BRAND.logoSrc}
         alt={PROGRAMME_BRAND.logoAlt}
+        width={56}
+        height={56}
+        decoding="async"
         referrerPolicy="no-referrer"
         className={`${SIZE_CLASSES[size]} object-cover shrink-0 bg-[#102A43]`}
       />

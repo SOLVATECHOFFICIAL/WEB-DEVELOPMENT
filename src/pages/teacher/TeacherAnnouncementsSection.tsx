@@ -119,6 +119,7 @@ export function TeacherAnnouncementsSection({
 
   const handleSaveAnnouncement = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving) return;
     setFormError(null);
 
     if (!title.trim() || !body.trim()) {

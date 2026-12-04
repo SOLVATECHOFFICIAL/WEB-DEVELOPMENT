@@ -8,6 +8,7 @@ export const PROGRAMME_BRAND = {
 
 export const PUBLIC_NAV_LINKS = [
   { label: 'Overview', href: '/#overview' },
+  { label: 'About', href: '/about' },
   { label: 'Benefits', href: '/#benefits' },
   { label: 'How It Works', href: '/#how-it-works' },
   { label: 'Sign In', href: '/login' },

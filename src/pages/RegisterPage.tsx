@@ -3,6 +3,7 @@ import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { BrandLogo } from '../components/brand/BrandLogo';
+import { SeoHead } from '../components/seo/SeoHead';
 import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
 import {
   AlertBanner,
@@ -241,6 +242,7 @@ export function RegisterPage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submitting) return;
     setSubmitError(null);
 
     const personalErrors = validatePersonalSection(values);
@@ -330,6 +332,11 @@ export function RegisterPage() {
 
   return (
     <PublicLayout>
+      <SeoHead
+        title="Student Registration — WEBDEV"
+        description="Student registration portal for the WEBDEV Skill Acquisition Programme."
+        noIndex
+      />
       <section className="mx-auto max-w-3xl px-4 py-10 sm:px-6 sm:py-14">
         <div className="mb-8 flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3.5">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
@@ -37,14 +37,47 @@ import type {
   StudentProfile,
 } from '../../types/programme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
-import { TeacherAnnouncementsSection } from './TeacherAnnouncementsSection';
-import { TeacherAttendanceSection } from './TeacherAttendanceSection';
-import { TeacherClassesSection } from './TeacherClassesSection';
-import { TeacherNotificationsSection } from './TeacherNotificationsSection';
-import { TeacherOverviewSection } from './TeacherOverviewSection';
-import { TeacherParticipantsPanel } from './TeacherParticipantsPanel';
-import { TeacherReportsSection } from './TeacherReportsSection';
-import { TeacherSettingsPanel } from './TeacherSettingsPanel';
+
+const TeacherAnnouncementsSection = lazy(() =>
+  import('./TeacherAnnouncementsSection').then((m) => ({
+    default: m.TeacherAnnouncementsSection,
+  }))
+);
+const TeacherAttendanceSection = lazy(() =>
+  import('./TeacherAttendanceSection').then((m) => ({
+    default: m.TeacherAttendanceSection,
+  }))
+);
+const TeacherClassesSection = lazy(() =>
+  import('./TeacherClassesSection').then((m) => ({
+    default: m.TeacherClassesSection,
+  }))
+);
+const TeacherNotificationsSection = lazy(() =>
+  import('./TeacherNotificationsSection').then((m) => ({
+    default: m.TeacherNotificationsSection,
+  }))
+);
+const TeacherOverviewSection = lazy(() =>
+  import('./TeacherOverviewSection').then((m) => ({
+    default: m.TeacherOverviewSection,
+  }))
+);
+const TeacherParticipantsPanel = lazy(() =>
+  import('./TeacherParticipantsPanel').then((m) => ({
+    default: m.TeacherParticipantsPanel,
+  }))
+);
+const TeacherReportsSection = lazy(() =>
+  import('./TeacherReportsSection').then((m) => ({
+    default: m.TeacherReportsSection,
+  }))
+);
+const TeacherSettingsPanel = lazy(() =>
+  import('./TeacherSettingsPanel').then((m) => ({
+    default: m.TeacherSettingsPanel,
+  }))
+);
 
 export type TeacherSectionKey =
   | 'overview'
@@ -269,60 +302,71 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
           description="Please wait..."
           progress={progress}
         />
-      ) : section === 'overview' ? (
-        <TeacherOverviewSection
-          profiles={profiles}
-          classes={classes}
-          attendance={attendance}
-          announcements={announcements}
-          auditLogs={auditLogs}
-          settings={settings}
-          teacherSeatsFull={teacherSeatsFull || Boolean(settings?.teacherSeatsFull)}
-          teacherCount={teacherCount}
-          loading={false}
-        />
-      ) : section === 'participants' ? (
-        <TeacherParticipantsPanel
-          profiles={profiles}
-          auditLogs={auditLogs}
-          loading={false}
-        />
-      ) : section === 'classes' ? (
-        <TeacherClassesSection
-          classes={classes}
-          attendance={attendance}
-          attendanceCodes={attendanceCodes}
-          settings={settings}
-          loading={false}
-        />
-      ) : section === 'attendance' ? (
-        <TeacherAttendanceSection
-          attendance={attendance}
-          attendanceCodes={attendanceCodes}
-          classes={classes}
-          profiles={profiles}
-          loading={false}
-        />
-      ) : section === 'announcements' ? (
-        <TeacherAnnouncementsSection
-          announcements={announcements}
-          loading={false}
-        />
-      ) : section === 'notifications' ? (
-        <TeacherNotificationsSection
-          notifications={notifications}
-          loading={false}
-        />
-      ) : section === 'reports' ? (
-        <TeacherReportsSection
-          profiles={profiles}
-          classes={classes}
-          attendance={attendance}
-          teacherCount={teacherCount}
-          loading={false}
-        />
       ) : (
-        <TeacherSettingsPanel sharedSettings={settings} />
+        <Suspense
+          fallback={
+            <LoadingState
+              title={`Loading ${meta.sectionLabel}`}
+              description="Preparing workspace..."
+            />
+          }
+        >
+          {section === 'overview' ? (
+            <TeacherOverviewSection
+              profiles={profiles}
+              classes={classes}
+              attendance={attendance}
+              announcements={announcements}
+              auditLogs={auditLogs}
+              settings={settings}
+              teacherSeatsFull={teacherSeatsFull || Boolean(settings?.teacherSeatsFull)}
+              teacherCount={teacherCount}
+              loading={false}
+            />
+          ) : section === 'participants' ? (
+            <TeacherParticipantsPanel
+              profiles={profiles}
+              auditLogs={auditLogs}
+              loading={false}
+            />
+          ) : section === 'classes' ? (
+            <TeacherClassesSection
+              classes={classes}
+              attendance={attendance}
+              attendanceCodes={attendanceCodes}
+              settings={settings}
+              loading={false}
+            />
+          ) : section === 'attendance' ? (
+            <TeacherAttendanceSection
+              attendance={attendance}
+              attendanceCodes={attendanceCodes}
+              classes={classes}
+              profiles={profiles}
+              loading={false}
+            />
+          ) : section === 'announcements' ? (
+            <TeacherAnnouncementsSection
+              announcements={announcements}
+              loading={false}
+            />
+          ) : section === 'notifications' ? (
+            <TeacherNotificationsSection
+              notifications={notifications}
+              loading={false}
+            />
+          ) : section === 'reports' ? (
+            <TeacherReportsSection
+              profiles={profiles}
+              classes={classes}
+              attendance={attendance}
+              teacherCount={teacherCount}
+              loading={false}
+            />
+          ) : (
+            <TeacherSettingsPanel sharedSettings={settings} />
+          )}
+        </Suspense>
       )}
     </DashboardLayout>
   );

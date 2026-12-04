@@ -60,6 +60,9 @@ function LogoFillPlane({
           <img
             src={PROGRAMME_BRAND.logoSrc}
             alt=""
+            width={28}
+            height={28}
+            decoding="async"
             referrerPolicy="no-referrer"
             className="block h-full w-full object-cover"
           />

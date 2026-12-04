@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { PublicLayout } from '../../components/layout/PublicLayout';
 import { BrandLogo } from '../../components/brand/BrandLogo';
+import { SeoHead } from '../../components/seo/SeoHead';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
 import {
   AlertBanner,
@@ -49,6 +50,7 @@ export function TeacherLoginPage() {
   }
 
   const handleTeacherGoogleLogin = async () => {
+    if (submitting) return;
     setFeedback(null);
 
     if (!firebaseConfigured) {
@@ -74,6 +76,11 @@ export function TeacherLoginPage() {
 
   return (
     <PublicLayout>
+      <SeoHead
+        title="Instructor Sign In — WEBDEV"
+        description="Authorized instructor portal access for WEBDEV."
+        noIndex
+      />
       <section className="mx-auto max-w-md px-4 py-10 sm:px-6 sm:py-16">
         <div className="mb-6 flex flex-col items-center text-center">
           <BrandLogo to="" size="lg" showWordmark={false} />

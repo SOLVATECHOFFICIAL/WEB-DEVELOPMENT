@@ -156,6 +156,7 @@ export function TeacherSettingsPanel({
 
   const handleSavePreferences = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (savingPrefs) return;
     setSavingPrefs(true);
     setError(null);
     try {

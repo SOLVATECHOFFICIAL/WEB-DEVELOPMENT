@@ -187,6 +187,7 @@ export function StudentCheckInModal({
   };
 
   const handlePhysicalMarkAttendance = async () => {
+    if (submitting) return;
     setErrorMsg(null);
     setSuccessMsg(null);
     setLastAccuracyMeters(null);
@@ -246,6 +247,7 @@ export function StudentCheckInModal({
 
   const handleOnlineCodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 

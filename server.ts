@@ -84,6 +84,26 @@ async function startServer() {
 
   app.use(express.json());
 
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+
+    const p = req.path;
+    if (
+      p.startsWith('/api/') ||
+      p === '/student' ||
+      p.startsWith('/student/') ||
+      p === '/teacher' ||
+      p.startsWith('/teacher/') ||
+      p === '/account-status' ||
+      p === '/register'
+    ) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+    next();
+  });
+
   app.post('/api/auth/verify-teacher', async (req, res) => {
     const idToken = extractBearerToken(req.headers.authorization);
     if (!idToken) {

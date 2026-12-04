@@ -10,6 +10,12 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
+import {
+  DEFAULT_SOCIAL_DESCRIPTION,
+  DEFAULT_SOCIAL_TITLE,
+  SeoHead,
+} from '../components/seo/SeoHead';
+import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
 import { Card } from '../components/ui/Card';
 import { PROGRAMME_TRACKS } from '../constants/academicCatalogue';
 import { PROGRAMME_BRAND } from '../constants/programme';
@@ -81,6 +87,11 @@ export function LandingPage() {
 
   return (
     <PublicLayout>
+      <SeoHead
+        title={DEFAULT_SOCIAL_TITLE}
+        description={DEFAULT_SOCIAL_DESCRIPTION}
+        canonicalPath="/"
+      />
       {/* Hero */}
       <section id="overview" className="border-b border-[#E2E8F0] bg-white">
         <div className="mx-auto grid max-w-6xl items-stretch gap-10 px-4 py-12 sm:px-6 lg:grid-cols-12 lg:py-20">
@@ -119,6 +130,9 @@ export function LandingPage() {
                 <img
                   src={PROGRAMME_BRAND.logoSrc}
                   alt={PROGRAMME_BRAND.logoAlt}
+                  width={56}
+                  height={56}
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="h-14 w-14 rounded-xl object-cover bg-[#102A43]"
                 />
@@ -273,6 +287,7 @@ export function LandingPage() {
             >
               Sign In
             </Link>
+            <ShareWebsiteButton variant="dark" size="md" />
           </div>
         </div>
       </section>

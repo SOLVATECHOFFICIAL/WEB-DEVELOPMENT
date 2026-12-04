@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { MailCheck, RefreshCw } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { BrandLogo } from '../components/brand/BrandLogo';
+import { SeoHead } from '../components/seo/SeoHead';
 import {
   AlertBanner,
   AppLoadingScreen,
@@ -148,6 +149,11 @@ export function AccountStatusPage() {
 
   return (
     <PublicLayout>
+      <SeoHead
+        title="Account Status — WEBDEV"
+        description="Student account verification and approval portal."
+        noIndex
+      />
       <section className="mx-auto max-w-lg px-4 py-12 sm:px-6 sm:py-16">
         <div className="mb-6 flex flex-col items-center text-center">
           <BrandLogo to="" size="lg" showWordmark={false} />

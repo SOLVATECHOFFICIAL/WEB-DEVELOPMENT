@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
+import { SeoHead } from '../seo/SeoHead';
 import { STUDENT_NAV_ITEMS, TEACHER_NAV_ITEMS } from '../../constants/programme';
 import { useAuth } from '../../context/authContext';
 import type { UserRole } from '../../types/programme';
@@ -186,6 +187,17 @@ export function DashboardLayout({
 
   return (
     <div className="flex min-h-screen bg-[#F8FAFC] text-[#172033]">
+      <SeoHead
+        title={`${sectionLabel} · ${roleLabel} · WEBDEV`}
+        description="Authenticated WEBDEV portal workspace."
+        noIndex
+      />
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#2563EB] focus:px-4 focus:py-2.5 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       <aside className="hidden w-64 shrink-0 border-r border-[#E2E8F0] bg-white lg:block">
         <div className="sticky top-0 h-screen">{renderSidebarContent()}</div>
       </aside>
@@ -308,7 +320,11 @@ export function DashboardLayout({
           </div>
         </header>
 
-        <main className="flex-1 px-4 pt-5 pb-24 sm:px-6 lg:px-8 lg:py-7">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 px-4 pt-5 pb-24 focus:outline-none sm:px-6 lg:px-8 lg:py-7"
+        >
           <div
             key={location.pathname}
             className="animate-webdev-page mx-auto max-w-6xl space-y-6"

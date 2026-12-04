@@ -62,6 +62,7 @@ export function StudentProfileSection({
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving) return;
     setError(null);
 
     const firstName = form.firstName.trim();

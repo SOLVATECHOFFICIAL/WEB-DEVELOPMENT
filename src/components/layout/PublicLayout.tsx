@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
+import { ShareWebsiteButton } from '../common/ShareWebsiteButton';
 import { PROGRAMME_BRAND, PUBLIC_NAV_LINKS } from '../../constants/programme';
 import { useRegistrationStatus } from '../../hooks/useRegistrationStatus';
 
@@ -23,15 +24,27 @@ export function PublicLayout({ children }: PublicLayoutProps) {
 
   const renderNavLink = (item: (typeof PUBLIC_NAV_LINKS)[number], mobile = false) => {
     const isRouteLink = !item.href.startsWith('/#');
+    const isCurrent = isRouteLink
+      ? location.pathname === item.href
+      : location.pathname === '/' && location.hash === item.href.slice(1);
     const baseClasses = mobile
-      ? 'flex min-h-[44px] items-center rounded-lg px-3.5 text-sm font-medium text-[#172033] hover:bg-[#EFF6FF] hover:text-[#2563EB]'
-      : 'text-sm font-medium text-[#64748B] hover:text-[#172033] transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:underline';
+      ? `flex min-h-[44px] items-center rounded-lg px-3.5 text-sm font-medium transition-colors ${
+          isCurrent
+            ? 'bg-[#EFF6FF] text-[#2563EB]'
+            : 'text-[#172033] hover:bg-[#EFF6FF] hover:text-[#2563EB]'
+        }`
+      : `text-sm font-medium transition-colors whitespace-nowrap shrink-0 underline-offset-4 hover:underline ${
+          isCurrent
+            ? 'text-[#2563EB]'
+            : 'text-[#64748B] hover:text-[#172033]'
+        }`;
 
     if (isRouteLink) {
       return (
         <Link
           key={item.href}
           to={item.href}
+          aria-current={isCurrent ? 'page' : undefined}
           onClick={() => setMobileMenuOpen(false)}
           className={baseClasses}
         >
@@ -41,22 +54,41 @@ export function PublicLayout({ children }: PublicLayoutProps) {
     }
 
     const hashTarget = item.href.slice(1);
-    const resolvedHref = location.pathname === '/' ? hashTarget : item.href;
+
+    if (location.pathname === '/') {
+      return (
+        <a
+          key={item.href}
+          href={hashTarget}
+          onClick={() => setMobileMenuOpen(false)}
+          className={baseClasses}
+        >
+          {item.label}
+        </a>
+      );
+    }
 
     return (
-      <a
+      <Link
         key={item.href}
-        href={resolvedHref}
+        to={item.href}
         onClick={() => setMobileMenuOpen(false)}
         className={baseClasses}
       >
         {item.label}
-      </a>
+      </Link>
     );
   };
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F8FAFC] text-[#172033]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#2563EB] focus:px-4 focus:py-2.5 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4 sm:h-16 sm:px-6">
           <BrandLogo to="/" size="md" />
@@ -106,7 +138,12 @@ export function PublicLayout({ children }: PublicLayoutProps) {
         ) : null}
       </header>
 
-      <main key={location.pathname} className="animate-webdev-page flex-1">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        key={location.pathname}
+        className="animate-webdev-page flex-1 focus:outline-none"
+      >
         {children}
       </main>
 
@@ -119,16 +156,19 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-[#64748B]">
-            <a href="/#overview" className="hover:text-[#172033] transition-colors">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-3 text-sm text-[#64748B]">
+            <Link to="/#overview" className="hover:text-[#172033] transition-colors">
               Overview
-            </a>
-            <a href="/#benefits" className="hover:text-[#172033] transition-colors">
+            </Link>
+            <Link to="/about" className="hover:text-[#172033] transition-colors">
+              About
+            </Link>
+            <Link to="/#benefits" className="hover:text-[#172033] transition-colors">
               Benefits
-            </a>
-            <a href="/#how-it-works" className="hover:text-[#172033] transition-colors">
+            </Link>
+            <Link to="/#how-it-works" className="hover:text-[#172033] transition-colors">
               How It Works
-            </a>
+            </Link>
             <Link
               to={registerTarget}
               state={registerState}
@@ -139,6 +179,7 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             <Link to="/login" className="hover:text-[#172033] transition-colors">
               Sign In
             </Link>
+            <ShareWebsiteButton variant="outline" size="sm" label="Share" />
           </div>
         </div>
         <div className="border-t border-[#E2E8F0] bg-[#F8FAFC]">
