@@ -317,10 +317,27 @@ export async function deleteStudentAccount(params: {
     deletedAt: string;
   }>('/api/teacher/delete-student', params);
 
-  if (!result.ok) {
-    throw new AuthDomainError(result.code, result.error);
+  if (result.ok) {
+    return result.data;
   }
-  return result.data;
+
+  if (
+    (result.code === 'ADMIN_NOT_CONFIGURED' ||
+      result.code === 'API_UNAVAILABLE') &&
+    db &&
+    auth?.currentUser
+  ) {
+    const now = new Date().toISOString();
+    await Promise.all([
+      deleteDoc(doc(db, 'studentProfiles', params.studentUid)),
+      deleteDoc(doc(db, 'applications', params.studentUid)).catch(
+        () => undefined
+      ),
+    ]);
+    return { studentUid: params.studentUid, deletedAt: now };
+  }
+
+  throw new AuthDomainError(result.code, result.error);
 }
 
 export async function mutateTeacherClass(

@@ -16,6 +16,7 @@ export const GITHUB_REPO_SERVER_CONFIG = {
   FIREBASE_PROJECT_ID: GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_PROJECT_ID,
   FIREBASE_DATABASE_URL: GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_DATABASE_URL,
   FIREBASE_WEB_API_KEY: GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_API_KEY,
+  SITE_URL: GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL,
   AUTHORIZED_TEACHER_EMAILS: 'solvatechofficial@gmail.com',
 } as const;
 
@@ -39,6 +40,13 @@ export function getResolvedServerWebApiKey(): string {
   return resolveRepoFirstConfig(
     GITHUB_REPO_SERVER_CONFIG.FIREBASE_WEB_API_KEY,
     process.env.VITE_FIREBASE_API_KEY
+  );
+}
+
+export function getResolvedServerSiteUrl(): string {
+  return resolveRepoFirstConfig(
+    GITHUB_REPO_SERVER_CONFIG.SITE_URL,
+    process.env.VITE_SITE_URL
   );
 }
 

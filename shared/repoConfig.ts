@@ -18,6 +18,7 @@ export const GITHUB_REPO_PUBLIC_CONFIG = {
   VITE_FIREBASE_APP_ID: '1:539783657589:web:08ca66c21b976a8bd1e03c',
   VITE_FIREBASE_MEASUREMENT_ID: '',
   VITE_FIREBASE_VAPID_KEY: '',
+  VITE_GOOGLE_SITE_VERIFICATION: '',
   VITE_SITE_URL: 'https://web-development-ivory-two.vercel.app',
 } as const;
 

@@ -7,7 +7,7 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
 import { normalizeEmail } from '../config/accessControl';
 import type { StudentAccountStatus, UserRole } from '../types/programme';
@@ -92,27 +92,81 @@ export async function updateTeacherSignupSetting(
   }
 
   const idToken = await auth.currentUser.getIdToken(true);
-  const response = await fetch('/api/teacher/signup-setting', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ teacherSignupEnabled }),
-  });
+  let parsed: {
+    ok: boolean;
+    data?: (TeacherSignupStatus & { updatedAt: string }) | null;
+    code?: string;
+    error?: string;
+  };
 
-  const parsed = await parseApiResponse<
-    TeacherSignupStatus & { updatedAt: string }
-  >(response);
+  try {
+    const response = await fetch('/api/teacher/signup-setting', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ teacherSignupEnabled }),
+    });
 
-  if (!parsed.ok || !parsed.data) {
-    throw new AuthDomainError(
-      parsed.code || 'teacher-setting-update-failed',
-      parsed.error || 'Failed to update teacher sign-up visibility.'
-    );
+    parsed = await parseApiResponse<
+      TeacherSignupStatus & { updatedAt: string }
+    >(response);
+  } catch {
+    parsed = {
+      ok: false,
+      code: 'API_UNAVAILABLE',
+      error: 'Teacher setting endpoint unavailable.',
+    };
   }
 
-  return parsed.data;
+  if (parsed.ok && parsed.data) {
+    return parsed.data;
+  }
+
+  if (
+    (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+      parsed.code === 'API_UNAVAILABLE') &&
+    db
+  ) {
+    const settingsRef = doc(db, 'applicationSettings', 'programme');
+    const existingSnap = await getDoc(settingsRef);
+    const seatsFull =
+      existingSnap.exists() && existingSnap.data()?.teacherSeatsFull === true;
+    if (seatsFull && teacherSignupEnabled) {
+      throw new AuthDomainError(
+        'TEACHER_LIMIT_REACHED',
+        'All 3 Teacher Admin accounts are already registered. Teacher sign-up cannot be re-enabled.'
+      );
+    }
+
+    const now = new Date().toISOString();
+    const nextValue = seatsFull ? false : Boolean(teacherSignupEnabled);
+    await setDoc(
+      settingsRef,
+      {
+        id: 'programme',
+        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+        teacherSignupEnabled: nextValue,
+        updatedAt: now,
+        updatedByUid: auth.currentUser.uid,
+      },
+      { merge: true }
+    );
+
+    return {
+      teacherSignupEnabled: nextValue,
+      seatsFull,
+      maxTeachers: 3,
+      adminConfigured: false,
+      updatedAt: now,
+    };
+  }
+
+  throw new AuthDomainError(
+    parsed.code || 'teacher-setting-update-failed',
+    parsed.error || 'Failed to update teacher sign-up visibility.'
+  );
 }
 
 export async function verifyTeacherAuthorization(

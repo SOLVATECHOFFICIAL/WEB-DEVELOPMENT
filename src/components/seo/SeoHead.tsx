@@ -1,5 +1,9 @@
 import { useEffect } from 'react';
 import {
+  GITHUB_REPO_PUBLIC_CONFIG,
+  resolveRepoFirstConfig,
+} from '../../../shared/repoConfig';
+import {
   DEFAULT_SOCIAL_DESCRIPTION,
   DEFAULT_SOCIAL_TITLE,
   getSiteBaseUrl,
@@ -150,9 +154,10 @@ export function SeoHead({
       socialTitle
     );
 
-    const verificationToken = (
-      import.meta.env.VITE_GOOGLE_SITE_VERIFICATION as string | undefined
-    )?.trim();
+    const verificationToken = resolveRepoFirstConfig(
+      GITHUB_REPO_PUBLIC_CONFIG.VITE_GOOGLE_SITE_VERIFICATION,
+      import.meta.env.VITE_GOOGLE_SITE_VERIFICATION
+    );
     if (verificationToken && !noIndex) {
       upsertMeta(
         'meta[name="google-site-verification"]',

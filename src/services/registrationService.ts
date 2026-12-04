@@ -14,8 +14,10 @@ import {
   orderBy,
   query,
   setDoc,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { findProgrammePlacement } from '../constants/academicCatalogue';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
 import { normalizeEmail } from '../config/accessControl';
 import type {
@@ -189,44 +191,149 @@ export async function submitStudentRegistration(
     await sendEmailVerification(credential.user);
     const idToken = await credential.user.getIdToken(true);
 
-    const response = await fetch('/api/registration/submit', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        firstName: input.firstName.trim(),
-        middleName: input.middleName?.trim() || '',
-        surname: input.surname.trim(),
-        whatsappNumber: input.whatsappNumber.trim(),
-        email: normalizedEmail,
-        collegeId: input.collegeId,
-        departmentId: input.departmentId,
-        programmeId: input.programmeId,
-      }),
-    });
+    let parsed: {
+      ok: boolean;
+      data?: { uid: string; accountStatus: string } | null;
+      code?: string;
+      error?: string;
+    };
 
-    const parsed = await parseApiResponse<{
-      uid: string;
-      accountStatus: string;
-    }>(response);
+    try {
+      const response = await fetch('/api/registration/submit', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          firstName: input.firstName.trim(),
+          middleName: input.middleName?.trim() || '',
+          surname: input.surname.trim(),
+          whatsappNumber: input.whatsappNumber.trim(),
+          email: normalizedEmail,
+          collegeId: input.collegeId,
+          departmentId: input.departmentId,
+          programmeId: input.programmeId,
+        }),
+      });
 
-    if (!parsed.ok || !parsed.data) {
-      // Roll back newly created Firebase Auth user so orphaned unbacked accounts are not left behind
-      try {
-        await deleteUser(credential.user);
-      } catch {
-        // Best-effort cleanup
-      }
-      throw new AuthDomainError(
-        parsed.code || 'registration-submit-failed',
-        parsed.error ||
-          'Unable to submit your registration right now. Please try again.'
-      );
+      parsed = await parseApiResponse<{
+        uid: string;
+        accountStatus: string;
+      }>(response);
+    } catch {
+      parsed = {
+        ok: false,
+        code: 'API_UNAVAILABLE',
+        error: 'Registration endpoint unavailable.',
+      };
     }
 
-    return parsed.data;
+    if (parsed.ok && parsed.data) {
+      return parsed.data;
+    }
+
+    if (
+      (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+        parsed.code === 'API_UNAVAILABLE') &&
+      db
+    ) {
+      const placement = findProgrammePlacement(
+        input.collegeId,
+        input.departmentId,
+        input.programmeId
+      );
+      if (!placement) {
+        throw new AuthDomainError(
+          'INVALID_CATALOGUE_SELECTION',
+          'Select a valid college, department, and programme from the academic catalogue.'
+        );
+      }
+
+      const uid = credential.user.uid;
+      const now = new Date().toISOString();
+      const initialStatus = credential.user.emailVerified
+        ? 'AWAITING_APPROVAL'
+        : 'EMAIL_VERIFICATION_PENDING';
+      const firstName = input.firstName.trim();
+      const middleName = input.middleName?.trim() || '';
+      const surname = input.surname.trim();
+      const whatsappNumber = input.whatsappNumber.trim();
+      const academicPayload = {
+        collegeId: placement.college.id,
+        collegeCode: placement.college.code,
+        collegeName: placement.college.name,
+        departmentId: placement.department.id,
+        departmentName: placement.department.name,
+        programmeId: placement.programme.id,
+        programmeName: placement.programme.name,
+        qualificationType: placement.programme.qualificationType,
+        ...(placement.programme.metadata
+          ? { placementMetadata: placement.programme.metadata }
+          : {}),
+      };
+
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'users', uid),
+        {
+          uid,
+          email: normalizedEmail,
+          normalizedEmail,
+          displayName: fullName,
+          role: 'STUDENT',
+          accountStatus: initialStatus,
+          emailVerified: Boolean(credential.user.emailVerified),
+          createdAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      batch.set(doc(db, 'studentProfiles', uid), {
+        uid,
+        firstName,
+        middleName,
+        surname,
+        fullName,
+        whatsappNumber,
+        email: normalizedEmail,
+        normalizedEmail,
+        academic: academicPayload,
+        accountStatus: initialStatus,
+        createdAt: now,
+        updatedAt: now,
+      });
+      batch.set(doc(db, 'applications', uid), {
+        id: uid,
+        studentUid: uid,
+        firstName,
+        middleName,
+        surname,
+        fullName,
+        whatsappNumber,
+        email: normalizedEmail,
+        normalizedEmail,
+        academic: academicPayload,
+        status: initialStatus,
+        submittedAt: now,
+        updatedAt: now,
+      });
+      await batch.commit();
+
+      return { uid, accountStatus: initialStatus };
+    }
+
+    // Roll back newly created Firebase Auth user so orphaned unbacked accounts are not left behind
+    try {
+      await deleteUser(credential.user);
+    } catch {
+      // Best-effort cleanup
+    }
+    throw new AuthDomainError(
+      parsed.code || 'registration-submit-failed',
+      parsed.error ||
+        'Unable to submit your registration right now. Please try again.'
+    );
   } catch (error) {
     if (error instanceof AuthDomainError) {
       throw error;
@@ -287,29 +394,255 @@ export async function submitTeacherDecision(params: {
   }
 
   const idToken = await auth.currentUser.getIdToken(true);
-  const response = await fetch('/api/teacher/decision', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(params),
-  });
+  let parsed: {
+    ok: boolean;
+    data?: {
+      studentUid: string;
+      accountStatus: string;
+      studentId?: string;
+    } | null;
+    code?: string;
+    error?: string;
+  };
 
-  const parsed = await parseApiResponse<{
-    studentUid: string;
-    accountStatus: string;
-    studentId?: string;
-  }>(response);
+  try {
+    const response = await fetch('/api/teacher/decision', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(params),
+    });
 
-  if (!parsed.ok || !parsed.data) {
-    throw new AuthDomainError(
-      parsed.code || 'decision-failed',
-      parsed.error || 'Failed to process administrative decision.'
-    );
+    parsed = await parseApiResponse<{
+      studentUid: string;
+      accountStatus: string;
+      studentId?: string;
+    }>(response);
+  } catch {
+    parsed = {
+      ok: false,
+      code: 'API_UNAVAILABLE',
+      error: 'Decision endpoint unavailable.',
+    };
   }
 
-  return parsed.data;
+  if (parsed.ok && parsed.data) {
+    return parsed.data;
+  }
+
+  if (
+    (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+      parsed.code === 'API_UNAVAILABLE') &&
+    db
+  ) {
+    const studentRef = doc(db, 'studentProfiles', params.studentUid);
+    const userRef = doc(db, 'users', params.studentUid);
+    const appRef = doc(db, 'applications', params.studentUid);
+
+    const [studentSnap, appSnap] = await Promise.all([
+      getDoc(studentRef),
+      getDoc(appRef),
+    ]);
+
+    if (!studentSnap.exists()) {
+      throw new AuthDomainError(
+        'STUDENT_NOT_FOUND',
+        'Student profile record was not found.'
+      );
+    }
+
+    const studentData = studentSnap.data() as StudentProfile;
+    const currentStatus = studentData.accountStatus;
+    const reason = (params.reason || '').trim();
+
+    if (
+      (params.action === 'REJECT' ||
+        params.action === 'REVERSE_REJECTION' ||
+        params.action === 'SUSPEND') &&
+      reason.length < 3
+    ) {
+      throw new AuthDomainError(
+        'REASON_REQUIRED',
+        'Provide a clear administrative reason for this action.'
+      );
+    }
+
+    let nextStatus = currentStatus;
+    let assignedStudentId = studentData.studentId;
+
+    switch (params.action) {
+      case 'APPROVE': {
+        if (currentStatus !== 'AWAITING_APPROVAL') {
+          throw new AuthDomainError(
+            'INVALID_TRANSITION',
+            'Only applications awaiting approval after email verification can be approved directly.'
+          );
+        }
+        nextStatus = 'APPROVED';
+        if (!assignedStudentId) {
+          const allStudentsSnap = await getDocs(collection(db, 'studentProfiles'));
+          let maxSequence = 0;
+          for (const docSnap of allStudentsSnap.docs) {
+            const idVal = docSnap.data()?.studentId;
+            if (typeof idVal === 'string') {
+              const match = /^WEBDEV-(\d+)$/i.exec(idVal.trim());
+              if (match) {
+                const num = Number(match[1]);
+                if (Number.isFinite(num) && num > maxSequence) {
+                  maxSequence = num;
+                }
+              }
+            }
+          }
+          assignedStudentId = `WEBDEV-${String(maxSequence + 1).padStart(5, '0')}`;
+        }
+        break;
+      }
+      case 'REJECT':
+        if (currentStatus !== 'AWAITING_APPROVAL') {
+          throw new AuthDomainError(
+            'INVALID_TRANSITION',
+            'Only applications awaiting approval can be rejected.'
+          );
+        }
+        nextStatus = 'REJECTED';
+        break;
+      case 'REVERSE_REJECTION':
+        if (currentStatus !== 'REJECTED') {
+          throw new AuthDomainError(
+            'INVALID_TRANSITION',
+            'Only rejected applications can undergo rejection reversal.'
+          );
+        }
+        nextStatus = 'AWAITING_APPROVAL';
+        break;
+      case 'SUSPEND':
+        if (currentStatus !== 'APPROVED') {
+          throw new AuthDomainError(
+            'INVALID_TRANSITION',
+            'Only approved student participants can be suspended.'
+          );
+        }
+        nextStatus = 'SUSPENDED';
+        break;
+      case 'RESTORE':
+        if (currentStatus !== 'SUSPENDED') {
+          throw new AuthDomainError(
+            'INVALID_TRANSITION',
+            'Only suspended student accounts can be restored.'
+          );
+        }
+        nextStatus = 'APPROVED';
+        break;
+    }
+
+    const now = new Date().toISOString();
+    const statusReasonValue =
+      params.action === 'APPROVE' || params.action === 'RESTORE' ? '' : reason;
+
+    const batch = writeBatch(db);
+    batch.set(
+      studentRef,
+      {
+        accountStatus: nextStatus,
+        ...(assignedStudentId ? { studentId: assignedStudentId } : {}),
+        statusReason: statusReasonValue,
+        reviewedByUid: auth.currentUser.uid,
+        reviewedAt: now,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    batch.set(
+      userRef,
+      {
+        accountStatus: nextStatus,
+        ...(assignedStudentId ? { studentId: assignedStudentId } : {}),
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    if (appSnap.exists()) {
+      batch.set(
+        appRef,
+        {
+          status: nextStatus,
+          ...(assignedStudentId ? { studentId: assignedStudentId } : {}),
+          reviewNotes: statusReasonValue,
+          reviewedByUid: auth.currentUser.uid,
+          reviewedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
+
+    const noteRef = doc(collection(db, 'notifications'));
+    const statusNotificationCopy: Record<
+      TeacherDecisionAction,
+      { title: string; body: string; route: string }
+    > = {
+      APPROVE: {
+        title: 'Application Approved — Welcome to WEBDEV',
+        body: assignedStudentId
+          ? `Your WEBDEV account is now active. Assigned Student ID: ${assignedStudentId}.`
+          : 'Your WEBDEV student application has been approved.',
+        route: '/student',
+      },
+      REJECT: {
+        title: 'Application Decision Update',
+        body: reason
+          ? `Your WEBDEV application was not approved. Reason: ${reason}`
+          : 'Your WEBDEV application was not approved.',
+        route: '/account-status',
+      },
+      REVERSE_REJECTION: {
+        title: 'Application Returned to Review',
+        body: 'An instructor reversed your previous rejection. Your application is awaiting approval.',
+        route: '/account-status',
+      },
+      SUSPEND: {
+        title: 'Account Access Suspended',
+        body: reason
+          ? `Your WEBDEV account has been suspended. Reason: ${reason}`
+          : 'Your WEBDEV account has been suspended.',
+        route: '/account-status',
+      },
+      RESTORE: {
+        title: 'Account Access Restored',
+        body: 'Your WEBDEV participant access has been restored.',
+        route: '/student',
+      },
+    };
+    const info = statusNotificationCopy[params.action];
+    batch.set(noteRef, {
+      id: noteRef.id,
+      userId: params.studentUid,
+      title: info.title,
+      body: info.body,
+      category: 'application',
+      eventType: `application_${params.action.toLowerCase()}`,
+      actionRoute: info.route,
+      dedupeKey: `app_decision_${params.action}_${params.studentUid}_${now}`,
+      read: false,
+      createdAt: now,
+    });
+
+    await batch.commit();
+
+    return {
+      studentUid: params.studentUid,
+      accountStatus: nextStatus,
+      studentId: assignedStudentId,
+    };
+  }
+
+  throw new AuthDomainError(
+    parsed.code || 'decision-failed',
+    parsed.error || 'Failed to process administrative decision.'
+  );
 }
 
 export async function updateRegistrationSetting(

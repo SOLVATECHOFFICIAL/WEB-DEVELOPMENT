@@ -268,24 +268,35 @@ export function LoginPage() {
             </Button>
           </form>
 
-          <div className="mt-6 border-t border-[#E2E8F0] pt-5 text-center text-xs text-[#64748B]">
-            <span>New student? </span>
-            {!regStatusLoading && registrationOpen ? (
+          <div className="mt-6 space-y-2.5 border-t border-[#E2E8F0] pt-5 text-center text-xs text-[#64748B]">
+            <div>
+              <span>New student? </span>
+              {!regStatusLoading && registrationOpen ? (
+                <Link
+                  to="/register"
+                  className="font-medium text-[#2563EB] hover:underline"
+                >
+                  Create an account
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowClosedNoticeFromClick(true)}
+                  className="font-medium text-[#2563EB] hover:underline cursor-pointer"
+                >
+                  Create an account
+                </button>
+              )}
+            </div>
+            <div>
+              <span>Programme instructor? </span>
               <Link
-                to="/register"
-                className="font-medium text-[#2563EB] hover:underline"
+                to="/teacher/login"
+                className="font-medium text-[#102A43] hover:text-[#2563EB] hover:underline"
               >
-                Create an account
+                Instructor Sign In
               </Link>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowClosedNoticeFromClick(true)}
-                className="font-medium text-[#2563EB] hover:underline cursor-pointer"
-              >
-                Create an account
-              </button>
-            )}
+            </div>
           </div>
 
           {teacherSignupVisible ? (

@@ -52,7 +52,6 @@ export function TeacherSettingsPanel({
   };
   const [teacherSignupEnabled, setTeacherSignupEnabled] = useState(false);
   const [teacherSeatsFull, setTeacherSeatsFull] = useState(false);
-  const [adminConfigured, setAdminConfigured] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [confirmRegOpen, setConfirmRegOpen] = useState(false);
@@ -132,12 +131,6 @@ export function TeacherSettingsPanel({
         setRegistrationOpen(regStatus.registrationOpen);
         setTeacherSignupEnabled(teacherStatus.teacherSignupEnabled);
         setTeacherSeatsFull(teacherStatus.seatsFull);
-        const configured =
-          regStatus.adminConfigured || teacherStatus.adminConfigured;
-        setAdminConfigured(configured);
-        if (!configured) {
-          console.warn('WEBDEV admin service credentials are not configured in this environment.');
-        }
       } catch (err) {
         if (active) {
           setError(getReadableAuthError(err));
@@ -257,14 +250,6 @@ export function TeacherSettingsPanel({
 
   return (
     <div className="space-y-6">
-      {!adminConfigured ? (
-        <AlertBanner
-          tone="warning"
-          title="Environment Setup Incomplete"
-          message="Administrative actions are temporarily unavailable in this environment. Contact your system administrator."
-        />
-      ) : null}
-
       {error ? <AlertBanner tone="error" message={error} /> : null}
 
       <SectionCard

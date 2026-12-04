@@ -6,15 +6,15 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import {
   GITHUB_REPO_PUBLIC_CONFIG,
-  resolveEnvThenRepoConfig,
+  resolveRepoFirstConfig,
 } from './shared/repoConfig.ts';
 
 const DEFAULT_SITE_URL = GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL;
 
 function resolveBuildSiteUrl(): string {
-  const raw = resolveEnvThenRepoConfig(
-    [process.env.VITE_SITE_URL],
-    DEFAULT_SITE_URL
+  const raw = resolveRepoFirstConfig(
+    DEFAULT_SITE_URL,
+    process.env.VITE_SITE_URL
   ).replace(/\/+$/, '');
   if (!raw) return DEFAULT_SITE_URL;
   return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
@@ -35,7 +35,10 @@ function siteSeoPlugin(): Plugin {
         updated = updated.split(DEFAULT_SITE_URL).join(siteUrl);
       }
 
-      const token = process.env.VITE_GOOGLE_SITE_VERIFICATION?.trim();
+      const token = resolveRepoFirstConfig(
+        GITHUB_REPO_PUBLIC_CONFIG.VITE_GOOGLE_SITE_VERIFICATION,
+        process.env.VITE_GOOGLE_SITE_VERIFICATION
+      );
       if (!token) return updated;
       const safeToken = token.replace(/[^A-Za-z0-9_-]/g, '');
       if (!safeToken) return updated;

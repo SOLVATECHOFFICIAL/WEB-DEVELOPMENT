@@ -1,6 +1,7 @@
 import {
   GITHUB_REPO_PUBLIC_CONFIG,
   normalizeConfigString,
+  resolveRepoFirstConfig,
 } from '../../shared/repoConfig';
 
 const FALLBACK_SITE_URL = GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL;
@@ -12,9 +13,12 @@ function normalizeBaseUrl(raw?: string): string {
 }
 
 export function getSiteBaseUrl(): string {
-  const envUrl = normalizeConfigString(import.meta.env.VITE_SITE_URL);
-  if (envUrl.length > 0) {
-    return normalizeBaseUrl(envUrl);
+  const configuredUrl = resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL,
+    import.meta.env.VITE_SITE_URL
+  );
+  if (configuredUrl.length > 0) {
+    return normalizeBaseUrl(configuredUrl);
   }
   if (typeof window !== 'undefined') {
     const { origin, hostname } = window.location;

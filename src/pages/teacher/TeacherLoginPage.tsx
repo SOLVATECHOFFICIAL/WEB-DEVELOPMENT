@@ -84,7 +84,10 @@ export function TeacherLoginPage() {
       <section className="mx-auto max-w-md px-4 py-10 sm:px-6 sm:py-16">
         <div className="mb-6 flex flex-col items-center text-center">
           <BrandLogo to="" size="lg" showWordmark={false} />
-          <h1 className="font-display mt-4 text-2xl font-bold tracking-tight text-[#102A43] sm:text-3xl">
+          <p className="mt-4 text-xs font-semibold uppercase tracking-[0.08em] text-[#2563EB]">
+            Instructor Administration
+          </p>
+          <h1 className="font-display mt-1.5 text-2xl font-bold tracking-tight text-[#102A43] sm:text-3xl">
             Instructor Sign In
           </h1>
           <p className="mt-1.5 text-sm text-[#64748B]">
@@ -97,7 +100,7 @@ export function TeacherLoginPage() {
         </div>
 
         <Card padding="lg" className="space-y-5">
-          <div className="flex items-start gap-3 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] p-3.5 text-xs leading-relaxed text-[#1E40AF]">
+          <div className="flex items-start gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs leading-relaxed text-[#475569]">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" aria-hidden="true" />
             <span>
               Access is restricted to authorized WEBDEV Teacher Admins.
