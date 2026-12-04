@@ -1,0 +1,474 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Lock, LockOpen, MapPin, ShieldCheck } from 'lucide-react';
+import {
+  AlertBanner,
+  Button,
+  ConfirmDialog,
+  FormInput,
+  FormSelect,
+  LoadingState,
+  SectionCard,
+  StatusBadge,
+} from '../../components/ui';
+import { PROGRAMME_BRAND } from '../../constants/programme';
+import { useToast } from '../../context/toastContext';
+import { useSmoothLoading } from '../../hooks/useSmoothLoading';
+import {
+  fetchTeacherSignupStatus,
+  updateTeacherSignupSetting,
+} from '../../services/authService';
+import {
+  fetchRegistrationStatus,
+  updateRegistrationSetting,
+} from '../../services/registrationService';
+import { updateProgrammePreferences } from '../../services/teacherService';
+import type { ApplicationSettings } from '../../types/programme';
+import { getReadableAuthError } from '../../utils/firebaseErrors';
+
+export function TeacherSettingsPanel({
+  sharedSettings,
+}: {
+  sharedSettings?: ApplicationSettings | null;
+}) {
+  const { showToast } = useToast();
+  const [loading, setLoading] = useState(true);
+  const { showLoader, progress } = useSmoothLoading(loading);
+  const [registrationOpen, setRegistrationOpen] = useState(true);
+  const [teacherSignupEnabled, setTeacherSignupEnabled] = useState(false);
+  const [teacherSeatsFull, setTeacherSeatsFull] = useState(false);
+  const [adminConfigured, setAdminConfigured] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [confirmRegOpen, setConfirmRegOpen] = useState(false);
+  const [updatingReg, setUpdatingReg] = useState(false);
+
+  const [confirmTeacherOpen, setConfirmTeacherOpen] = useState(false);
+  const [updatingTeacher, setUpdatingTeacher] = useState(false);
+
+  // Permitted programme preferences (attendance type & physical location)
+  const [prefsDraft, setPrefsDraft] = useState<{
+    defaultAttendanceType?: 'physical' | 'online';
+    physicalLocationName?: string;
+    physicalLocationAddress?: string;
+    defaultAttendanceWindowMinutes?: string;
+    supportContactEmail?: string;
+  }>({});
+  const [savingPrefs, setSavingPrefs] = useState(false);
+
+  const defaultAttendanceType: 'physical' | 'online' =
+    prefsDraft.defaultAttendanceType ??
+    (sharedSettings?.defaultAttendanceType === 'online' ? 'online' : 'physical');
+  const physicalLocationName =
+    prefsDraft.physicalLocationName ??
+    (sharedSettings?.physicalLocationName ?? '');
+  const physicalLocationAddress =
+    prefsDraft.physicalLocationAddress ??
+    (sharedSettings?.physicalLocationAddress ?? '');
+  const defaultAttendanceWindowMinutes =
+    prefsDraft.defaultAttendanceWindowMinutes ??
+    String(sharedSettings?.defaultAttendanceWindowMinutes || 30);
+  const supportContactEmail =
+    prefsDraft.supportContactEmail ??
+    (sharedSettings?.supportContactEmail ?? '');
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        const [regStatus, teacherStatus] = await Promise.all([
+          fetchRegistrationStatus(),
+          fetchTeacherSignupStatus(),
+        ]);
+        if (!active) return;
+        setRegistrationOpen(regStatus.registrationOpen);
+        setTeacherSignupEnabled(teacherStatus.teacherSignupEnabled);
+        setTeacherSeatsFull(teacherStatus.seatsFull);
+        const configured =
+          regStatus.adminConfigured || teacherStatus.adminConfigured;
+        setAdminConfigured(configured);
+        if (!configured) {
+          console.warn('WEBDEV admin service credentials are not configured in this environment.');
+        }
+      } catch (err) {
+        if (active) {
+          setError(getReadableAuthError(err));
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSavePreferences = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSavingPrefs(true);
+    setError(null);
+    try {
+      await updateProgrammePreferences({
+        defaultAttendanceType,
+        physicalLocationName,
+        physicalLocationAddress,
+        defaultAttendanceWindowMinutes:
+          Number(defaultAttendanceWindowMinutes) || 30,
+        supportContactEmail,
+      });
+      setPrefsDraft({});
+      showToast({
+        tone: 'success',
+        title: 'Programme preferences saved',
+        description: `Default attendance mode set to ${defaultAttendanceType === 'online' ? 'Online' : 'Physical'}.`,
+      });
+    } catch (err) {
+      setError(getReadableAuthError(err));
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const handleConfirmRegistrationToggle = async () => {
+    const nextValue = !registrationOpen;
+    setUpdatingReg(true);
+    setError(null);
+    try {
+      const updated = await updateRegistrationSetting(nextValue);
+      setRegistrationOpen(updated.registrationOpen);
+      setConfirmRegOpen(false);
+      showToast({
+        tone: updated.registrationOpen ? 'success' : 'warning',
+        title: updated.registrationOpen
+          ? 'Student registration opened'
+          : 'Student registration closed',
+        description: updated.registrationOpen
+          ? 'New students can now register.'
+          : 'New registrations are paused.',
+      });
+    } catch (err) {
+      setError(getReadableAuthError(err));
+      setConfirmRegOpen(false);
+    } finally {
+      setUpdatingReg(false);
+    }
+  };
+
+  const handleConfirmTeacherSignupToggle = async () => {
+    const nextValue = !teacherSignupEnabled;
+    setUpdatingTeacher(true);
+    setError(null);
+    try {
+      const updated = await updateTeacherSignupSetting(nextValue);
+      setTeacherSignupEnabled(updated.teacherSignupEnabled);
+      setTeacherSeatsFull(updated.seatsFull);
+      setConfirmTeacherOpen(false);
+      showToast({
+        tone: updated.teacherSignupEnabled ? 'info' : 'success',
+        title: updated.teacherSignupEnabled
+          ? 'Teacher sign-up turned ON'
+          : 'Teacher sign-up turned OFF',
+        description: updated.teacherSignupEnabled
+          ? 'Authorized instructors can complete Google setup.'
+          : 'Teacher sign-up is hidden from public pages.',
+      });
+    } catch (err) {
+      setError(getReadableAuthError(err));
+      setConfirmTeacherOpen(false);
+    } finally {
+      setUpdatingTeacher(false);
+    }
+  };
+
+  if (showLoader) {
+    return (
+      <LoadingState
+        title="Loading settings"
+        description="Please wait..."
+        progress={progress}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {!adminConfigured ? (
+        <AlertBanner
+          tone="warning"
+          title="Environment Setup Incomplete"
+          message="Administrative actions are temporarily unavailable in this environment. Contact your system administrator."
+        />
+      ) : null}
+
+      {error ? <AlertBanner tone="error" message={error} /> : null}
+
+      <SectionCard
+        title="Allow Teacher Sign-up"
+        description="Control whether authorized instructors can join via Google setup."
+        action={
+          teacherSeatsFull ? (
+            <StatusBadge label="3 of 3 Seats Filled" tone="neutral" />
+          ) : (
+            <StatusBadge
+              label={teacherSignupEnabled ? 'ON' : 'OFF'}
+              tone={teacherSignupEnabled ? 'info' : 'success'}
+            />
+          )
+        }
+      >
+        {teacherSeatsFull ? (
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs leading-relaxed text-[#64748B]">
+            All {PROGRAMME_BRAND.maxTeacherAccounts} Teacher Admin seats are filled. Existing instructors can continue signing in anytime.
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1 text-sm text-[#64748B]">
+              <p className="font-medium text-[#172033]">
+                {teacherSignupEnabled
+                  ? 'Teacher sign-up is ON'
+                  : 'Teacher sign-up is OFF'}
+              </p>
+              <p className="text-xs leading-relaxed">
+                {teacherSignupEnabled
+                  ? 'Pre-authorized Gmail accounts (up to 3 total) can complete setup. Turn OFF when done.'
+                  : 'Hidden from all public pages. Existing Teacher Admins can still sign in anytime.'}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={teacherSignupEnabled}
+                aria-label="Allow Teacher Sign-up"
+                disabled={updatingTeacher}
+                onClick={() => setConfirmTeacherOpen(true)}
+                className={`relative inline-flex h-11 w-20 shrink-0 cursor-pointer items-center rounded-full border p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60 ${
+                  teacherSignupEnabled
+                    ? 'border-[#2563EB] bg-[#2563EB]'
+                    : 'border-[#CBD5E1] bg-[#E2E8F0]'
+                }`}
+              >
+                <span
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-full bg-white text-[11px] font-bold shadow-xs transition-transform ${
+                    teacherSignupEnabled
+                      ? 'translate-x-9 text-[#2563EB]'
+                      : 'translate-x-0 text-[#64748B]'
+                  }`}
+                >
+                  {teacherSignupEnabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+      </SectionCard>
+
+      <SectionCard
+        title="Student Registration Availability"
+        description="Open or close new student applications."
+        action={
+          <StatusBadge
+            label={registrationOpen ? 'Registration Open' : 'Registration Closed'}
+            tone={registrationOpen ? 'success' : 'warning'}
+          />
+        }
+      >
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1 text-sm text-[#64748B]">
+            <p className="font-medium text-[#172033]">
+              {registrationOpen
+                ? 'Student registration is open.'
+                : 'Student registration is closed.'}
+            </p>
+            <p className="text-xs leading-relaxed">
+              {registrationOpen
+                ? 'New applicants can register and enter the review queue.'
+                : 'New registrations are paused. Approved students can still sign in.'}
+            </p>
+          </div>
+
+          <Button
+            variant={registrationOpen ? 'danger' : 'primary'}
+            onClick={() => setConfirmRegOpen(true)}
+            loading={updatingReg}
+            className="shrink-0"
+          >
+            {registrationOpen ? (
+              <>
+                <Lock className="h-4 w-4" aria-hidden="true" />
+                <span>Turn Registration OFF</span>
+              </>
+            ) : (
+              <>
+                <LockOpen className="h-4 w-4" aria-hidden="true" />
+                <span>Turn Registration ON</span>
+              </>
+            )}
+          </Button>
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        title="Default Class & Attendance Settings"
+        description="Configure default delivery mode, venue location, and check-in window."
+        action={
+          <MapPin className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+        }
+      >
+        <form
+          onSubmit={(e) => void handleSavePreferences(e)}
+          className="space-y-4"
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormSelect
+              label="Default Attendance Type"
+              value={defaultAttendanceType}
+              onChange={(e) =>
+                setPrefsDraft((prev) => ({
+                  ...prev,
+                  defaultAttendanceType:
+                    e.target.value === 'online' ? 'online' : 'physical',
+                }))
+              }
+              options={[
+                { value: 'physical', label: 'Physical (In-Person)' },
+                { value: 'online', label: 'Online (Virtual)' },
+              ]}
+            />
+            <FormSelect
+              label="Default Attendance Window"
+              value={defaultAttendanceWindowMinutes}
+              onChange={(e) =>
+                setPrefsDraft((prev) => ({
+                  ...prev,
+                  defaultAttendanceWindowMinutes: e.target.value,
+                }))
+              }
+              options={[
+                { value: '15', label: '15 minutes' },
+                { value: '30', label: '30 minutes' },
+                { value: '45', label: '45 minutes' },
+                { value: '60', label: '60 minutes' },
+                { value: '90', label: '90 minutes' },
+              ]}
+            />
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormInput
+              label="Physical Class Location Name"
+              value={physicalLocationName}
+              onChange={(e) =>
+                setPrefsDraft((prev) => ({
+                  ...prev,
+                  physicalLocationName: e.target.value,
+                }))
+              }
+              placeholder="e.g. WEBDEV Training Lab"
+            />
+            <FormInput
+              label="Programme Support Email (Optional)"
+              type="email"
+              value={supportContactEmail}
+              onChange={(e) =>
+                setPrefsDraft((prev) => ({
+                  ...prev,
+                  supportContactEmail: e.target.value,
+                }))
+              }
+              placeholder="support@example.com"
+            />
+          </div>
+
+          <FormInput
+            label="Physical Class Address / Directions"
+            value={physicalLocationAddress}
+            onChange={(e) =>
+              setPrefsDraft((prev) => ({
+                ...prev,
+                physicalLocationAddress: e.target.value,
+              }))
+            }
+            placeholder="Building, room number, or campus landmark"
+          />
+
+          <div className="flex justify-end">
+            <Button type="submit" loading={savingPrefs}>
+              Save Preferences
+            </Button>
+          </div>
+        </form>
+      </SectionCard>
+
+      <SectionCard
+        title="Teacher Admin Access"
+        description="Restricted to authorized instructor accounts."
+      >
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
+            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div className="space-y-1 text-sm">
+            <p className="font-medium text-[#172033]">
+              Up to {PROGRAMME_BRAND.maxTeacherAccounts} equal Teacher Admin seats
+            </p>
+            <p className="text-xs leading-relaxed text-[#64748B]">
+              All Teacher Admins share equal permissions and are excluded from student records.
+            </p>
+          </div>
+        </div>
+      </SectionCard>
+
+      <ConfirmDialog
+        open={confirmTeacherOpen}
+        onClose={() => {
+          if (!updatingTeacher) setConfirmTeacherOpen(false);
+        }}
+        onConfirm={() => void handleConfirmTeacherSignupToggle()}
+        tone={teacherSignupEnabled ? 'danger' : 'primary'}
+        title={
+          teacherSignupEnabled
+            ? 'Turn Allow Teacher Sign-up OFF?'
+            : 'Turn Allow Teacher Sign-up ON?'
+        }
+        message={
+          teacherSignupEnabled
+            ? 'This hides teacher sign-up from public pages. Existing Teacher Admins can still sign in anytime.'
+            : 'This allows pre-authorized instructors (up to 3 total) to complete setup.'
+        }
+        confirmLabel={
+          teacherSignupEnabled
+            ? 'Turn Teacher Sign-up OFF'
+            : 'Turn Teacher Sign-up ON'
+        }
+        loading={updatingTeacher}
+      />
+
+      <ConfirmDialog
+        open={confirmRegOpen}
+        onClose={() => {
+          if (!updatingReg) setConfirmRegOpen(false);
+        }}
+        onConfirm={() => void handleConfirmRegistrationToggle()}
+        tone={registrationOpen ? 'danger' : 'primary'}
+        title={
+          registrationOpen
+            ? 'Close Student Registration?'
+            : 'Open Student Registration?'
+        }
+        message={
+          registrationOpen
+            ? 'New applicants will see that registration is closed. Approved students can still sign in.'
+            : 'New student applicants will be able to submit registrations.'
+        }
+        confirmLabel={
+          registrationOpen ? 'Close Registration' : 'Open Registration'
+        }
+        loading={updatingReg}
+      />
+    </div>
+  );
+}

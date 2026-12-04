@@ -1,0 +1,298 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-navy: #102a43;
+  --color-primary: #2563eb;
+  --color-secondary: #3b82f6;
+  --color-light-blue: #eff6ff;
+  --color-canvas: #f8fafc;
+  --color-ink: #172033;
+  --color-muted: #64748b;
+  --color-success: #16a34a;
+  --color-warning: #d97706;
+  --color-danger: #dc2626;
+  --color-border: #e2e8f0;
+}
+
+:root {
+  --webdev-navy: #102a43;
+  --webdev-primary: #2563eb;
+  --webdev-secondary: #3b82f6;
+  --webdev-light-blue: #eff6ff;
+  --webdev-white: #ffffff;
+  --webdev-bg: #f8fafc;
+  --webdev-text: #172033;
+  --webdev-text-secondary: #64748b;
+  --webdev-success: #16a34a;
+  --webdev-warning: #d97706;
+  --webdev-danger: #dc2626;
+  --webdev-border: #e2e8f0;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--webdev-bg);
+    color: var(--webdev-text);
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: var(--webdev-bg);
+    color: var(--webdev-text);
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+/* Signature WEBDEV compact 3D spinning & rolling polyhedron + logo fill */
+@keyframes webdev-cube-spin {
+  0% {
+    transform: rotateX(0deg) rotateY(0deg);
+  }
+  100% {
+    transform: rotateX(360deg) rotateY(720deg);
+  }
+}
+
+@keyframes webdev-logo-fill {
+  0% {
+    clip-path: inset(100% 0% 0% 0%);
+    opacity: 1;
+  }
+  85% {
+    clip-path: inset(0% 0% 0% 0%);
+    opacity: 1;
+  }
+  100% {
+    clip-path: inset(0% 0% 0% 0%);
+    opacity: 1;
+  }
+}
+
+@keyframes webdev-fill-level {
+  0% {
+    transform: translate3d(0, 100%, 0);
+    opacity: 0.9;
+  }
+  85% {
+    transform: translate3d(0, 0%, 0);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(0, 0%, 0);
+    opacity: 0.95;
+  }
+}
+
+.webdev-cube-scene {
+  position: relative;
+  display: block;
+  width: var(--cube-size);
+  height: var(--cube-size);
+  perspective: 240px;
+}
+
+.webdev-cube-xs {
+  --cube-size: 14px;
+  --cube-half: 7px;
+}
+
+.webdev-cube-sm {
+  --cube-size: 18px;
+  --cube-half: 9px;
+}
+
+.webdev-cube-md {
+  --cube-size: 22px;
+  --cube-half: 11px;
+}
+
+.webdev-cube-lg {
+  --cube-size: 24px;
+  --cube-half: 12px;
+}
+
+.webdev-cube-xl {
+  --cube-size: 28px;
+  --cube-half: 14px;
+}
+
+.webdev-cube-axis {
+  display: block;
+  width: var(--cube-size);
+  height: var(--cube-size);
+  transform-style: preserve-3d;
+  transform: rotateZ(23.5deg);
+}
+
+.webdev-cube-body {
+  position: relative;
+  display: block;
+  width: var(--cube-size);
+  height: var(--cube-size);
+  transform-style: preserve-3d;
+  will-change: transform;
+  animation: webdev-cube-spin 0.92s linear infinite;
+}
+
+.webdev-cube-face {
+  position: absolute;
+  inset: 0;
+  display: block;
+  backface-visibility: visible;
+  border-radius: 1.5px;
+}
+
+.webdev-cube-front {
+  transform: rotateY(0deg) translateZ(var(--cube-half));
+  background: rgba(37, 99, 235, 0.28);
+}
+
+.webdev-cube-back {
+  transform: rotateY(180deg) translateZ(var(--cube-half));
+  background: rgba(16, 42, 67, 0.55);
+}
+
+.webdev-cube-right {
+  transform: rotateY(90deg) translateZ(var(--cube-half));
+  background: rgba(59, 130, 246, 0.36);
+}
+
+.webdev-cube-left {
+  transform: rotateY(-90deg) translateZ(var(--cube-half));
+  background: rgba(29, 78, 216, 0.44);
+}
+
+.webdev-cube-top {
+  transform: rotateX(90deg) translateZ(var(--cube-half));
+  background: rgba(96, 165, 250, 0.48);
+}
+
+.webdev-cube-bottom {
+  transform: rotateX(-90deg) translateZ(var(--cube-half));
+  background: rgba(15, 23, 42, 0.62);
+}
+
+.webdev-cube-core-a {
+  position: absolute;
+  inset: 2px;
+  display: block;
+  backface-visibility: visible;
+  transform: rotateY(45deg);
+  border-radius: 1.5px;
+}
+
+.webdev-cube-core-b {
+  position: absolute;
+  inset: 2px;
+  display: block;
+  backface-visibility: visible;
+  transform: rotateY(-45deg);
+  border-radius: 1.5px;
+}
+
+.webdev-logo-rising {
+  animation: webdev-logo-fill 1.4s ease-out infinite;
+}
+
+.webdev-fill-tide {
+  animation: webdev-fill-level 1.4s ease-out infinite;
+}
+
+/* Subtle SaaS page & overlay micro-transitions */
+@keyframes webdev-page-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes webdev-backdrop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes webdev-modal-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes webdev-menu-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-webdev-page {
+  animation: webdev-page-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-webdev-backdrop {
+  animation: webdev-backdrop-enter 160ms ease-out both;
+}
+
+.animate-webdev-modal {
+  animation: webdev-modal-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-webdev-menu {
+  animation: webdev-menu-enter 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-webdev-page,
+  .animate-webdev-backdrop,
+  .animate-webdev-modal,
+  .animate-webdev-menu {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .webdev-cube-body {
+    animation-duration: 2.2s !important;
+  }
+}

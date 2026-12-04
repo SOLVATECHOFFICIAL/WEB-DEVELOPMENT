@@ -1,0 +1,310 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny across all collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Authentication & Trusted Teacher Admin Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function isInitialTeacher() {
+      return hasVerifiedEmail()
+        && request.auth.token.email.lower() == 'solvatechofficial@gmail.com';
+    }
+
+    function isListedTeacher() {
+      return hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/authorizedTeachers/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/authorizedTeachers/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isProvisionedTeacher() {
+      return hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/teacherProfiles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/teacherProfiles/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/teacherProfiles/$(request.auth.uid)).data.role == 'TEACHER_ADMIN';
+    }
+
+    function isTeacher() {
+      return isProvisionedTeacher() && (isInitialTeacher() || isListedTeacher());
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isRegistrationOpen() {
+      return !exists(/databases/$(database)/documents/applicationSettings/programme)
+        || get(/databases/$(database)/documents/applicationSettings/programme).data.registrationOpen == true;
+    }
+
+    function isApprovedStudent(uid) {
+      return isOwner(uid)
+        && hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/studentProfiles/$(uid))
+        && get(/databases/$(database)/documents/studentProfiles/$(uid)).data.accountStatus == 'APPROVED';
+    }
+
+    // =========================================================================
+    // Trusted Teacher Allowlist (managed via Console / trusted Admin SDK only)
+    // =========================================================================
+    match /authorizedTeachers/{teacherEmail} {
+      allow get: if hasVerifiedEmail() && (
+        request.auth.token.email.lower() == teacherEmail || isTeacher()
+      );
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // System Counters, Student ID Allocations & Audit Logs (Backend Admin Only)
+    // =========================================================================
+    match /systemCounters/{counterId} {
+      allow read: if isTeacher();
+      allow write: if false;
+    }
+
+    match /studentIdAllocations/{studentId} {
+      allow read: if isTeacher();
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isTeacher();
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // Core Account Metadata: users/{uid}
+    // =========================================================================
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isTeacher();
+      allow list: if isTeacher();
+
+      allow create: if isOwner(uid)
+        && isRegistrationOpen()
+        && request.resource.data.uid == uid
+        && !('password' in request.resource.data)
+        && !('confirmPassword' in request.resource.data)
+        && !('studentId' in request.resource.data)
+        && request.resource.data.role == 'STUDENT'
+        && request.resource.data.accountStatus in ['EMAIL_VERIFICATION_PENDING', 'AWAITING_APPROVAL'];
+
+      // Owners can never escalate role, issue studentId, or self-approve.
+      // Only allowed owner status transition: EMAIL_VERIFICATION_PENDING -> AWAITING_APPROVAL after verification.
+      allow update: if isTeacher() || (
+        isOwner(uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
+        && !('password' in request.resource.data)
+        && !('confirmPassword' in request.resource.data)
+        && (
+          request.resource.data.accountStatus == resource.data.accountStatus
+          || (
+            resource.data.accountStatus == 'EMAIL_VERIFICATION_PENDING'
+            && request.resource.data.accountStatus == 'AWAITING_APPROVAL'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'emailVerified', 'updatedAt'])
+            && hasVerifiedEmail()
+          )
+          || (
+            isApprovedStudent(uid)
+            && request.resource.data.accountStatus == resource.data.accountStatus
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Student Profiles: studentProfiles/{uid}
+    // =========================================================================
+    match /studentProfiles/{uid} {
+      allow get: if isOwner(uid) || isTeacher();
+      allow list: if isTeacher();
+
+      // Only allowed during open registration; cannot pre-assign APPROVED or studentId.
+      allow create: if isOwner(uid)
+        && isRegistrationOpen()
+        && request.resource.data.uid == uid
+        && !('password' in request.resource.data)
+        && !('confirmPassword' in request.resource.data)
+        && !('studentId' in request.resource.data)
+        && request.resource.data.accountStatus in ['EMAIL_VERIFICATION_PENDING', 'AWAITING_APPROVAL'];
+
+      // Owners cannot modify studentId, approval, rejection, suspension, email, or academic placement.
+      // Approved active students may update only permitted personal fields (names & WhatsApp number).
+      allow update: if isTeacher() || (
+        isOwner(uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
+        && !('password' in request.resource.data)
+        && !('confirmPassword' in request.resource.data)
+        && (
+          (
+            resource.data.accountStatus == 'EMAIL_VERIFICATION_PENDING'
+            && request.resource.data.accountStatus == 'AWAITING_APPROVAL'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])
+            && hasVerifiedEmail()
+          )
+          || (
+            isApprovedStudent(uid)
+            && request.resource.data.accountStatus == resource.data.accountStatus
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'firstName',
+              'middleName',
+              'surname',
+              'fullName',
+              'whatsappNumber',
+              'updatedAt'
+            ])
+          )
+        )
+      );
+
+      allow delete: if isTeacher();
+    }
+
+    // =========================================================================
+    // Teacher Profiles: teacherProfiles/{uid} (Backend Admin Provisioning Only)
+    // =========================================================================
+    match /teacherProfiles/{uid} {
+      allow get: if isOwner(uid) && isTeacher();
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // Programme Applications: applications/{applicationId}
+    // =========================================================================
+    match /applications/{applicationId} {
+      allow get: if isTeacher() || (
+        isSignedIn() && resource.data.studentUid == request.auth.uid
+      );
+      allow list: if isTeacher();
+
+      allow create: if isSignedIn()
+        && isRegistrationOpen()
+        && request.resource.data.studentUid == request.auth.uid
+        && !('studentId' in request.resource.data)
+        && request.resource.data.status in ['EMAIL_VERIFICATION_PENDING', 'AWAITING_APPROVAL'];
+
+      allow update: if isTeacher() || (
+        isSignedIn()
+        && resource.data.studentUid == request.auth.uid
+        && resource.data.status == 'EMAIL_VERIFICATION_PENDING'
+        && request.resource.data.status == 'AWAITING_APPROVAL'
+        && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && hasVerifiedEmail()
+      );
+
+      allow delete: if isTeacher();
+    }
+
+    // =========================================================================
+    // Application Settings: applicationSettings/{settingId}
+    // =========================================================================
+    match /applicationSettings/{settingId} {
+      allow get: if settingId == 'programme' || settingId == 'publicProgramme' || isSignedIn();
+      allow list: if isTeacher();
+      allow create: if isTeacher()
+        && !('teacherSeatsFull' in request.resource.data)
+        && !('maxTeachers' in request.resource.data);
+      allow update: if isTeacher()
+        && request.resource.data.get('teacherSeatsFull', false) == resource.data.get('teacherSeatsFull', false)
+        && request.resource.data.get('maxTeachers', null) == resource.data.get('maxTeachers', null);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Academic Catalogue
+    // =========================================================================
+    match /academicCatalogues/{catalogueId} {
+      allow read: if true;
+      allow write: if isTeacher();
+    }
+
+    // =========================================================================
+    // Programme Classes, Attendance, Announcements, Notifications & Reports
+    // =========================================================================
+    match /classes/{classId} {
+      allow read: if isTeacher() || isApprovedStudent(request.auth.uid);
+      allow create, update: if isTeacher()
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 160
+        && request.resource.data.status in ['scheduled', 'live', 'rescheduled', 'completed', 'cancelled'];
+      allow delete: if isTeacher();
+    }
+
+    match /attendance/{recordId} {
+      allow read: if isTeacher() || (
+        isApprovedStudent(request.auth.uid)
+        && resource.data.studentUid == request.auth.uid
+      );
+      allow create: if isTeacher() || (
+        isApprovedStudent(request.auth.uid)
+        && request.resource.data.studentUid == request.auth.uid
+        && request.resource.data.markedBy == 'student_checkin'
+        && request.resource.data.status in ['present', 'absent']
+        && !('excusedCorrection' in request.resource.data)
+      );
+      allow update: if isTeacher()
+        && request.resource.data.status in ['present', 'absent'];
+      allow delete: if isTeacher();
+    }
+
+    match /announcements/{announcementId} {
+      allow read: if isTeacher() || (
+        isApprovedStudent(request.auth.uid) && resource.data.published == true
+      );
+      allow create, update: if isTeacher()
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 200
+        && request.resource.data.body is string
+        && request.resource.data.body.size() > 0
+        && request.resource.data.body.size() <= 8000
+        && request.resource.data.published is bool;
+      allow delete: if isTeacher();
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isTeacher() || (
+        isApprovedStudent(request.auth.uid) && resource.data.userId == request.auth.uid
+      );
+      allow create, delete: if isTeacher();
+      allow update: if isTeacher() || (
+        isApprovedStudent(request.auth.uid)
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true
+      );
+    }
+
+    match /reports/{reportId} {
+      allow read, write: if isTeacher();
+    }
+
+    match /fcmTokens/{tokenId} {
+      allow read, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+    }
+  }
+}

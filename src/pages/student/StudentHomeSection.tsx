@@ -1,0 +1,406 @@
+import { Link } from 'react-router-dom';
+import {
+  ArrowRight,
+  BadgeCheck,
+  Bell,
+  Calendar,
+  CheckSquare,
+  Clock,
+  Megaphone,
+  Radio,
+} from 'lucide-react';
+import {
+  EmptyState,
+  SectionCard,
+  StatCard,
+  StatGrid,
+  StatusBadge,
+} from '../../components/ui';
+import {
+  calculateAttendanceSummary,
+  classifyClasses,
+} from '../../services/studentService';
+import type {
+  AnnouncementRecord,
+  AttendanceRecord,
+  ClassRecord,
+  LiveClassState,
+  NotificationRecord,
+  StudentProfile,
+} from '../../types/programme';
+
+interface StudentHomeSectionProps {
+  profile: StudentProfile | null;
+  studentId?: string;
+  classes: ClassRecord[];
+  attendance: AttendanceRecord[];
+  announcements: AnnouncementRecord[];
+  notifications: NotificationRecord[];
+  liveClass: LiveClassState | null;
+}
+
+function formatShortDate(dateValue?: string): string {
+  if (!dateValue) return '—';
+  const parsed = new Date(dateValue);
+  if (Number.isNaN(parsed.getTime())) return dateValue;
+  return parsed.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function formatAttendanceType(item: ClassRecord): string {
+  if (item.attendanceType === 'online' || item.deliveryMode === 'virtual') {
+    return 'Online';
+  }
+  return 'Physical';
+}
+
+export function StudentHomeSection({
+  profile,
+  studentId,
+  classes,
+  attendance,
+  announcements,
+  notifications,
+  liveClass,
+}: StudentHomeSectionProps) {
+  const firstName = profile?.firstName?.trim() || 'Student';
+  const assignedId = profile?.studentId || studentId || 'Assigned on approval';
+  const { nextClass, todayClasses } = classifyClasses(classes);
+  const attendanceSummary = calculateAttendanceSummary(attendance, classes);
+  const unreadCount = notifications.filter((n) => !n.read).length;
+
+  return (
+    <div className="space-y-6">
+      {/* Welcome & Student Identity Summary */}
+      <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-[#2563EB]">
+              WEBDEV Skill Acquisition Programme
+            </p>
+            <h2 className="font-display text-xl font-bold tracking-tight text-[#102A43] sm:text-2xl">
+              Welcome back, {firstName}
+            </h2>
+            <p className="text-sm text-[#64748B]">
+              {profile?.academic
+                ? `${profile.academic.collegeCode} · ${profile.academic.departmentName} · ${profile.academic.programmeName}`
+                : 'Your approved WEBDEV participant profile is active.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <StatusBadge label="Approved & Active" tone="success" />
+            <span className="inline-flex items-center rounded-md border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-1 font-mono text-xs font-semibold text-[#102A43] tabular-nums">
+              {assignedId}
+            </span>
+          </div>
+        </div>
+
+        {liveClass && liveClass.status !== 'ended' ? (
+          <div className="mt-4 flex flex-col gap-2 rounded-lg border border-blue-200 bg-[#EFF6FF] px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2 text-[#102A43]">
+              <Radio className="h-4 w-4 shrink-0 text-[#2563EB]" aria-hidden="true" />
+              <span>
+                <span className="font-semibold">Live Class Update:</span>{' '}
+                {liveClass.title} ({liveClass.status}) · {liveClass.instructorName}
+              </span>
+            </div>
+            <Link
+              to="/student/classes"
+              className="font-medium text-[#2563EB] hover:underline shrink-0"
+            >
+              View in My Classes
+            </Link>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Key Overview Metrics */}
+      <StatGrid columns={4}>
+        <StatCard
+          label="Student ID"
+          value={assignedId}
+          helper={profile?.academic?.collegeCode ?? 'WEBDEV Participant'}
+          tone="primary"
+          icon={<BadgeCheck className="h-5 w-5" aria-hidden="true" />}
+        />
+        <StatCard
+          label="Attendance Rate"
+          value={`${attendanceSummary.percentage}%`}
+          helper={`${attendanceSummary.presentCount} present / ${attendanceSummary.heldClassesCount} held`}
+          tone="success"
+          icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
+        />
+        <StatCard
+          label="Today's Classes"
+          value={todayClasses.length}
+          helper={
+            todayClasses.length > 0
+              ? todayClasses[0].title
+              : 'No session scheduled today'
+          }
+          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+        />
+        <StatCard
+          label="Unread Notifications"
+          value={unreadCount}
+          helper={`${notifications.length} total alerts`}
+          tone={unreadCount > 0 ? 'warning' : 'default'}
+          icon={<Bell className="h-5 w-5" aria-hidden="true" />}
+        />
+      </StatGrid>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Next Scheduled Class & Today's Info */}
+        <SectionCard
+          title="Next Scheduled Class"
+          description={
+            todayClasses.length > 0
+              ? `${todayClasses.length} active session scheduled for today.`
+              : 'Upcoming scheduled programme session.'
+          }
+          action={
+            <Link
+              to="/student/classes"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+            >
+              <span>All Classes</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          }
+        >
+          {nextClass ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-semibold text-[#172033]">
+                    {nextClass.title}
+                  </h3>
+                  {nextClass.description ? (
+                    <p className="mt-1 text-xs leading-relaxed text-[#64748B]">
+                      {nextClass.description}
+                    </p>
+                  ) : null}
+                </div>
+                <StatusBadge
+                  label={
+                    nextClass.status === 'live'
+                      ? 'Live'
+                      : nextClass.status === 'rescheduled'
+                        ? 'Rescheduled'
+                        : 'Scheduled'
+                  }
+                  tone={
+                    nextClass.status === 'live'
+                      ? 'success'
+                      : nextClass.status === 'rescheduled'
+                        ? 'warning'
+                        : 'info'
+                  }
+                />
+              </div>
+
+              <div className="grid gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs sm:grid-cols-2">
+                <div className="flex items-center gap-2 text-[#172033]">
+                  <Calendar className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
+                  <span>{formatShortDate(nextClass.scheduledDate)}</span>
+                </div>
+                <div className="flex items-center gap-2 text-[#172033] tabular-nums">
+                  <Clock className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
+                  <span>
+                    {nextClass.startTime} – {nextClass.endTime}
+                  </span>
+                </div>
+                <div className="text-[#64748B]">
+                  Type:{' '}
+                  <span className="font-medium text-[#172033]">
+                    {formatAttendanceType(nextClass)}
+                  </span>
+                </div>
+                <div className="text-[#64748B]">
+                  Instructor:{' '}
+                  <span className="font-medium text-[#172033]">
+                    {nextClass.instructorName}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <EmptyState
+              icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+              title="No upcoming classes"
+              description="Scheduled classes will appear here."
+            />
+          )}
+        </SectionCard>
+
+        {/* Attendance Overview */}
+        <SectionCard
+          title="Attendance Overview"
+          description="Official attendance percentage = (Present / Held Classes) × 100."
+          action={
+            <Link
+              to="/student/attendance"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+            >
+              <span>History</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          }
+        >
+          <div className="space-y-4">
+            <div className="flex items-baseline justify-between">
+              <span className="font-display text-3xl font-bold text-[#102A43] tabular-nums">
+                {attendanceSummary.percentage}%
+              </span>
+              <span className="text-xs text-[#64748B] tabular-nums">
+                {attendanceSummary.presentCount} of {attendanceSummary.heldClassesCount} held classes
+              </span>
+            </div>
+
+            <div
+              className="h-2.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]"
+              role="progressbar"
+              aria-valuenow={attendanceSummary.percentage}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Overall attendance percentage"
+            >
+              <div
+                className="h-full rounded-full bg-[#2563EB] transition-all"
+                style={{ width: `${attendanceSummary.percentage}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 pt-1 text-center text-xs">
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                <p className="text-[#64748B]">Present</p>
+                <p className="mt-1 font-semibold text-[#16A34A] tabular-nums">
+                  {attendanceSummary.presentCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                <p className="text-[#64748B]">Absent</p>
+                <p className="mt-1 font-semibold text-[#DC2626] tabular-nums">
+                  {attendanceSummary.absentCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                <p className="text-[#64748B]">Held Classes</p>
+                <p className="mt-1 font-semibold text-[#172033] tabular-nums">
+                  {attendanceSummary.heldClassesCount}
+                </p>
+              </div>
+            </div>
+          </div>
+        </SectionCard>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Recent Announcements */}
+        <SectionCard
+          title="Recent Announcements"
+          description="Official updates from programme instructors."
+          action={
+            <Link
+              to="/student/announcements"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+            >
+              <span>View All</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          }
+        >
+          {announcements.length === 0 ? (
+            <EmptyState
+              icon={<Megaphone className="h-5 w-5" aria-hidden="true" />}
+              title="No announcements yet"
+              description="New cohort notices will appear here."
+            />
+          ) : (
+            <div className="divide-y divide-[#E2E8F0]">
+              {announcements.slice(0, 3).map((item) => (
+                <Link
+                  key={item.id}
+                  to="/student/announcements"
+                  className="block py-3 first:pt-0 last:pb-0 hover:bg-[#F8FAFC] rounded-md px-1 transition-colors"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-medium text-[#172033]">
+                      {item.title}
+                    </p>
+                    {item.priority === 'important' ? (
+                      <StatusBadge label="Important" tone="warning" withIcon={false} />
+                    ) : null}
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs text-[#64748B]">
+                    {item.body}
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-[#64748B]">
+                    {formatShortDate(item.publishedAt || item.createdAt)} · {item.authorName}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+
+        {/* Recent Notifications */}
+        <SectionCard
+          title="Recent Notifications"
+          description="Your class and account alerts."
+          action={
+            <Link
+              to="/student/notifications"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+            >
+              <span>View All</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          }
+        >
+          {notifications.length === 0 ? (
+            <EmptyState
+              icon={<Bell className="h-5 w-5" aria-hidden="true" />}
+              title="No notifications yet"
+              description="Alerts for your account will appear here."
+            />
+          ) : (
+            <div className="divide-y divide-[#E2E8F0]">
+              {notifications.slice(0, 3).map((note) => (
+                <Link
+                  key={note.id}
+                  to="/student/notifications"
+                  className="block py-3 first:pt-0 last:pb-0 hover:bg-[#F8FAFC] rounded-md px-1 transition-colors"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p
+                      className={`text-sm ${
+                        note.read
+                          ? 'font-medium text-[#172033]'
+                          : 'font-semibold text-[#102A43]'
+                      }`}
+                    >
+                      {note.title}
+                    </p>
+                    {!note.read ? (
+                      <StatusBadge label="Unread" tone="info" withIcon={false} />
+                    ) : null}
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs text-[#64748B]">
+                    {note.body}
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-[#64748B]">
+                    {formatShortDate(note.createdAt)}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+      </div>
+    </div>
+  );
+}

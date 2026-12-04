@@ -1,0 +1,260 @@
+import { useEffect, useState } from 'react';
+import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
+import { AlertBanner, LoadingState } from '../../components/ui';
+import { useAuth } from '../../context/authContext';
+import { useSmoothLoading } from '../../hooks/useSmoothLoading';
+import { fetchTeacherSignupStatus } from '../../services/authService';
+import { subscribeToProgrammeClasses } from '../../services/studentService';
+import {
+  subscribeToAllAnnouncements,
+  subscribeToAllAttendance,
+  subscribeToProgrammeSettings,
+  subscribeToStudentProfiles,
+  subscribeToTeacherAuditLogs,
+  subscribeToTeacherNotifications,
+} from '../../services/teacherService';
+import type {
+  AnnouncementRecord,
+  ApplicationSettings,
+  AttendanceRecord,
+  AuditLogRecord,
+  ClassRecord,
+  NotificationRecord,
+  StudentProfile,
+} from '../../types/programme';
+import { getReadableAuthError } from '../../utils/firebaseErrors';
+import { TeacherAnnouncementsSection } from './TeacherAnnouncementsSection';
+import { TeacherAttendanceSection } from './TeacherAttendanceSection';
+import { TeacherClassesSection } from './TeacherClassesSection';
+import { TeacherNotificationsSection } from './TeacherNotificationsSection';
+import { TeacherOverviewSection } from './TeacherOverviewSection';
+import { TeacherParticipantsPanel } from './TeacherParticipantsPanel';
+import { TeacherReportsSection } from './TeacherReportsSection';
+import { TeacherSettingsPanel } from './TeacherSettingsPanel';
+
+export type TeacherSectionKey =
+  | 'overview'
+  | 'participants'
+  | 'classes'
+  | 'attendance'
+  | 'announcements'
+  | 'notifications'
+  | 'reports'
+  | 'settings';
+
+const TEACHER_SECTION_META: Record<
+  TeacherSectionKey,
+  {
+    pageTitle: string;
+    sectionLabel: string;
+  }
+> = {
+  overview: {
+    pageTitle: 'Teacher Admin Dashboard',
+    sectionLabel: 'Overview',
+  },
+  participants: {
+    pageTitle: 'Participants & Applications',
+    sectionLabel: 'Participants',
+  },
+  classes: {
+    pageTitle: 'Class Management',
+    sectionLabel: 'Classes',
+  },
+  attendance: {
+    pageTitle: 'Attendance Management',
+    sectionLabel: 'Attendance',
+  },
+  announcements: {
+    pageTitle: 'Announcements',
+    sectionLabel: 'Announcements',
+  },
+  notifications: {
+    pageTitle: 'Notifications',
+    sectionLabel: 'Notifications',
+  },
+  reports: {
+    pageTitle: 'Attendance Reports',
+    sectionLabel: 'Reports',
+  },
+  settings: {
+    pageTitle: 'Application Settings',
+    sectionLabel: 'Settings',
+  },
+};
+
+export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
+  const { user } = useAuth();
+  const meta = TEACHER_SECTION_META[section];
+
+  const [profiles, setProfiles] = useState<StudentProfile[]>([]);
+  const [classes, setClasses] = useState<ClassRecord[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [settings, setSettings] = useState<ApplicationSettings | null>(null);
+  const [teacherSeatsFull, setTeacherSeatsFull] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const { showLoader, progress } = useSmoothLoading(initialLoading);
+
+  useEffect(() => {
+    if (!user) return undefined;
+
+    let active = true;
+    const handleSyncError = (error: Error) => {
+      if (active) {
+        setSyncError(getReadableAuthError(error));
+      }
+    };
+
+    const unsubProfiles = subscribeToStudentProfiles(
+      (data) => {
+        if (!active) return;
+        // Teachers must never appear in the student participant list
+        setProfiles(data.filter((item) => item.uid !== user.uid));
+        setInitialLoading(false);
+      },
+      (error) => {
+        handleSyncError(error);
+        if (active) setInitialLoading(false);
+      }
+    );
+
+    const unsubClasses = subscribeToProgrammeClasses(
+      (data) => {
+        if (active) setClasses(data);
+      },
+      handleSyncError
+    );
+
+    const unsubAttendance = subscribeToAllAttendance(
+      (data) => {
+        if (active) setAttendance(data);
+      },
+      handleSyncError
+    );
+
+    const unsubAnnouncements = subscribeToAllAnnouncements(
+      (data) => {
+        if (active) setAnnouncements(data);
+      },
+      handleSyncError
+    );
+
+    const unsubAuditLogs = subscribeToTeacherAuditLogs(
+      (data) => {
+        if (active) setAuditLogs(data);
+      },
+      handleSyncError
+    );
+
+    const unsubSettings = subscribeToProgrammeSettings(
+      (data) => {
+        if (active) setSettings(data);
+      },
+      handleSyncError
+    );
+
+    const unsubNotifications = subscribeToTeacherNotifications(
+      user.uid,
+      (data) => {
+        if (active) setNotifications(data);
+      },
+      handleSyncError
+    );
+
+    void fetchTeacherSignupStatus()
+      .then((status) => {
+        if (active) setTeacherSeatsFull(status.seatsFull);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+      unsubProfiles();
+      unsubClasses();
+      unsubAttendance();
+      unsubAnnouncements();
+      unsubAuditLogs();
+      unsubSettings();
+      unsubNotifications();
+    };
+  }, [user]);
+
+  const unreadCount = notifications.filter((item) => !item.read).length;
+
+  return (
+    <DashboardLayout
+      role="TEACHER_ADMIN"
+      pageTitle={meta.pageTitle}
+      sectionLabel={meta.sectionLabel}
+      unreadNotifications={unreadCount}
+    >
+      <FirebaseConfigNotice compact />
+
+      {syncError ? <AlertBanner tone="error" message={syncError} /> : null}
+
+      {showLoader ? (
+        <LoadingState
+          title="Loading Teacher Dashboard"
+          description="Please wait..."
+          progress={progress}
+        />
+      ) : section === 'overview' ? (
+        <TeacherOverviewSection
+          profiles={profiles}
+          classes={classes}
+          attendance={attendance}
+          announcements={announcements}
+          auditLogs={auditLogs}
+          settings={settings}
+          teacherSeatsFull={teacherSeatsFull || Boolean(settings?.teacherSeatsFull)}
+          loading={false}
+        />
+      ) : section === 'participants' ? (
+        <TeacherParticipantsPanel
+          profiles={profiles}
+          auditLogs={auditLogs}
+          loading={false}
+        />
+      ) : section === 'classes' ? (
+        <TeacherClassesSection
+          classes={classes}
+          attendance={attendance}
+          settings={settings}
+          loading={false}
+        />
+      ) : section === 'attendance' ? (
+        <TeacherAttendanceSection
+          attendance={attendance}
+          classes={classes}
+          profiles={profiles}
+          loading={false}
+        />
+      ) : section === 'announcements' ? (
+        <TeacherAnnouncementsSection
+          announcements={announcements}
+          loading={false}
+        />
+      ) : section === 'notifications' ? (
+        <TeacherNotificationsSection
+          notifications={notifications}
+          loading={false}
+        />
+      ) : section === 'reports' ? (
+        <TeacherReportsSection
+          profiles={profiles}
+          classes={classes}
+          attendance={attendance}
+          loading={false}
+        />
+      ) : (
+        <TeacherSettingsPanel sharedSettings={settings} />
+      )}
+    </DashboardLayout>
+  );
+}

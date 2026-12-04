@@ -1,0 +1,251 @@
+import { getAdminServices } from './firebaseAdmin';
+
+export const MAX_TEACHER_ACCOUNTS = 3;
+export const BOOTSTRAP_TEACHER_EMAIL = 'solvatechofficial@gmail.com';
+
+const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  'sap-webdevelopment';
+const FIREBASE_WEB_API_KEY =
+  process.env.VITE_FIREBASE_API_KEY ||
+  'AIzaSyDnPX2z9JXmveRnUQwM8r9144wtOp2Hex4';
+
+export interface TeacherVerificationResult {
+  authorized: boolean;
+  provisioned: boolean;
+  role: 'TEACHER_ADMIN' | 'STUDENT';
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  signInProvider?: string;
+}
+
+export function getConfiguredTeacherEmails(): string[] {
+  const raw = process.env.AUTHORIZED_TEACHER_EMAILS;
+  if (!raw || raw.trim().length === 0) {
+    return [BOOTSTRAP_TEACHER_EMAIL];
+  }
+
+  const parsed = raw
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0 && entry.includes('@'));
+
+  const unique = Array.from(new Set([BOOTSTRAP_TEACHER_EMAIL, ...parsed]));
+  return unique.slice(0, MAX_TEACHER_ACCOUNTS);
+}
+
+export async function isEmailAllowlisted(
+  normalizedEmail: string,
+  idToken?: string
+): Promise<boolean> {
+  const envAllowlist = getConfiguredTeacherEmails();
+  if (envAllowlist.includes(normalizedEmail)) {
+    return true;
+  }
+
+  const admin = getAdminServices();
+  if (admin) {
+    const snap = await admin.db
+      .collection('authorizedTeachers')
+      .doc(normalizedEmail)
+      .get();
+    return snap.exists && snap.data()?.active === true;
+  }
+
+  if (idToken) {
+    try {
+      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/(default)/documents/authorizedTeachers/${encodeURIComponent(
+        normalizedEmail
+      )}`;
+      const response = await fetch(endpoint, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!response.ok) return false;
+      const doc = (await response.json()) as {
+        fields?: { active?: { booleanValue?: boolean } };
+      };
+      return doc.fields?.active?.booleanValue === true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+async function checkProvisionedTeacherProfile(
+  uid: string,
+  idToken?: string
+): Promise<boolean> {
+  const admin = getAdminServices();
+  if (admin) {
+    const snap = await admin.db.collection('teacherProfiles').doc(uid).get();
+    return (
+      snap.exists &&
+      snap.data()?.active === true &&
+      snap.data()?.role === 'TEACHER_ADMIN'
+    );
+  }
+
+  if (idToken) {
+    try {
+      const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/(default)/documents/teacherProfiles/${encodeURIComponent(uid)}`;
+      const response = await fetch(endpoint, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!response.ok) return false;
+      const doc = (await response.json()) as {
+        fields?: {
+          active?: { booleanValue?: boolean };
+          role?: { stringValue?: string };
+        };
+      };
+      return (
+        doc.fields?.active?.booleanValue === true &&
+        doc.fields?.role?.stringValue === 'TEACHER_ADMIN'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export async function verifyFirebaseUserFromIdToken(idToken: string): Promise<{
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  signInProvider?: string;
+}> {
+  const admin = getAdminServices();
+  if (admin) {
+    const decoded = await admin.auth.verifyIdToken(idToken);
+    if (!decoded.uid || !decoded.email) {
+      throw new Error('Authenticated account details were not found.');
+    }
+    return {
+      uid: decoded.uid,
+      email: decoded.email.trim().toLowerCase(),
+      displayName:
+        typeof decoded.name === 'string' && decoded.name.trim().length > 0
+          ? decoded.name.trim()
+          : 'WEBDEV Instructor',
+      emailVerified: decoded.email_verified === true,
+      signInProvider: decoded.firebase?.sign_in_provider,
+    };
+  }
+
+  const lookupUrl = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+    FIREBASE_WEB_API_KEY
+  )}`;
+
+  const lookupRes = await fetch(lookupUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idToken }),
+  });
+
+  if (!lookupRes.ok) {
+    throw new Error('Unable to verify Firebase authentication token.');
+  }
+
+  const lookupData = (await lookupRes.json()) as {
+    users?: Array<{
+      localId?: string;
+      email?: string;
+      displayName?: string;
+      emailVerified?: boolean;
+      providerUserInfo?: Array<{ providerId?: string }>;
+    }>;
+  };
+
+  const account = lookupData.users?.[0];
+  if (!account || !account.localId || !account.email) {
+    throw new Error('Authenticated account details were not found.');
+  }
+
+  const hasGoogleProvider = account.providerUserInfo?.some(
+    (item) => item.providerId === 'google.com'
+  );
+
+  return {
+    uid: account.localId,
+    email: account.email.trim().toLowerCase(),
+    displayName: account.displayName?.trim() || 'WEBDEV Instructor',
+    emailVerified: account.emailVerified === true,
+    signInProvider: hasGoogleProvider ? 'google.com' : undefined,
+  };
+}
+
+/**
+ * Verifies an existing provisioned Teacher Admin account.
+ * Never creates a new teacher profile on login or session checks.
+ */
+export async function verifyTeacherFromIdToken(
+  idToken: string
+): Promise<TeacherVerificationResult> {
+  const user = await verifyFirebaseUserFromIdToken(idToken);
+
+  if (!user.emailVerified) {
+    return {
+      authorized: false,
+      provisioned: false,
+      role: 'STUDENT',
+      uid: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+      emailVerified: false,
+      signInProvider: user.signInProvider,
+    };
+  }
+
+  const allowlisted = await isEmailAllowlisted(user.email, idToken);
+  if (!allowlisted) {
+    return {
+      authorized: false,
+      provisioned: false,
+      role: 'STUDENT',
+      uid: user.uid,
+      email: user.email,
+      displayName: user.displayName,
+      emailVerified: true,
+      signInProvider: user.signInProvider,
+    };
+  }
+
+  const provisioned = await checkProvisionedTeacherProfile(user.uid, idToken);
+  const authorized = allowlisted && provisioned;
+
+  if (authorized) {
+    const admin = getAdminServices();
+    if (admin) {
+      try {
+        await admin.rtdb.ref(`authorizedTeachers/${user.uid}`).set(true);
+      } catch {
+        // Non-fatal if RTDB is temporarily unreachable
+      }
+    }
+  }
+
+  return {
+    authorized,
+    provisioned,
+    role: authorized ? 'TEACHER_ADMIN' : 'STUDENT',
+    uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
+    emailVerified: true,
+    signInProvider: user.signInProvider,
+  };
+}

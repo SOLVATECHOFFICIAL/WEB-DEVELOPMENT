@@ -1,0 +1,303 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { PublicLayout } from '../components/layout/PublicLayout';
+import { BrandLogo } from '../components/brand/BrandLogo';
+import {
+  AlertBanner,
+  AppLoadingScreen,
+  Button,
+  Card,
+  FormInput,
+  Modal,
+} from '../components/ui';
+import { useAuth } from '../context/authContext';
+import { useToast } from '../context/toastContext';
+import {
+  fetchTeacherSignupStatus,
+  loginStudentWithEmail,
+  sendStudentPasswordReset,
+} from '../services/authService';
+import { getReadableAuthError } from '../utils/firebaseErrors';
+
+interface LocationState {
+  from?: string;
+}
+
+export function LoginPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { showToast } = useToast();
+  const { user, role, studentStatus, loading, firebaseConfigured, authError } =
+    useAuth();
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [teacherSignupVisible, setTeacherSignupVisible] = useState(false);
+
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const requestedPath = (location.state as LocationState | null)?.from;
+
+  useEffect(() => {
+    let active = true;
+    const loadVisibility = async () => {
+      try {
+        const status = await fetchTeacherSignupStatus();
+        if (active) {
+          setTeacherSignupVisible(
+            status.teacherSignupEnabled && !status.seatsFull
+          );
+        }
+      } catch {
+        if (active) {
+          setTeacherSignupVisible(false);
+        }
+      }
+    };
+    void loadVisibility();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (loading || !user || !role) return;
+
+    if (role === 'TEACHER_ADMIN') {
+      const target =
+        requestedPath && requestedPath.startsWith('/teacher')
+          ? requestedPath
+          : '/teacher';
+      navigate(target, { replace: true });
+      return;
+    }
+
+    if (studentStatus === 'APPROVED') {
+      const target =
+        requestedPath && requestedPath.startsWith('/student')
+          ? requestedPath
+          : '/student';
+      navigate(target, { replace: true });
+      return;
+    }
+
+    navigate('/account-status', { replace: true });
+  }, [loading, user, role, studentStatus, requestedPath, navigate]);
+
+  if (loading) {
+    return <AppLoadingScreen message="Checking session..." />;
+  }
+
+  const handleStudentLogin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setFeedback(null);
+
+    if (!firebaseConfigured) {
+      setFeedback('Sign-in is temporarily unavailable. Please try again later.');
+      return;
+    }
+
+    if (!email.trim() || !password) {
+      setFeedback('Enter both your email address and password.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const accountState = await loginStudentWithEmail(email, password);
+      if (accountState.role === 'TEACHER_ADMIN') {
+        const target =
+          requestedPath && requestedPath.startsWith('/teacher')
+            ? requestedPath
+            : '/teacher';
+        navigate(target, { replace: true });
+      } else if (accountState.studentStatus === 'APPROVED') {
+        const target =
+          requestedPath && requestedPath.startsWith('/student')
+            ? requestedPath
+            : '/student';
+        navigate(target, { replace: true });
+      } else {
+        navigate('/account-status', { replace: true });
+      }
+    } catch (error) {
+      setFeedback(getReadableAuthError(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePasswordReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setResetFeedback(null);
+
+    if (!resetEmail.trim()) {
+      setResetFeedback({
+        tone: 'error',
+        message: 'Enter the email address associated with your student account.',
+      });
+      return;
+    }
+
+    setResetSubmitting(true);
+    try {
+      await sendStudentPasswordReset(resetEmail);
+      setResetFeedback({
+        tone: 'success',
+        message:
+          'Password reset instructions have been sent if an account exists for that email address.',
+      });
+      showToast({
+        tone: 'success',
+        title: 'Password reset email sent',
+        description: 'Check your inbox for reset instructions.',
+      });
+    } catch (error) {
+      setResetFeedback({
+        tone: 'error',
+        message: getReadableAuthError(error),
+      });
+    } finally {
+      setResetSubmitting(false);
+    }
+  };
+
+  return (
+    <PublicLayout>
+      <section className="mx-auto max-w-md px-4 py-10 sm:px-6 sm:py-16">
+        <div className="mb-6 flex flex-col items-center text-center">
+          <BrandLogo to="" size="lg" showWordmark={false} />
+          <h1 className="font-display mt-4 text-2xl font-bold tracking-tight text-[#102A43] sm:text-3xl">
+            Sign in to WEBDEV
+          </h1>
+          <p className="mt-1.5 text-sm text-[#64748B]">
+            Enter your email and password to access your portal.
+          </p>
+        </div>
+
+        <Card padding="lg">
+          <form onSubmit={handleStudentLogin} className="space-y-4" noValidate>
+            <FormInput
+              label="Email Address"
+              name="email"
+              type="email"
+              autoComplete="email"
+              placeholder="name@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="login-password"
+                  className="block text-sm font-medium text-[#172033]"
+                >
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetEmail(email);
+                    setResetFeedback(null);
+                    setResetOpen(true);
+                  }}
+                  className="text-xs font-medium text-[#2563EB] hover:underline cursor-pointer"
+                >
+                  Forgot password?
+                </button>
+              </div>
+              <input
+                id="login-password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                className="block w-full min-h-[44px] rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5 text-sm text-[#172033] placeholder:text-[#64748B]/70 transition-colors focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20"
+              />
+            </div>
+
+            {feedback || authError ? (
+              <AlertBanner tone="error" message={feedback ?? authError ?? ''} />
+            ) : null}
+
+            <Button type="submit" fullWidth loading={submitting}>
+              {submitting ? 'Signing in...' : 'Sign In'}
+            </Button>
+          </form>
+
+          <div className="mt-6 border-t border-[#E2E8F0] pt-5 text-center text-xs text-[#64748B]">
+            <span>New student? </span>
+            <Link to="/register" className="font-medium text-[#2563EB] hover:underline">
+              Register here
+            </Link>
+          </div>
+
+          {teacherSignupVisible ? (
+            <div className="mt-5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] p-3.5 text-center">
+              <p className="text-xs font-medium text-[#102A43]">
+                Teacher Setup Open
+              </p>
+              <Link
+                to="/teacher/signup"
+                className="mt-2 inline-flex min-h-[40px] items-center justify-center rounded-lg border border-[#2563EB] bg-white px-4 py-1.5 text-xs font-medium text-[#2563EB] transition-colors hover:bg-[#EFF6FF]"
+              >
+                Continue Teacher Setup with Google
+              </Link>
+            </div>
+          ) : null}
+        </Card>
+      </section>
+
+      <Modal
+        open={resetOpen}
+        onClose={() => setResetOpen(false)}
+        title="Reset Password"
+        description="Enter your registered email address to receive a password reset link."
+        size="sm"
+      >
+        <form onSubmit={handlePasswordReset} className="space-y-4" noValidate>
+          <FormInput
+            label="Email Address"
+            name="resetEmail"
+            type="email"
+            autoComplete="email"
+            placeholder="student@example.com"
+            value={resetEmail}
+            onChange={(e) => setResetEmail(e.target.value)}
+            required
+          />
+
+          {resetFeedback ? (
+            <AlertBanner tone={resetFeedback.tone} message={resetFeedback.message} />
+          ) : null}
+
+          <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+            <Button
+              variant="outline"
+              onClick={() => setResetOpen(false)}
+              disabled={resetSubmitting}
+            >
+              Close
+            </Button>
+            <Button type="submit" loading={resetSubmitting}>
+              {resetSubmitting ? 'Sending...' : 'Send Reset Link'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </PublicLayout>
+  );
+}

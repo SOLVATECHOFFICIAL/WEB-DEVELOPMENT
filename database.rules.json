@@ -1,0 +1,50 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "authorizedTeachers": {
+      ".read": false,
+      ".write": false,
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "liveState": {
+      "currentClass": {
+        ".read": "auth != null && auth.token.email_verified == true",
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
+      }
+    },
+
+    "activeAttendanceSessions": {
+      ".read": "auth != null && auth.token.email_verified == true",
+      "$sessionId": {
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
+      }
+    },
+
+    "liveCheckIns": {
+      "$sessionId": {
+        ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)",
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid && auth.token.email_verified == true && root.child('activeAttendanceSessions').child($sessionId).child('isOpen').val() === true"
+        }
+      }
+    },
+
+    "liveDashboard": {
+      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)",
+      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
+    },
+
+    "livePresence": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || (auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)))",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    }
+  }
+}

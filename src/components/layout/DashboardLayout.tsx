@@ -1,0 +1,341 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import {
+  BarChart3,
+  Bell,
+  Calendar,
+  CheckSquare,
+  ChevronDown,
+  ClipboardCheck,
+  LayoutDashboard,
+  LogOut,
+  Megaphone,
+  Menu,
+  Settings,
+  User,
+  Users,
+  X,
+} from 'lucide-react';
+import { BrandLogo } from '../brand/BrandLogo';
+import { STUDENT_NAV_ITEMS, TEACHER_NAV_ITEMS } from '../../constants/programme';
+import { useAuth } from '../../context/authContext';
+import type { UserRole } from '../../types/programme';
+import { Button } from '../ui/Button';
+
+interface DashboardLayoutProps {
+  role: UserRole;
+  pageTitle: string;
+  sectionLabel: string;
+  unreadNotifications?: number;
+  children: ReactNode;
+}
+
+function NavIcon({ name, className = 'h-4 w-4 shrink-0' }: { name: string; className?: string }) {
+  const props = { className, 'aria-hidden': true as const };
+  switch (name) {
+    case 'calendar':
+      return <Calendar {...props} />;
+    case 'check-square':
+      return <CheckSquare {...props} />;
+    case 'clipboard-check':
+      return <ClipboardCheck {...props} />;
+    case 'megaphone':
+      return <Megaphone {...props} />;
+    case 'bell':
+      return <Bell {...props} />;
+    case 'bar-chart-3':
+      return <BarChart3 {...props} />;
+    case 'users':
+      return <Users {...props} />;
+    case 'user':
+      return <User {...props} />;
+    case 'settings':
+      return <Settings {...props} />;
+    default:
+      return <LayoutDashboard {...props} />;
+  }
+}
+
+export function DashboardLayout({
+  role,
+  pageTitle,
+  sectionLabel,
+  unreadNotifications = 0,
+  children,
+}: DashboardLayoutProps) {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  const { user, signOutUser } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const navItems = role === 'TEACHER_ADMIN' ? TEACHER_NAV_ITEMS : STUDENT_NAV_ITEMS;
+  const roleLabel = role === 'TEACHER_ADMIN' ? 'Teacher Admin' : 'Student';
+  const rootPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
+  const notificationsPath = `${rootPath}/notifications`;
+  const settingsPath =
+    role === 'TEACHER_ADMIN' ? '/teacher/settings' : '/student/profile';
+
+  const mobileBottomItems =
+    role === 'TEACHER_ADMIN'
+      ? TEACHER_NAV_ITEMS.filter((item) =>
+          ['/teacher', '/teacher/participants', '/teacher/classes', '/teacher/settings'].includes(
+            item.to
+          )
+        )
+      : STUDENT_NAV_ITEMS.filter((item) =>
+          ['/student', '/student/classes', '/student/attendance', '/student/profile'].includes(
+            item.to
+          )
+        );
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(event.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAccountMenuOpen(false);
+        setSidebarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, []);
+
+  const handleSignOut = async () => {
+    setAccountMenuOpen(false);
+    setSidebarOpen(false);
+    await signOutUser();
+    navigate(role === 'TEACHER_ADMIN' ? '/teacher/login' : '/login');
+  };
+
+  const renderSidebarContent = () => (
+    <div className="flex h-full flex-col justify-between bg-white">
+      <div>
+        <div className="flex h-16 items-center justify-between border-b border-[#E2E8F0] px-5">
+          <BrandLogo to={rootPath} size="sm" />
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation drawer"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[#64748B] hover:bg-[#F8FAFC] lg:hidden cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <nav aria-label={`${roleLabel} navigation`} className="space-y-1 p-3">
+          {navItems.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.to === rootPath}
+              onClick={() => setSidebarOpen(false)}
+              className={({ isActive }) =>
+                `flex min-h-[44px] items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm transition-colors ${
+                  isActive
+                    ? 'bg-[#EFF6FF] font-medium text-[#2563EB]'
+                    : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]'
+                }`
+              }
+            >
+              <NavIcon name={item.icon} />
+              <span className="truncate">{item.label}</span>
+            </NavLink>
+          ))}
+        </nav>
+      </div>
+
+      <div className="border-t border-[#E2E8F0] p-4">
+        <div className="mb-3 space-y-0.5">
+          <p className="text-xs font-medium text-[#172033] truncate">
+            {user?.email ?? 'Not signed in'}
+          </p>
+          <p className="text-xs text-[#64748B]">{roleLabel}</p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          fullWidth
+          onClick={handleSignOut}
+          className="justify-center"
+        >
+          <LogOut className="h-4 w-4" aria-hidden="true" />
+          <span>Sign Out</span>
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[#F8FAFC] text-[#172033]">
+      <aside className="hidden w-64 shrink-0 border-r border-[#E2E8F0] bg-white lg:block">
+        <div className="sticky top-0 h-screen">{renderSidebarContent()}</div>
+      </aside>
+
+      {sidebarOpen ? (
+        <div className="fixed inset-0 z-40 flex lg:hidden">
+          <div
+            className="animate-webdev-backdrop fixed inset-0 bg-[#102A43]/40 backdrop-blur-[2px]"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative z-50 w-72 max-w-[85vw] border-r border-[#E2E8F0] bg-white shadow-xl">
+            {renderSidebarContent()}
+          </aside>
+        </div>
+      ) : null}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-white/95 px-4 backdrop-blur-sm sm:h-16 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open workspace navigation"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#172033] hover:bg-[#F8FAFC] lg:hidden cursor-pointer"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+
+            <div className="lg:hidden shrink-0">
+              <BrandLogo to={rootPath} size="sm" showWordmark={false} />
+            </div>
+
+            <div className="min-w-0">
+              <div className="hidden items-center gap-2 text-xs text-[#64748B] sm:flex">
+                <span>{roleLabel}</span>
+                <span aria-hidden="true">/</span>
+                <span className="truncate">{sectionLabel}</span>
+              </div>
+              <h1 className="font-display text-sm font-semibold text-[#172033] truncate sm:text-lg">
+                {pageTitle}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to={notificationsPath}
+              aria-label={
+                unreadNotifications > 0
+                  ? `Open notifications (${unreadNotifications} unread)`
+                  : 'Open notifications'
+              }
+              className="relative inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:bg-[#EFF6FF] hover:text-[#2563EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+              {unreadNotifications > 0 ? (
+                <span className="absolute -right-1 -top-1 inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#2563EB] px-1 text-[10px] font-semibold text-white tabular-nums">
+                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                </span>
+              ) : null}
+            </Link>
+
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#172033] transition-colors hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] cursor-pointer"
+              >
+                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#EFF6FF] text-[#2563EB]">
+                  <User className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+                <span className="hidden max-w-[160px] truncate sm:inline">
+                  {user?.email ?? roleLabel}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
+              </button>
+
+              {accountMenuOpen ? (
+                <div
+                  role="menu"
+                  className="animate-webdev-menu absolute right-0 mt-2 w-60 rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-lg"
+                >
+                  <div className="border-b border-[#E2E8F0] px-3 py-2.5">
+                    <p className="text-xs font-semibold text-[#172033] truncate">
+                      {user?.email ?? 'Signed-in Account'}
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#64748B]">{roleLabel}</p>
+                  </div>
+
+                  <div className="py-1">
+                    <Link
+                      to={settingsPath}
+                      role="menuitem"
+                      onClick={() => setAccountMenuOpen(false)}
+                      className="flex min-h-[40px] items-center gap-2.5 rounded-lg px-3 text-xs font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                    >
+                      <Settings className="h-4 w-4 text-[#64748B]" aria-hidden="true" />
+                      <span>
+                        {role === 'TEACHER_ADMIN'
+                          ? 'Account & Settings'
+                          : 'My Profile'}
+                      </span>
+                    </Link>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleSignOut}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 text-left text-xs font-medium text-[#DC2626] hover:bg-red-50 cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                      <span>Sign Out</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 px-4 pt-5 pb-24 sm:px-6 lg:px-8 lg:py-7">
+          <div
+            key={location.pathname}
+            className="animate-webdev-page mx-auto max-w-6xl space-y-6"
+          >
+            {children}
+          </div>
+        </main>
+      </div>
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        aria-label="Mobile quick navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#E2E8F0] bg-white/95 backdrop-blur-md pb-safe lg:hidden"
+      >
+        <div className="grid grid-cols-4">
+          {mobileBottomItems.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.to === rootPath}
+              className={({ isActive }) =>
+                `flex min-h-[56px] flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium transition-colors ${
+                  isActive ? 'text-[#2563EB]' : 'text-[#64748B] hover:text-[#172033]'
+                }`
+              }
+            >
+              <NavIcon name={item.icon} className="h-5 w-5" />
+              <span className="truncate max-w-full">{item.label}</span>
+            </NavLink>
+          ))}
+        </div>
+      </nav>
+    </div>
+  );
+}

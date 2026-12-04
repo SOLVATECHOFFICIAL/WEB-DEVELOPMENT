@@ -1,0 +1,335 @@
+import express from 'express';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createServer as createViteServer } from 'vite';
+import { verifyTeacherFromIdToken } from './server/teacherAuth';
+import {
+  HttpRouteError,
+  handleGetRegistrationStatus,
+  handleSubmitRegistration,
+  handleTeacherDecision,
+  handleUpdateRegistrationSetting,
+  type SubmitRegistrationPayload,
+  type TeacherDecisionAction,
+} from './server/registrationHandlers';
+import {
+  handleGetTeacherSignupStatus,
+  handleProvisionTeacher,
+  handleUpdateTeacherSignupSetting,
+} from './server/teacherHandlers';
+import {
+  handleUpdateStudentPersonalProfile,
+  type UpdateStudentProfilePayload,
+} from './server/studentHandlers';
+import {
+  handleCorrectAttendanceRecord,
+  handleDeleteStudentAccount,
+  handleTeacherAnnouncementMutation,
+  handleTeacherClassMutation,
+  handleUpdateProgrammePreferences,
+  type ProgrammePreferencesPayload,
+  type TeacherAnnouncementPayload,
+  type TeacherClassPayload,
+} from './server/teacherDashboardHandlers';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function extractBearerToken(headerValue: string | undefined): string | null {
+  if (!headerValue || !headerValue.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = headerValue.slice('Bearer '.length).trim();
+  return token.length > 0 ? token : null;
+}
+
+function sendRouteError(res: express.Response, error: unknown) {
+  if (error instanceof HttpRouteError) {
+    res.status(error.status).json({ error: error.message, code: error.code });
+    return;
+  }
+  res.status(500).json({
+    error: error instanceof Error ? error.message : 'Internal server error.',
+  });
+}
+
+async function startServer() {
+  const app = express();
+  const PORT = Number(process.env.PORT) || 3000;
+  const HOST = '0.0.0.0';
+
+  app.use(express.json());
+
+  app.post('/api/auth/verify-teacher', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await verifyTeacherFromIdToken(idToken);
+      res.status(200).json({
+        authorized: result.authorized,
+        provisioned: result.provisioned,
+        role: result.role,
+      });
+    } catch (error) {
+      res.status(401).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Teacher verification failed.',
+      });
+    }
+  });
+
+  app.get('/api/registration/status', async (_req, res) => {
+    try {
+      const status = await handleGetRegistrationStatus();
+      res.status(200).json(status);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/registration/submit', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleSubmitRegistration(
+        idToken,
+        req.body as SubmitRegistrationPayload
+      );
+      res.status(201).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/decision', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleTeacherDecision(
+        idToken,
+        req.body as {
+          studentUid: string;
+          action: TeacherDecisionAction;
+          reason?: string;
+        }
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/registration-setting', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const { registrationOpen } = req.body as { registrationOpen?: unknown };
+      const result = await handleUpdateRegistrationSetting(
+        idToken,
+        Boolean(registrationOpen)
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.get('/api/teacher/signup-status', async (_req, res) => {
+    try {
+      const status = await handleGetTeacherSignupStatus();
+      res.status(200).json(status);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/provision', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleProvisionTeacher(idToken);
+      res.status(result.alreadyProvisioned ? 200 : 201).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/signup-setting', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    const { teacherSignupEnabled } = (req.body ?? {}) as {
+      teacherSignupEnabled?: unknown;
+    };
+    if (typeof teacherSignupEnabled !== 'boolean') {
+      res.status(400).json({
+        error: 'teacherSignupEnabled must be a boolean.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    try {
+      const result = await handleUpdateTeacherSignupSetting(
+        idToken,
+        teacherSignupEnabled
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/student/profile', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleUpdateStudentPersonalProfile(
+        idToken,
+        (req.body ?? {}) as UpdateStudentProfilePayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/delete-student', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleDeleteStudentAccount(
+        idToken,
+        (req.body ?? {}) as { studentUid?: unknown; reason?: unknown }
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/classes', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleTeacherClassMutation(
+        idToken,
+        (req.body ?? {}) as TeacherClassPayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/attendance-correct', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleCorrectAttendanceRecord(
+        idToken,
+        (req.body ?? {}) as { recordId?: unknown; reason?: unknown }
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/announcements', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleTeacherAnnouncementMutation(
+        idToken,
+        (req.body ?? {}) as TeacherAnnouncementPayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/programme-preferences', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleUpdateProgrammePreferences(
+        idToken,
+        (req.body ?? {}) as ProgrammePreferencesPayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, HOST, () => {
+    console.log(`WEBDEV server listening on http://${HOST}:${PORT}`);
+  });
+}
+
+startServer();
