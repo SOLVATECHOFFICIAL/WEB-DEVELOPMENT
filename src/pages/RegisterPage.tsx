@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
@@ -7,6 +7,7 @@ import { SeoHead } from '../components/seo/SeoHead';
 import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
 import {
   AlertBanner,
+  AppLoadingScreen,
   Button,
   Card,
   FormInput,
@@ -137,7 +138,13 @@ function validateAcademicSection(values: RegistrationFormValues): FieldErrors {
 export function RegisterPage() {
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const { user, role, loading: authLoading, refreshSession } = useAuth();
+  const {
+    user,
+    role,
+    loading: authLoading,
+    loadingProgress,
+    refreshSession,
+  } = useAuth();
 
   const { loading: checkingStatus, registrationOpen } = useRegistrationStatus();
   const { showLoader: showStatusLoader, progress: statusProgress } =
@@ -150,13 +157,6 @@ export function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (authLoading || submitting || !user || !role) return;
-    navigate(role === 'TEACHER_ADMIN' ? '/teacher' : '/student', {
-      replace: true,
-    });
-  }, [authLoading, submitting, user, role, navigate]);
 
   const departments = useMemo(
     () => getDepartmentsForCollege(values.collegeId),
@@ -318,6 +318,24 @@ export function RegisterPage() {
       setSubmitting(false);
     }
   };
+
+  if (authLoading) {
+    return (
+      <AppLoadingScreen
+        message="Opening your account..."
+        progress={loadingProgress}
+      />
+    );
+  }
+
+  if (!submitting && user && role) {
+    return (
+      <Navigate
+        to={role === 'TEACHER_ADMIN' ? '/teacher' : '/student'}
+        replace
+      />
+    );
+  }
 
   if (!checkingStatus && (!registrationOpen || !isFirebaseReady)) {
     return (

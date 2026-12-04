@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Building2,
@@ -13,12 +13,12 @@ import heroHallImage from '../assets/images/hero_university_hall_1796420743333.j
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
+import { AppLoadingScreen } from '../components/ui/Loading';
 import {
   DEFAULT_SOCIAL_DESCRIPTION,
   DEFAULT_SOCIAL_TITLE,
 } from '../config/siteConfig';
 import { useAuth } from '../context/authContext';
-import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
 const HIGHLIGHTS = [
@@ -50,8 +50,13 @@ const STEPS = [
 
 export function LandingPage() {
   const navigate = useNavigate();
-  const { user, role, loading: authLoading, signOutUser } = useAuth();
-  const { isStandalone } = usePWAInstall();
+  const {
+    user,
+    role,
+    loading: authLoading,
+    loadingProgress,
+    signOutUser,
+  } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
   const [heroImageError, setHeroImageError] = useState(false);
@@ -59,11 +64,18 @@ export function LandingPage() {
   const isSignedIn = !authLoading && Boolean(user && role);
   const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
 
-  useEffect(() => {
-    if (isStandalone && isSignedIn) {
-      navigate(dashboardPath, { replace: true });
-    }
-  }, [isStandalone, isSignedIn, dashboardPath, navigate]);
+  if (authLoading) {
+    return (
+      <AppLoadingScreen
+        message="Opening your account..."
+        progress={loadingProgress}
+      />
+    );
+  }
+
+  if (isSignedIn) {
+    return <Navigate to={dashboardPath} replace />;
+  }
 
   const registerTarget =
     !regStatusLoading && registrationOpen ? '/register' : '/login';

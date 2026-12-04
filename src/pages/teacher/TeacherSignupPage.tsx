@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { PublicLayout } from '../../components/layout/PublicLayout';
 import { BrandLogo } from '../../components/brand/BrandLogo';
@@ -25,7 +25,14 @@ import { getReadableAuthError } from '../../utils/firebaseErrors';
 export function TeacherSignupPage() {
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const { user, role, loading, firebaseConfigured, refreshSession } = useAuth();
+  const {
+    user,
+    role,
+    loading,
+    loadingProgress,
+    firebaseConfigured,
+    refreshSession,
+  } = useAuth();
 
   const [checkingStatus, setCheckingStatus] = useState(true);
   const { showLoader: showStatusLoader, progress: statusProgress } =
@@ -59,15 +66,22 @@ export function TeacherSignupPage() {
     };
   }, []);
 
-  useEffect(() => {
-    if (loading || submitting || !user || !role) return;
-    if (role === 'TEACHER_ADMIN') {
-      navigate('/teacher', { replace: true });
-    }
-  }, [loading, submitting, user, role, navigate]);
-
   if (loading) {
-    return <AppLoadingScreen message="Checking session..." />;
+    return (
+      <AppLoadingScreen
+        message="Opening your account..."
+        progress={loadingProgress}
+      />
+    );
+  }
+
+  if (!submitting && user && role) {
+    return (
+      <Navigate
+        to={role === 'TEACHER_ADMIN' ? '/teacher' : '/student'}
+        replace
+      />
+    );
   }
 
   const handleTeacherSignup = async () => {

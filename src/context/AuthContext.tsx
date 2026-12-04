@@ -108,6 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentStatus(cached.studentStatus);
       setStudentId(cached.studentId);
       setStatusReason(cached.statusReason);
+      setRawLoading(false);
     }
 
     try {

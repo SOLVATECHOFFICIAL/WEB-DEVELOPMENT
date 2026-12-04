@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { SeoHead } from '../components/seo/SeoHead';
@@ -30,7 +30,14 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { showToast } = useToast();
-  const { user, role, loading, firebaseConfigured, authError } = useAuth();
+  const {
+    user,
+    role,
+    loading,
+    loadingProgress,
+    firebaseConfigured,
+    authError,
+  } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
 
@@ -80,27 +87,25 @@ export function LoginPage() {
     };
   }, []);
 
-  useEffect(() => {
-    if (loading || !user || !role) return;
-
-    if (role === 'TEACHER_ADMIN') {
-      const target =
-        requestedPath && requestedPath.startsWith('/teacher')
-          ? requestedPath
-          : '/teacher';
-      navigate(target, { replace: true });
-      return;
-    }
-
-    const target =
-      requestedPath && requestedPath.startsWith('/student')
-        ? requestedPath
-        : '/student';
-    navigate(target, { replace: true });
-  }, [loading, user, role, requestedPath, navigate]);
-
   if (loading) {
-    return <AppLoadingScreen message="Checking session..." />;
+    return (
+      <AppLoadingScreen
+        message="Opening your account..."
+        progress={loadingProgress}
+      />
+    );
+  }
+
+  if (user && role) {
+    const target =
+      role === 'TEACHER_ADMIN'
+        ? requestedPath && requestedPath.startsWith('/teacher')
+          ? requestedPath
+          : '/teacher'
+        : requestedPath && requestedPath.startsWith('/student')
+          ? requestedPath
+          : '/student';
+    return <Navigate to={target} replace />;
   }
 
   const handleStudentLogin = async (event: FormEvent<HTMLFormElement>) => {

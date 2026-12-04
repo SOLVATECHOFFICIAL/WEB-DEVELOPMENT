@@ -2,6 +2,10 @@
   command = "npm run build"
   publish = "dist"
 
+[build.environment]
+  BUN_VERSION = "1.4.5"
+  SECRETS_SCAN_OMIT_KEYS = "AUTHORIZED_TEACHER_EMAILS,FIREBASE_PROJECT_ID,VITE_FIREBASE_PROJECT_ID"
+
 [functions]
   directory = "netlify/functions"
   node_bundler = "esbuild"

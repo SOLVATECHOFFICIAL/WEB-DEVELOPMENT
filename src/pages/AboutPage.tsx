@@ -1,4 +1,4 @@
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   FileSpreadsheet,
@@ -10,6 +10,7 @@ import {
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
+import { AppLoadingScreen } from '../components/ui/Loading';
 import { useAuth } from '../context/authContext';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
@@ -38,12 +39,31 @@ const ABOUT_CARDS = [
 
 export function AboutPage() {
   const navigate = useNavigate();
-  const { user, role, loading: authLoading, signOutUser } = useAuth();
+  const {
+    user,
+    role,
+    loading: authLoading,
+    loadingProgress,
+    signOutUser,
+  } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
 
   const isSignedIn = !authLoading && Boolean(user && role);
   const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
+
+  if (authLoading) {
+    return (
+      <AppLoadingScreen
+        message="Opening your account..."
+        progress={loadingProgress}
+      />
+    );
+  }
+
+  if (isSignedIn) {
+    return <Navigate to={dashboardPath} replace />;
+  }
 
   const registerTarget =
     !regStatusLoading && registrationOpen ? '/register' : '/login';

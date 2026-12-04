@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { PublicLayout } from '../../components/layout/PublicLayout';
 import { BrandLogo } from '../../components/brand/BrandLogo';
@@ -22,31 +22,38 @@ interface LocationState {
 export function TeacherLoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, role, loading, firebaseConfigured, authError, refreshSession } =
-    useAuth();
+  const {
+    user,
+    role,
+    loading,
+    loadingProgress,
+    firebaseConfigured,
+    authError,
+    refreshSession,
+  } = useAuth();
 
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const requestedPath = (location.state as LocationState | null)?.from;
 
-  useEffect(() => {
-    if (loading || submitting || !user || !role) return;
-
-    if (role === 'TEACHER_ADMIN') {
-      const target =
-        requestedPath && requestedPath.startsWith('/teacher')
-          ? requestedPath
-          : '/teacher';
-      navigate(target, { replace: true });
-      return;
-    }
-
-    navigate('/student', { replace: true });
-  }, [loading, submitting, user, role, requestedPath, navigate]);
-
   if (loading) {
-    return <AppLoadingScreen message="Checking instructor session..." />;
+    return (
+      <AppLoadingScreen
+        message="Opening your account..."
+        progress={loadingProgress}
+      />
+    );
+  }
+
+  if (!submitting && user && role) {
+    const target =
+      role === 'TEACHER_ADMIN'
+        ? requestedPath && requestedPath.startsWith('/teacher')
+          ? requestedPath
+          : '/teacher'
+        : '/student';
+    return <Navigate to={target} replace />;
   }
 
   const handleTeacherGoogleLogin = async () => {
