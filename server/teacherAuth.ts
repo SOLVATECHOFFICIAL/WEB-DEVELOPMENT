@@ -10,9 +10,6 @@ export const MAX_TEACHER_ACCOUNTS = 3;
 export const BOOTSTRAP_TEACHER_EMAIL =
   GITHUB_REPO_SERVER_CONFIG.AUTHORIZED_TEACHER_EMAILS;
 
-const FIREBASE_PROJECT_ID = getResolvedServerProjectId();
-const FIREBASE_WEB_API_KEY = getResolvedServerWebApiKey();
-
 export interface TeacherVerificationResult {
   authorized: boolean;
   provisioned: boolean;
@@ -49,10 +46,11 @@ export async function isEmailAllowlisted(
     return snap.exists && snap.data()?.active === true;
   }
 
-  if (idToken) {
+  const projectId = getResolvedServerProjectId();
+  if (idToken && projectId) {
     try {
       const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        FIREBASE_PROJECT_ID
+        projectId
       )}/databases/(default)/documents/authorizedTeachers/${encodeURIComponent(
         normalizedEmail
       )}`;
@@ -87,10 +85,11 @@ async function checkProvisionedTeacherProfile(
     );
   }
 
-  if (idToken) {
+  const projectId = getResolvedServerProjectId();
+  if (idToken && projectId) {
     try {
       const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        FIREBASE_PROJECT_ID
+        projectId
       )}/databases/(default)/documents/teacherProfiles/${encodeURIComponent(uid)}`;
       const response = await fetch(endpoint, {
         method: 'GET',
@@ -140,8 +139,13 @@ export async function verifyFirebaseUserFromIdToken(idToken: string): Promise<{
     };
   }
 
+  const webApiKey = getResolvedServerWebApiKey();
+  if (!webApiKey) {
+    throw new Error('Firebase server credentials are not configured.');
+  }
+
   const lookupUrl = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
-    FIREBASE_WEB_API_KEY
+    webApiKey
   )}`;
 
   const lookupRes = await fetch(lookupUrl, {

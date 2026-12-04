@@ -227,7 +227,11 @@ export function getAdminServices(): AdminServices | null {
     return null;
   }
 
-  const databaseURL = getResolvedServerDatabaseUrl();
+  const databaseURL =
+    getResolvedServerDatabaseUrl() ||
+    (serviceAccount.projectId
+      ? `https://${serviceAccount.projectId}-default-rtdb.firebaseio.com`
+      : '');
 
   try {
     const app =
@@ -235,7 +239,7 @@ export function getAdminServices(): AdminServices | null {
         ? getApps()[0]
         : initializeApp({
             credential: cert(serviceAccount),
-            databaseURL,
+            ...(databaseURL ? { databaseURL } : {}),
           });
 
     lastAdminConfigError = null;

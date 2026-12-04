@@ -121,21 +121,51 @@ async function computeTokenDocId(token: string): Promise<string> {
   return token.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
 }
 
+const FCM_SW_SCOPE = '/firebase-cloud-messaging-push-scope';
+
+async function waitForServiceWorkerActivation(
+  registration: ServiceWorkerRegistration
+): Promise<ServiceWorkerRegistration> {
+  if (registration.active) {
+    return registration;
+  }
+
+  const candidate = registration.installing || registration.waiting;
+  if (!candidate || candidate.state === 'activated') {
+    return registration;
+  }
+
+  await new Promise<void>((resolve) => {
+    const onStateChange = () => {
+      if (candidate.state === 'activated' || candidate.state === 'redundant') {
+        candidate.removeEventListener('statechange', onStateChange);
+        resolve();
+      }
+    };
+    candidate.addEventListener('statechange', onStateChange);
+  });
+
+  return registration;
+}
+
 async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration> {
-  const existing = await navigator.serviceWorker.getRegistration('/');
+  const swUrl = buildServiceWorkerUrl();
+  const existing = await navigator.serviceWorker.getRegistration(FCM_SW_SCOPE);
   if (existing && (existing.active || existing.installing || existing.waiting)) {
-    const ready = await navigator.serviceWorker.ready;
-    if (ready) {
-      return ready;
+    const scriptUrl =
+      existing.active?.scriptURL ||
+      existing.waiting?.scriptURL ||
+      existing.installing?.scriptURL ||
+      '';
+    if (scriptUrl.endsWith(swUrl)) {
+      return waitForServiceWorkerActivation(existing);
     }
   }
 
-  const registration = await navigator.serviceWorker.register(
-    buildServiceWorkerUrl(),
-    { scope: '/' }
-  );
-  await navigator.serviceWorker.ready;
-  return registration;
+  const registration = await navigator.serviceWorker.register(swUrl, {
+    scope: FCM_SW_SCOPE,
+  });
+  return waitForServiceWorkerActivation(registration);
 }
 
 async function syncTokenWithBackend(

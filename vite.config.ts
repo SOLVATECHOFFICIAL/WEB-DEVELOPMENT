@@ -105,7 +105,6 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],
-        importScripts: ['/firebase-messaging-sw.js'],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/firebase-messaging-sw\.js/],
         runtimeCaching: [
