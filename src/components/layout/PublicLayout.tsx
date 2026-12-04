@@ -179,7 +179,12 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             <Link to="/login" className="hover:text-[#172033] transition-colors">
               Sign In
             </Link>
-            <ShareWebsiteButton variant="outline" size="sm" label="Share" />
+            <ShareWebsiteButton
+              variant="outline"
+              size="sm"
+              label="Share"
+              direction="up"
+            />
           </div>
         </div>
         <div className="border-t border-[#E2E8F0] bg-[#F8FAFC]">

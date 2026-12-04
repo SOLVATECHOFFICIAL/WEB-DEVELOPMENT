@@ -51,6 +51,10 @@ export function getReadableAuthError(error: unknown): string {
         return 'Google sign-in was cancelled.';
       case 'auth/popup-blocked':
         return 'Popups are blocked in your browser. Allow popups and try again.';
+      case 'auth/unauthorized-domain':
+        return 'Sign-in is not enabled for this domain yet. Add this domain to Authorized domains in Firebase Authentication.';
+      case 'auth/operation-not-allowed':
+        return 'This sign-in method is not enabled in Firebase Authentication.';
       case 'auth/requires-recent-login':
         return 'Please sign in again to continue.';
       case 'permission-denied':

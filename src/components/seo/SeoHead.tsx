@@ -1,11 +1,9 @@
 import { useEffect } from 'react';
-
-export const PRODUCTION_BASE_URL = 'https://webdev.vercel.app';
-export const DEFAULT_SOCIAL_TITLE =
-  'WEBDEV - Smart Attendance Management System';
-export const DEFAULT_SOCIAL_DESCRIPTION =
-  'A modern digital platform for managing attendance, classes, students, teachers and attendance reports.';
-export const DEFAULT_SOCIAL_IMAGE = `${PRODUCTION_BASE_URL}/og-image.png`;
+import {
+  DEFAULT_SOCIAL_DESCRIPTION,
+  DEFAULT_SOCIAL_TITLE,
+  getSiteBaseUrl,
+} from '../../config/siteConfig';
 
 interface SeoHeadProps {
   title?: string;
@@ -56,6 +54,8 @@ export function SeoHead({
 }: SeoHeadProps) {
   useEffect(() => {
     document.title = title;
+    const baseUrl = getSiteBaseUrl();
+    const socialImage = `${baseUrl}/og-image.png`;
 
     const normalizedPath = canonicalPath
       ? canonicalPath === '/'
@@ -65,9 +65,7 @@ export function SeoHead({
           : `/${canonicalPath}`
       : null;
 
-    const canonicalUrl = normalizedPath
-      ? `${PRODUCTION_BASE_URL}${normalizedPath}`
-      : null;
+    const canonicalUrl = normalizedPath ? `${baseUrl}${normalizedPath}` : null;
 
     upsertMeta('meta[name="description"]', { name: 'description' }, description);
     upsertMeta(
@@ -83,9 +81,7 @@ export function SeoHead({
     const socialDescription = noIndex
       ? DEFAULT_SOCIAL_DESCRIPTION
       : description;
-    const socialUrl = noIndex
-      ? PRODUCTION_BASE_URL
-      : canonicalUrl || PRODUCTION_BASE_URL;
+    const socialUrl = noIndex ? baseUrl : canonicalUrl || baseUrl;
 
     upsertMeta(
       'meta[property="og:type"]',
@@ -115,7 +111,17 @@ export function SeoHead({
     upsertMeta(
       'meta[property="og:image"]',
       { property: 'og:image' },
-      DEFAULT_SOCIAL_IMAGE
+      socialImage
+    );
+    upsertMeta(
+      'meta[property="og:image:secure_url"]',
+      { property: 'og:image:secure_url' },
+      socialImage
+    );
+    upsertMeta(
+      'meta[property="og:image:alt"]',
+      { property: 'og:image:alt' },
+      socialTitle
     );
 
     upsertMeta(
@@ -136,7 +142,12 @@ export function SeoHead({
     upsertMeta(
       'meta[name="twitter:image"]',
       { name: 'twitter:image' },
-      DEFAULT_SOCIAL_IMAGE
+      socialImage
+    );
+    upsertMeta(
+      'meta[name="twitter:image:alt"]',
+      { name: 'twitter:image:alt' },
+      socialTitle
     );
 
     const verificationToken = (

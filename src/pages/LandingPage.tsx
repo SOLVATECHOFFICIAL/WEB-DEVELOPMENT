@@ -10,11 +10,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
+import { SeoHead } from '../components/seo/SeoHead';
 import {
   DEFAULT_SOCIAL_DESCRIPTION,
   DEFAULT_SOCIAL_TITLE,
-  SeoHead,
-} from '../components/seo/SeoHead';
+} from '../config/siteConfig';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
 import { Card } from '../components/ui/Card';
 import { PROGRAMME_TRACKS } from '../constants/academicCatalogue';
@@ -287,7 +287,7 @@ export function LandingPage() {
             >
               Sign In
             </Link>
-            <ShareWebsiteButton variant="dark" size="md" />
+            <ShareWebsiteButton variant="dark" size="md" direction="up" />
           </div>
         </div>
       </section>

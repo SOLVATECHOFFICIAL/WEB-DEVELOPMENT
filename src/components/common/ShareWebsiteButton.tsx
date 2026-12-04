@@ -11,14 +11,16 @@ import { useToast } from '../../context/toastContext';
 import {
   DEFAULT_SOCIAL_DESCRIPTION,
   DEFAULT_SOCIAL_TITLE,
-  PRODUCTION_BASE_URL,
-} from '../seo/SeoHead';
+  getSiteBaseUrl,
+} from '../../config/siteConfig';
 
 interface ShareWebsiteButtonProps {
   variant?: 'primary' | 'outline' | 'dark';
   size?: 'sm' | 'md';
   path?: string;
   label?: string;
+  direction?: 'down' | 'up';
+  align?: 'left' | 'right' | 'auto';
   className?: string;
 }
 
@@ -63,6 +65,8 @@ export function ShareWebsiteButton({
   size = 'md',
   path = '',
   label = 'Share Website',
+  direction = 'down',
+  align = 'auto',
   className = '',
 }: ShareWebsiteButtonProps) {
   const { showToast } = useToast();
@@ -76,7 +80,7 @@ export function ShareWebsiteButton({
         ? path
         : `/${path}`
       : '';
-  const shareUrl = `${PRODUCTION_BASE_URL}${normalizedPath}`;
+  const shareUrl = `${getSiteBaseUrl()}${normalizedPath}`;
   const shareTitle = DEFAULT_SOCIAL_TITLE;
   const shareDescription = DEFAULT_SOCIAL_DESCRIPTION;
   const whatsappUrl = buildWhatsAppShareUrl(
@@ -203,7 +207,15 @@ export function ShareWebsiteButton({
         <div
           role="menu"
           aria-label="Share WEBDEV website options"
-          className="animate-webdev-menu absolute right-0 z-40 mt-2 w-64 rounded-xl border border-[#E2E8F0] bg-white p-1.5 text-left shadow-lg"
+          className={`animate-webdev-menu absolute z-40 w-64 rounded-xl border border-[#E2E8F0] bg-white p-1.5 text-left shadow-lg ${
+            direction === 'up' ? 'bottom-full mb-2' : 'top-full mt-2'
+          } ${
+            align === 'left'
+              ? 'left-0'
+              : align === 'right'
+                ? 'right-0'
+                : 'left-0 sm:left-auto sm:right-0'
+          }`}
         >
           <div className="border-b border-[#E2E8F0] px-3 py-2">
             <p className="text-xs font-semibold text-[#102A43]">Share WEBDEV</p>

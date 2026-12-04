@@ -1,25 +1,59 @@
+import fs from 'fs';
+import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-function googleSiteVerificationPlugin(): Plugin {
+const DEFAULT_SITE_URL = 'https://web-development-ivory-two.vercel.app';
+
+function resolveBuildSiteUrl(): string {
+  const raw = process.env.VITE_SITE_URL?.trim().replace(/\/+$/, '');
+  if (!raw) return DEFAULT_SITE_URL;
+  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+}
+
+function siteSeoPlugin(): Plugin {
+  const siteUrl = resolveBuildSiteUrl();
+  let outDir = 'dist';
+
   return {
-    name: 'webdev-google-site-verification',
+    name: 'webdev-site-seo',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
     transformIndexHtml(html) {
+      let updated = html;
+      if (siteUrl !== DEFAULT_SITE_URL) {
+        updated = updated.split(DEFAULT_SITE_URL).join(siteUrl);
+      }
+
       const token = process.env.VITE_GOOGLE_SITE_VERIFICATION?.trim();
-      if (!token) return html;
+      if (!token) return updated;
       const safeToken = token.replace(/[^A-Za-z0-9_-]/g, '');
-      if (!safeToken) return html;
-      return html.replace(
+      if (!safeToken) return updated;
+      return updated.replace(
         '</head>',
         `    <meta name="google-site-verification" content="${safeToken}" />\n  </head>`
       );
+    },
+    closeBundle() {
+      if (siteUrl === DEFAULT_SITE_URL) return;
+      for (const fileName of ['robots.txt', 'sitemap.xml']) {
+        const targetPath = path.join(outDir, fileName);
+        if (!fs.existsSync(targetPath)) continue;
+        const content = fs.readFileSync(targetPath, 'utf-8');
+        fs.writeFileSync(
+          targetPath,
+          content.split(DEFAULT_SITE_URL).join(siteUrl),
+          'utf-8'
+        );
+      }
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), googleSiteVerificationPlugin()],
+  plugins: [react(), tailwindcss(), siteSeoPlugin()],
   build: {
     rollupOptions: {
       output: {

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
+import { PRODUCTION_BASE_URL } from '../config/siteConfig';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
 import { Card } from '../components/ui/Card';
 import { PROGRAMME_BRAND } from '../constants/programme';
@@ -81,7 +82,7 @@ export function AboutPage() {
                 <span>Student Portal</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </Link>
-              <ShareWebsiteButton path="/about" variant="outline" />
+              <ShareWebsiteButton path="/about" variant="outline" align="left" />
             </div>
           </div>
         </div>
@@ -127,7 +128,7 @@ export function AboutPage() {
                 <p className="mt-2 text-sm leading-relaxed text-[#64748B]">
                   Prospective participants can check registration availability and sign in through the official portal at{' '}
                   <span className="font-mono text-xs font-medium text-[#172033]">
-                    https://webdev.vercel.app
+                    {PRODUCTION_BASE_URL}
                   </span>
                   . Approved students receive official schedule updates, notifications, and support contact details directly inside their Student Dashboard.
                 </p>
