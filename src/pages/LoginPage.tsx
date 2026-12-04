@@ -12,6 +12,7 @@ import {
 } from '../components/ui';
 import { useAuth } from '../context/authContext';
 import { useToast } from '../context/toastContext';
+import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 import {
   fetchTeacherSignupStatus,
   loginStudentWithEmail,
@@ -21,6 +22,7 @@ import { getReadableAuthError } from '../utils/firebaseErrors';
 
 interface LocationState {
   from?: string;
+  registrationClosedNotice?: boolean;
 }
 
 export function LoginPage() {
@@ -29,12 +31,16 @@ export function LoginPage() {
   const { showToast } = useToast();
   const { user, role, studentStatus, loading, firebaseConfigured, authError } =
     useAuth();
+  const { loading: regStatusLoading, registrationOpen } =
+    useRegistrationStatus();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [teacherSignupVisible, setTeacherSignupVisible] = useState(false);
+  const [showClosedNoticeFromClick, setShowClosedNoticeFromClick] =
+    useState(false);
 
   const [resetOpen, setResetOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
@@ -44,7 +50,13 @@ export function LoginPage() {
     message: string;
   } | null>(null);
 
-  const requestedPath = (location.state as LocationState | null)?.from;
+  const locationState = location.state as LocationState | null;
+  const requestedPath = locationState?.from;
+  const shouldShowClosedNotice =
+    !regStatusLoading &&
+    !registrationOpen &&
+    (Boolean(locationState?.registrationClosedNotice) ||
+      showClosedNoticeFromClick);
 
   useEffect(() => {
     let active = true;
@@ -184,6 +196,16 @@ export function LoginPage() {
         </div>
 
         <Card padding="lg">
+          {shouldShowClosedNotice ? (
+            <div className="mb-5">
+              <AlertBanner
+                tone="warning"
+                title="Registration Form Closed"
+                message="The student registration form has been closed for now. Please sign in if you already have an account, or check back later when registration reopens."
+              />
+            </div>
+          ) : null}
+
           <form onSubmit={handleStudentLogin} className="space-y-4" noValidate>
             <FormInput
               label="Email Address"
@@ -240,9 +262,22 @@ export function LoginPage() {
 
           <div className="mt-6 border-t border-[#E2E8F0] pt-5 text-center text-xs text-[#64748B]">
             <span>New student? </span>
-            <Link to="/register" className="font-medium text-[#2563EB] hover:underline">
-              Register here
-            </Link>
+            {!regStatusLoading && registrationOpen ? (
+              <Link
+                to="/register"
+                className="font-medium text-[#2563EB] hover:underline"
+              >
+                Create an account
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowClosedNoticeFromClick(true)}
+                className="font-medium text-[#2563EB] hover:underline cursor-pointer"
+              >
+                Create an account
+              </button>
+            )}
           </div>
 
           {teacherSignupVisible ? (

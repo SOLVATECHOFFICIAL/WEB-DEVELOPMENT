@@ -1,14 +1,22 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
 import { AlertBanner, LoadingState } from '../../components/ui';
 import { useAuth } from '../../context/authContext';
+import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import { fetchTeacherSignupStatus } from '../../services/authService';
 import {
   subscribeToAllAttendanceCodes,
   syncClosedClassAbsences,
 } from '../../services/attendanceService';
+import {
+  subscribeForegroundPushMessages,
+  subscribeServiceWorkerNavigation,
+  syncExistingPushTokenIfGranted,
+} from '../../services/pushNotificationService';
+import { subscribeToUnreadNotificationCount } from '../../services/realtimeService';
 import { subscribeToProgrammeClasses } from '../../services/studentService';
 import {
   subscribeToAllAnnouncements,
@@ -91,6 +99,8 @@ const TEACHER_SECTION_META: Record<
 
 export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const { showToast } = useToast();
   const meta = TEACHER_SECTION_META[section];
 
   const [profiles, setProfiles] = useState<StudentProfile[]>([]);
@@ -102,6 +112,8 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [notificationsLoaded, setNotificationsLoaded] = useState(false);
+  const [rtdbUnreadCount, setRtdbUnreadCount] = useState<number | null>(null);
   const [settings, setSettings] = useState<ApplicationSettings | null>(null);
   const [teacherSeatsFull, setTeacherSeatsFull] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -177,10 +189,34 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
     const unsubNotifications = subscribeToTeacherNotifications(
       user.uid,
       (data) => {
-        if (active) setNotifications(data);
+        if (active) {
+          setNotifications(data);
+          setNotificationsLoaded(true);
+        }
       },
       handleSyncError
     );
+
+    const unsubRtdbUnread = subscribeToUnreadNotificationCount(
+      user.uid,
+      (count) => {
+        if (active) setRtdbUnreadCount(count);
+      }
+    );
+
+    const unsubForegroundPush = subscribeForegroundPushMessages((payload) => {
+      showToast({
+        tone: 'info',
+        title: payload.title,
+        description: payload.body,
+      });
+    });
+
+    const unsubSwNav = subscribeServiceWorkerNavigation((route) => {
+      navigate(route);
+    });
+
+    void syncExistingPushTokenIfGranted().catch(() => undefined);
 
     void fetchTeacherSignupStatus()
       .then((status) => {
@@ -200,10 +236,16 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       unsubAuditLogs();
       unsubSettings();
       unsubNotifications();
+      unsubRtdbUnread();
+      unsubForegroundPush();
+      unsubSwNav();
     };
-  }, [user]);
+  }, [user, navigate, showToast]);
 
-  const unreadCount = notifications.filter((item) => !item.read).length;
+  const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
+  const unreadCount = notificationsLoaded
+    ? firestoreUnreadCount
+    : (rtdbUnreadCount ?? firestoreUnreadCount);
 
   return (
     <DashboardLayout

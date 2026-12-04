@@ -152,7 +152,12 @@ export function DashboardLayout({
               }
             >
               <NavIcon name={item.icon} />
-              <span className="truncate">{item.label}</span>
+              <span className="truncate flex-1">{item.label}</span>
+              {item.to === notificationsPath && unreadNotifications > 0 ? (
+                <span className="inline-flex min-h-[20px] min-w-[20px] items-center justify-center rounded-full bg-[#2563EB] px-1.5 text-[10px] font-semibold text-white tabular-nums">
+                  {unreadNotifications > 999 ? '999+' : unreadNotifications}
+                </span>
+              ) : null}
             </NavLink>
           ))}
         </nav>
@@ -239,7 +244,7 @@ export function DashboardLayout({
               <Bell className="h-4 w-4" aria-hidden="true" />
               {unreadNotifications > 0 ? (
                 <span className="absolute -right-1 -top-1 inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#2563EB] px-1 text-[10px] font-semibold text-white tabular-nums">
-                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                  {unreadNotifications > 999 ? '999+' : unreadNotifications}
                 </span>
               ) : null}
             </Link>

@@ -2,12 +2,14 @@ import { cert, getApps, initializeApp, type App, type ServiceAccount } from 'fir
 import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getDatabase, type Database } from 'firebase-admin/database';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 
 interface AdminServices {
   app: App;
   auth: Auth;
   db: Firestore;
   rtdb: Database;
+  messaging: Messaging;
 }
 
 let cachedServices: AdminServices | null | undefined;
@@ -83,6 +85,7 @@ export function getAdminServices(): AdminServices | null {
     auth: getAuth(app),
     db: getFirestore(app),
     rtdb: getDatabase(app),
+    messaging: getMessaging(app),
   };
 
   return cachedServices;

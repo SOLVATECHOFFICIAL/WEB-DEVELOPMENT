@@ -198,13 +198,23 @@ export interface OnlineAttendanceCodeRecord {
   lastUsedAt?: string;
 }
 
+export type AnnouncementCategory =
+  | 'general'
+  | 'schedule'
+  | 'attendance'
+  | 'programme';
+
 export interface AnnouncementRecord {
   id: string;
   title: string;
   body: string;
+  category?: AnnouncementCategory;
   audience: 'all' | 'approved_students' | 'track';
   trackId?: string;
   priority: 'normal' | 'important';
+  pinned?: boolean;
+  pinnedAt?: string;
+  pinnedByUid?: string;
   authorUid: string;
   authorName: string;
   published: boolean;
@@ -220,10 +230,24 @@ export interface NotificationRecord {
   body: string;
   category: 'application' | 'attendance' | 'class' | 'announcement' | 'system';
   read: boolean;
+  readAt?: string;
   actionRoute?: string;
   classId?: string;
+  announcementId?: string;
   eventType?: string;
+  dedupeKey?: string;
+  essential?: boolean;
   createdAt: string;
+}
+
+export interface NotificationPreferencesRecord {
+  userId: string;
+  announcements: boolean;
+  classes: boolean;
+  attendance: boolean;
+  pushEnabled: boolean;
+  essentialAccountAlerts: true;
+  updatedAt: string;
 }
 
 export interface ApplicationSettings {

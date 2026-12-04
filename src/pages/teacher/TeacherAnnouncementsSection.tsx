@@ -1,5 +1,13 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Edit3, Globe, Megaphone, Plus, Trash2 } from 'lucide-react';
+import {
+  Edit3,
+  Globe,
+  Megaphone,
+  Pin,
+  PinOff,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import {
   AlertBanner,
   Button,
@@ -15,7 +23,10 @@ import {
 import { PROGRAMME_TRACKS } from '../../constants/academicCatalogue';
 import { useToast } from '../../context/toastContext';
 import { mutateTeacherAnnouncement } from '../../services/teacherService';
-import type { AnnouncementRecord } from '../../types/programme';
+import type {
+  AnnouncementCategory,
+  AnnouncementRecord,
+} from '../../types/programme';
 import { formatTeacherDateTime } from '../../utils/auditFormatting';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
 
@@ -24,7 +35,14 @@ interface TeacherAnnouncementsSectionProps {
   loading: boolean;
 }
 
-type AnnouncementFilter = 'ALL' | 'published' | 'draft';
+type AnnouncementFilter = 'ALL' | 'published' | 'draft' | 'pinned';
+
+const CATEGORY_LABELS: Record<AnnouncementCategory, string> = {
+  general: 'General',
+  schedule: 'Class Schedule',
+  attendance: 'Attendance',
+  programme: 'Programme',
+};
 
 export function TeacherAnnouncementsSection({
   announcements,
@@ -41,20 +59,23 @@ export function TeacherAnnouncementsSection({
   );
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [category, setCategory] = useState<AnnouncementCategory>('general');
   const [audience, setAudience] = useState<
     'all' | 'approved_students' | 'track'
   >('all');
   const [trackId, setTrackId] = useState('');
   const [priority, setPriority] = useState<'normal' | 'important'>('normal');
+  const [pinned, setPinned] = useState(false);
   const [publishNow, setPublishNow] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Publish / Delete confirmations
+  // Publish / Pin / Delete states
   const [publishTarget, setPublishTarget] = useState<AnnouncementRecord | null>(
     null
   );
   const [updatingPublish, setUpdatingPublish] = useState(false);
+  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<AnnouncementRecord | null>(
     null
@@ -64,6 +85,7 @@ export function TeacherAnnouncementsSection({
   const filtered = useMemo(() => {
     if (filter === 'published') return announcements.filter((a) => a.published);
     if (filter === 'draft') return announcements.filter((a) => !a.published);
+    if (filter === 'pinned') return announcements.filter((a) => a.pinned);
     return announcements;
   }, [announcements, filter]);
 
@@ -71,9 +93,11 @@ export function TeacherAnnouncementsSection({
     setEditingItem(null);
     setTitle('');
     setBody('');
+    setCategory('general');
     setAudience('all');
     setTrackId('');
     setPriority('normal');
+    setPinned(false);
     setPublishNow(true);
     setFormError(null);
     setModalOpen(true);
@@ -83,9 +107,11 @@ export function TeacherAnnouncementsSection({
     setEditingItem(item);
     setTitle(item.title);
     setBody(item.body);
+    setCategory(item.category || 'general');
     setAudience(item.audience || 'all');
     setTrackId(item.trackId || '');
     setPriority(item.priority === 'important' ? 'important' : 'normal');
+    setPinned(Boolean(item.pinned));
     setPublishNow(Boolean(item.published));
     setFormError(null);
     setModalOpen(true);
@@ -112,9 +138,11 @@ export function TeacherAnnouncementsSection({
         announcementId: editingItem?.id,
         title: title.trim(),
         body: body.trim(),
+        category,
         audience,
         trackId: audience === 'track' ? trackId : undefined,
         priority,
+        pinned,
         publishNow,
       });
 
@@ -132,6 +160,31 @@ export function TeacherAnnouncementsSection({
       setFormError(getReadableAuthError(error));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTogglePin = async (item: AnnouncementRecord) => {
+    setPinBusyId(item.id);
+    const nextAction = item.pinned ? 'UNPIN' : 'PIN';
+    try {
+      await mutateTeacherAnnouncement({
+        action: nextAction,
+        announcementId: item.id,
+      });
+      showToast({
+        tone: 'success',
+        title:
+          nextAction === 'PIN' ? 'Announcement pinned' : 'Announcement unpinned',
+        description: item.title,
+      });
+    } catch (error) {
+      showToast({
+        tone: 'error',
+        title: 'Unable to update pin status',
+        description: getReadableAuthError(error),
+      });
+    } finally {
+      setPinBusyId(null);
     }
   };
 
@@ -206,6 +259,10 @@ export function TeacherAnnouncementsSection({
               value: 'draft',
               label: `Drafts (${announcements.filter((a) => !a.published).length})`,
             },
+            {
+              value: 'pinned',
+              label: `Pinned (${announcements.filter((a) => a.pinned).length})`,
+            },
           ]}
         />
 
@@ -240,62 +297,97 @@ export function TeacherAnnouncementsSection({
         />
       ) : (
         <div className="space-y-4">
-          {filtered.map((item) => (
-            <Card key={item.id} padding="md">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-display text-base font-semibold text-[#102A43]">
-                      {item.title}
-                    </h3>
-                    <StatusBadge
-                      label={item.published ? 'Published' : 'Draft'}
-                      tone={item.published ? 'success' : 'neutral'}
-                    />
-                    {item.priority === 'important' ? (
-                      <StatusBadge label="Important" tone="warning" />
-                    ) : null}
+          {filtered.map((item) => {
+            const categoryLabel =
+              CATEGORY_LABELS[item.category || 'general'] || 'General';
+            return (
+              <Card
+                key={item.id}
+                padding="md"
+                className={item.pinned ? 'border-blue-200 bg-[#EFF6FF]/25' : ''}
+              >
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {item.pinned ? (
+                        <Pin
+                          className="h-3.5 w-3.5 text-[#2563EB] shrink-0"
+                          aria-label="Pinned announcement"
+                        />
+                      ) : null}
+                      <h3 className="font-display text-base font-semibold text-[#102A43]">
+                        {item.title}
+                      </h3>
+                      <StatusBadge
+                        label={item.published ? 'Published' : 'Draft'}
+                        tone={item.published ? 'success' : 'neutral'}
+                      />
+                      {item.pinned ? (
+                        <StatusBadge label="Pinned" tone="info" withIcon={false} />
+                      ) : null}
+                      {item.priority === 'important' ? (
+                        <StatusBadge label="Important" tone="warning" />
+                      ) : null}
+                    </div>
+                    <p className="text-sm leading-relaxed text-[#172033] whitespace-pre-line">
+                      {item.body}
+                    </p>
+                    <p className="text-xs text-[#64748B] tabular-nums">
+                      {categoryLabel} · By {item.authorName} ·{' '}
+                      {item.published
+                        ? `Published ${formatTeacherDateTime(item.publishedAt || item.updatedAt)}`
+                        : `Saved ${formatTeacherDateTime(item.updatedAt || item.createdAt)}`}
+                    </p>
                   </div>
-                  <p className="text-sm leading-relaxed text-[#172033] whitespace-pre-line">
-                    {item.body}
-                  </p>
-                  <p className="text-xs text-[#64748B] tabular-nums">
-                    By {item.authorName} ·{' '}
-                    {item.published
-                      ? `Published ${formatTeacherDateTime(item.publishedAt || item.updatedAt)}`
-                      : `Created ${formatTeacherDateTime(item.createdAt)}`}
-                  </p>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => openEditModal(item)}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Edit</span>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={item.published ? 'outline' : 'primary'}
-                    onClick={() => setPublishTarget(item)}
-                  >
-                    <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{item.published ? 'Unpublish' : 'Publish'}</span>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() => setDeleteTarget(item)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Delete</span>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleTogglePin(item)}
+                      loading={pinBusyId === item.id}
+                    >
+                      {item.pinned ? (
+                        <>
+                          <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Unpin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Pin</span>
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => openEditModal(item)}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={item.published ? 'outline' : 'primary'}
+                      onClick={() => setPublishTarget(item)}
+                    >
+                      <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{item.published ? 'Unpublish' : 'Publish'}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => setDeleteTarget(item)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Delete</span>
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            </Card>
-          ))}
+              </Card>
+            );
+          })}
         </div>
       )}
 
@@ -339,14 +431,27 @@ export function TeacherAnnouncementsSection({
           {formError ? <AlertBanner tone="error" message={formError} /> : null}
 
           <FormInput
-            label="Title"
+            label="Announcement Title"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Week 3 Project Review Schedule"
             required
           />
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <FormSelect
+              label="Category"
+              value={category}
+              onChange={(e) =>
+                setCategory(e.target.value as AnnouncementCategory)
+              }
+              options={[
+                { value: 'general', label: 'General' },
+                { value: 'schedule', label: 'Class Schedule' },
+                { value: 'attendance', label: 'Attendance' },
+                { value: 'programme', label: 'Programme' },
+              ]}
+            />
             <FormSelect
               label="Audience"
               value={audience}
@@ -407,15 +512,27 @@ export function TeacherAnnouncementsSection({
             />
           </div>
 
-          <label className="flex items-center gap-2.5 text-sm text-[#172033] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={publishNow}
-              onChange={(e) => setPublishNow(e.target.checked)}
-              className="h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
-            />
-            <span>Publish immediately to approved students</span>
-          </label>
+          <div className="space-y-2.5 pt-1">
+            <label className="flex items-center gap-2.5 text-sm text-[#172033] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={publishNow}
+                onChange={(e) => setPublishNow(e.target.checked)}
+                className="h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+              />
+              <span>Publish immediately and notify students</span>
+            </label>
+
+            <label className="flex items-center gap-2.5 text-sm text-[#172033] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pinned}
+                onChange={(e) => setPinned(e.target.checked)}
+                className="h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+              />
+              <span>Pin this announcement at the top</span>
+            </label>
+          </div>
         </form>
       </Modal>
 
@@ -433,7 +550,7 @@ export function TeacherAnnouncementsSection({
         message={
           publishTarget?.published
             ? `Unpublishing "${publishTarget.title}" will hide it from students until published again.`
-            : `Publish "${publishTarget?.title ?? ''}" so approved students can see it on their dashboard?`
+            : `Publish "${publishTarget?.title ?? ''}" so approved students can view and receive notifications for it?`
         }
         confirmLabel={publishTarget?.published ? 'Unpublish' : 'Publish'}
         loading={updatingPublish}

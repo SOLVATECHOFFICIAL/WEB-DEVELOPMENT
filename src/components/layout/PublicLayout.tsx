@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { PROGRAMME_BRAND, PUBLIC_NAV_LINKS } from '../../constants/programme';
+import { useRegistrationStatus } from '../../hooks/useRegistrationStatus';
 
 interface PublicLayoutProps {
   children: ReactNode;
@@ -11,6 +12,14 @@ interface PublicLayoutProps {
 export function PublicLayout({ children }: PublicLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
+  const { loading: regStatusLoading, registrationOpen } =
+    useRegistrationStatus();
+  const registerTarget =
+    !regStatusLoading && registrationOpen ? '/register' : '/login';
+  const registerState =
+    !regStatusLoading && registrationOpen
+      ? undefined
+      : { registrationClosedNotice: true };
 
   const renderNavLink = (item: (typeof PUBLIC_NAV_LINKS)[number], mobile = false) => {
     const isRouteLink = !item.href.startsWith('/#');
@@ -61,7 +70,8 @@ export function PublicLayout({ children }: PublicLayoutProps) {
 
           <div className="flex items-center gap-3 shrink-0">
             <Link
-              to="/register"
+              to={registerTarget}
+              state={registerState}
               className="hidden sm:inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
             >
               Student Registration
@@ -84,7 +94,8 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             <nav aria-label="Mobile navigation" className="flex flex-col gap-1">
               {PUBLIC_NAV_LINKS.map((item) => renderNavLink(item, true))}
               <Link
-                to="/register"
+                to={registerTarget}
+                state={registerState}
                 onClick={() => setMobileMenuOpen(false)}
                 className="mt-2 flex min-h-[44px] items-center justify-center rounded-lg bg-[#2563EB] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8]"
               >
@@ -118,7 +129,11 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             <a href="/#how-it-works" className="hover:text-[#172033] transition-colors">
               How It Works
             </a>
-            <Link to="/register" className="hover:text-[#172033] transition-colors">
+            <Link
+              to={registerTarget}
+              state={registerState}
+              className="hover:text-[#172033] transition-colors"
+            >
               Student Registration
             </Link>
             <Link to="/login" className="hover:text-[#172033] transition-colors">

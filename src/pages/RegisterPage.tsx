@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { CheckCircle2, Eye, EyeOff, Lock } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
@@ -21,12 +21,10 @@ import {
 import { normalizeEmail } from '../config/accessControl';
 import { useAuth } from '../context/authContext';
 import { useToast } from '../context/toastContext';
+import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 import { useSmoothLoading } from '../hooks/useSmoothLoading';
 import { isFirebaseReady } from '../lib/firebase';
-import {
-  fetchRegistrationStatus,
-  submitStudentRegistration,
-} from '../services/registrationService';
+import { submitStudentRegistration } from '../services/registrationService';
 import { getReadableAuthError } from '../utils/firebaseErrors';
 
 const REGISTRATION_STEPS = [
@@ -140,10 +138,9 @@ export function RegisterPage() {
   const { showToast } = useToast();
   const { user, role, refreshSession } = useAuth();
 
-  const [checkingStatus, setCheckingStatus] = useState(true);
+  const { loading: checkingStatus, registrationOpen } = useRegistrationStatus();
   const { showLoader: showStatusLoader, progress: statusProgress } =
     useSmoothLoading(checkingStatus);
-  const [registrationOpen, setRegistrationOpen] = useState(true);
   const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
 
   const [values, setValues] = useState<RegistrationFormValues>(INITIAL_VALUES);
@@ -152,26 +149,6 @@ export function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    const loadStatus = async () => {
-      try {
-        const status = await fetchRegistrationStatus();
-        if (active) {
-          setRegistrationOpen(status.registrationOpen);
-        }
-      } finally {
-        if (active) {
-          setCheckingStatus(false);
-        }
-      }
-    };
-    void loadStatus();
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const departments = useMemo(
     () => getDepartmentsForCollege(values.collegeId),
@@ -315,14 +292,33 @@ export function RegisterPage() {
       navigate('/account-status', { replace: true });
     } catch (error) {
       const message = getReadableAuthError(error);
-      if (message.toLowerCase().includes('currently closed')) {
-        setRegistrationOpen(false);
+      if (
+        message.toLowerCase().includes('closed') ||
+        (error instanceof Error &&
+          'code' in error &&
+          (error as { code?: unknown }).code === 'registration-closed')
+      ) {
+        navigate('/login', {
+          replace: true,
+          state: { registrationClosedNotice: true },
+        });
+        return;
       }
       setSubmitError(message);
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (!checkingStatus && (!registrationOpen || !isFirebaseReady)) {
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={{ registrationClosedNotice: true }}
+      />
+    );
+  }
 
   const fullNamePreview = [
     values.firstName.trim(),
@@ -379,38 +375,12 @@ export function RegisterPage() {
           </div>
         ) : null}
 
-        {showStatusLoader ? (
+        {showStatusLoader || checkingStatus ? (
           <LoadingState
             title="Checking availability"
             description="Please wait..."
             progress={statusProgress}
           />
-        ) : !registrationOpen ? (
-          <Card padding="lg" className="text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-[#D97706]">
-              <Lock className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <h2 className="font-display mt-4 text-xl font-semibold text-[#102A43]">
-              Registration Closed
-            </h2>
-            <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#64748B]">
-              Registration is currently closed. Please check back later.
-            </p>
-            <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
-              <Link
-                to="/login"
-                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#1D4ED8]"
-              >
-                Go to Sign In
-              </Link>
-              <Link
-                to="/"
-                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#E2E8F0] bg-white px-5 py-2.5 text-sm font-medium text-[#172033] hover:bg-[#F8FAFC]"
-              >
-                Return Home
-              </Link>
-            </div>
-          </Card>
         ) : (
           <>
             {/* Multi-Section Step Bar */}

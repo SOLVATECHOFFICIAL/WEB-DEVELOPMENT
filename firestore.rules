@@ -308,21 +308,32 @@ service cloud.firestore {
         && request.resource.data.body is string
         && request.resource.data.body.size() > 0
         && request.resource.data.body.size() <= 8000
-        && request.resource.data.published is bool;
+        && request.resource.data.published is bool
+        && (!('pinned' in request.resource.data) || request.resource.data.pinned is bool)
+        && (!('category' in request.resource.data) || request.resource.data.category in ['general', 'schedule', 'attendance', 'programme']);
       allow delete: if isTeacher();
     }
 
     match /notifications/{notificationId} {
-      allow read: if isTeacher() || (
-        isApprovedStudent(request.auth.uid) && resource.data.userId == request.auth.uid
-      );
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create, delete: if isTeacher();
-      allow update: if isTeacher() || (
-        isApprovedStudent(request.auth.uid)
+      allow update: if isSignedIn()
         && resource.data.userId == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
-        && request.resource.data.read == true
-      );
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt'])
+        && request.resource.data.read == true;
+    }
+
+    match /notificationPreferences/{uid} {
+      allow get: if isOwner(uid) || isTeacher();
+      allow list: if false;
+      allow create, update: if isOwner(uid)
+        && request.resource.data.userId == uid
+        && request.resource.data.essentialAccountAlerts == true
+        && request.resource.data.announcements is bool
+        && request.resource.data.classes is bool
+        && request.resource.data.attendance is bool
+        && request.resource.data.pushEnabled is bool;
+      allow delete: if false;
     }
 
     match /reports/{reportId} {
@@ -331,7 +342,11 @@ service cloud.firestore {
 
     match /fcmTokens/{tokenId} {
       allow read, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create, update: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow create, update: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.token is string
+        && request.resource.data.token.size() >= 10
+        && request.resource.data.token.size() <= 512;
     }
   }
 }

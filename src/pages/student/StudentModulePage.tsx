@@ -1,11 +1,21 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
 import { AlertBanner, LoadingState } from '../../components/ui';
 import { useAuth } from '../../context/authContext';
+import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import { syncClosedClassAbsences } from '../../services/attendanceService';
-import { subscribeToLiveClassState } from '../../services/realtimeService';
+import {
+  subscribeForegroundPushMessages,
+  subscribeServiceWorkerNavigation,
+  syncExistingPushTokenIfGranted,
+} from '../../services/pushNotificationService';
+import {
+  subscribeToLiveClassState,
+  subscribeToUnreadNotificationCount,
+} from '../../services/realtimeService';
 import {
   subscribeToProgrammeClasses,
   subscribeToPublishedAnnouncements,
@@ -72,6 +82,8 @@ const STUDENT_SECTION_META: Record<
 
 export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   const { user, studentId } = useAuth();
+  const navigate = useNavigate();
+  const { showToast } = useToast();
   const meta = STUDENT_SECTION_META[section];
 
   const [profile, setProfile] = useState<StudentProfile | null>(null);
@@ -79,6 +91,8 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [notificationsLoaded, setNotificationsLoaded] = useState(false);
+  const [rtdbUnreadCount, setRtdbUnreadCount] = useState<number | null>(null);
   const [liveClass, setLiveClass] = useState<LiveClassState | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
   const { showLoader: showProfileLoader, progress: profileProgress } =
@@ -88,19 +102,21 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   useEffect(() => {
     if (!user) return;
 
+    let active = true;
     const handleSyncError = (err: Error) => {
-      setSyncError(getReadableAuthError(err));
+      if (active) setSyncError(getReadableAuthError(err));
     };
 
     const unsubProfile = subscribeToStudentProfile(
       user.uid,
       (data) => {
+        if (!active) return;
         setProfile(data);
         setLoadingProfile(false);
       },
       (err) => {
         handleSyncError(err);
-        setLoadingProfile(false);
+        if (active) setLoadingProfile(false);
       }
     );
 
@@ -116,24 +132,54 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     );
     const unsubNotifications = subscribeToStudentNotifications(
       user.uid,
-      setNotifications,
+      (items) => {
+        if (!active) return;
+        setNotifications(items);
+        setNotificationsLoaded(true);
+      },
       handleSyncError
+    );
+    const unsubRtdbUnread = subscribeToUnreadNotificationCount(
+      user.uid,
+      (count) => {
+        if (active) setRtdbUnreadCount(count);
+      }
     );
     const unsubLiveClass = subscribeToLiveClassState(setLiveClass);
 
+    const unsubForegroundPush = subscribeForegroundPushMessages((payload) => {
+      showToast({
+        tone: 'info',
+        title: payload.title,
+        description: payload.body,
+      });
+    });
+
+    const unsubSwNav = subscribeServiceWorkerNavigation((route) => {
+      navigate(route);
+    });
+
+    void syncExistingPushTokenIfGranted().catch(() => undefined);
     void syncClosedClassAbsences().catch(() => undefined);
 
     return () => {
+      active = false;
       unsubProfile();
       unsubClasses();
       unsubAttendance();
       unsubAnnouncements();
       unsubNotifications();
+      unsubRtdbUnread();
       unsubLiveClass();
+      unsubForegroundPush();
+      unsubSwNav();
     };
-  }, [user]);
+  }, [user, navigate, showToast]);
 
-  const unreadCount = notifications.filter((item) => !item.read).length;
+  const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
+  const unreadCount = notificationsLoaded
+    ? firestoreUnreadCount
+    : (rtdbUnreadCount ?? firestoreUnreadCount);
 
   return (
     <DashboardLayout

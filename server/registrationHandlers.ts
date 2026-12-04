@@ -1,5 +1,9 @@
 import { findProgrammePlacement } from '../shared/academicCatalogue';
 import { getAdminServices } from './firebaseAdmin';
+import {
+  deliverNotificationsToActiveTeachers,
+  deliverNotificationsToUsers,
+} from './notificationService';
 import { verifyTeacherFromIdToken } from './teacherAuth';
 
 export class HttpRouteError extends Error {
@@ -99,7 +103,7 @@ export async function handleSubmitRegistration(
   uid: string;
   accountStatus: string;
 }> {
-  const { auth, db } = requireAdmin();
+  const { auth, db, rtdb, messaging } = requireAdmin();
   const decoded = await auth.verifyIdToken(idToken);
   const uid = decoded.uid;
   const tokenEmail = normalizeEmail(decoded.email || '');
@@ -177,7 +181,7 @@ export async function handleSubmitRegistration(
       throw new HttpRouteError(
         403,
         'REGISTRATION_CLOSED',
-        'Registration is currently closed. Please check back later.'
+        'The student registration form has been closed.'
       );
     }
 
@@ -292,6 +296,24 @@ export async function handleSubmitRegistration(
     });
   });
 
+  await deliverNotificationsToActiveTeachers({
+    db,
+    rtdb,
+    messaging,
+    title: `New Student Application: ${fullName}`,
+    body: `${placement.programme.name} (${tokenEmail}). Status: ${
+      initialStatus === 'AWAITING_APPROVAL'
+        ? 'Awaiting Approval'
+        : 'Email Verification Pending'
+    }.`,
+    category: 'application',
+    eventType: 'student_application_submitted',
+    actionRoute: '/teacher/participants',
+    dedupeKey: `new_app_${uid}`,
+    essential: true,
+    now,
+  });
+
   return { uid, accountStatus: initialStatus };
 }
 
@@ -323,7 +345,7 @@ export async function handleTeacherDecision(
     );
   }
 
-  const { db } = requireAdmin();
+  const { db, rtdb, messaging } = requireAdmin();
   const studentUid = sanitizeText(payload.studentUid);
   const action = payload.action;
   const reason = sanitizeText(payload.reason);
@@ -540,6 +562,59 @@ export async function handleTeacherDecision(
       accountStatus: nextStatus,
       studentId: assignedStudentId,
     };
+  });
+
+  const statusMessageMap: Record<
+    TeacherDecisionAction,
+    { title: string; body: string; route: string }
+  > = {
+    APPROVE: {
+      title: 'Application Approved — Welcome to WEBDEV',
+      body: result.studentId
+        ? `Your WEBDEV account is now active. Assigned Student ID: ${result.studentId}.`
+        : 'Your WEBDEV student application has been approved.',
+      route: '/student',
+    },
+    REJECT: {
+      title: 'Application Decision Update',
+      body: reason
+        ? `Your WEBDEV application was not approved. Reason: ${reason}`
+        : 'Your WEBDEV application was not approved.',
+      route: '/account-status',
+    },
+    REVERSE_REJECTION: {
+      title: 'Application Returned to Review',
+      body: 'An instructor reversed your previous rejection. Your application is awaiting approval.',
+      route: '/account-status',
+    },
+    SUSPEND: {
+      title: 'Account Access Suspended',
+      body: reason
+        ? `Your WEBDEV account has been suspended. Reason: ${reason}`
+        : 'Your WEBDEV account has been suspended.',
+      route: '/account-status',
+    },
+    RESTORE: {
+      title: 'Account Access Restored',
+      body: 'Your WEBDEV participant access has been restored.',
+      route: '/student',
+    },
+  };
+
+  const info = statusMessageMap[action];
+  await deliverNotificationsToUsers({
+    db,
+    rtdb,
+    messaging,
+    recipientUids: [studentUid],
+    title: info.title,
+    body: info.body,
+    category: 'application',
+    eventType: `application_${action.toLowerCase()}`,
+    actionRoute: info.route,
+    dedupeKey: `app_decision_${action}_${studentUid}_${now}`,
+    essential: true,
+    now,
   });
 
   return result;

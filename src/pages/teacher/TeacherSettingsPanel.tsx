@@ -41,7 +41,15 @@ export function TeacherSettingsPanel({
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const { showLoader, progress } = useSmoothLoading(loading);
-  const [registrationOpen, setRegistrationOpen] = useState(true);
+  const [localRegistrationOpen, setLocalRegistrationOpen] = useState<
+    boolean | null
+  >(null);
+  const registrationOpen =
+    localRegistrationOpen ??
+    (sharedSettings ? sharedSettings.registrationOpen !== false : true);
+  const setRegistrationOpen = (value: boolean) => {
+    setLocalRegistrationOpen(value);
+  };
   const [teacherSignupEnabled, setTeacherSignupEnabled] = useState(false);
   const [teacherSeatsFull, setTeacherSeatsFull] = useState(false);
   const [adminConfigured, setAdminConfigured] = useState(true);

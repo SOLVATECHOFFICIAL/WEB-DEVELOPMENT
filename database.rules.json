@@ -23,6 +23,17 @@
       "attendanceUpdatedAt": {
         ".read": "auth != null && auth.token.email_verified == true",
         ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
+      },
+      "announcementsUpdatedAt": {
+        ".read": "auth != null && auth.token.email_verified == true",
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
+      }
+    },
+
+    "unreadNotificationCounts": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && (!newData.exists() || (newData.child('count').isNumber() && newData.child('count').val() >= 0))"
       }
     },
 

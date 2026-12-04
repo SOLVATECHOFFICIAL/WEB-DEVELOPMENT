@@ -42,6 +42,14 @@ import {
   type PhysicalAttendancePayload,
   type TeacherAttendanceCodePayload,
 } from './server/attendanceHandlers';
+import {
+  handleMarkNotificationsRead,
+  handlePushSubscriptionMutation,
+  handleUpdateNotificationPreferences,
+  type MarkNotificationsReadPayload,
+  type NotificationPreferencesPayload,
+  type PushSubscriptionPayload,
+} from './server/notificationHandlers';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -397,6 +405,60 @@ async function startServer() {
       const result = await handleUpdateProgrammePreferences(
         idToken,
         (req.body ?? {}) as ProgrammePreferencesPayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/notifications/push-subscription', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handlePushSubscriptionMutation(
+        idToken,
+        (req.body ?? {}) as PushSubscriptionPayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/notifications/preferences', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleUpdateNotificationPreferences(
+        idToken,
+        (req.body ?? {}) as NotificationPreferencesPayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/notifications/read', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleMarkNotificationsRead(
+        idToken,
+        (req.body ?? {}) as MarkNotificationsReadPayload
       );
       res.status(200).json(result);
     } catch (error) {

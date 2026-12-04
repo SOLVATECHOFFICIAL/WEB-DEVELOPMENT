@@ -17,6 +17,7 @@ import {
 } from '../../shared/classSchedule';
 import { auth, db } from '../lib/firebase';
 import type {
+  AnnouncementCategory,
   AnnouncementRecord,
   ApplicationSettings,
   AttendanceRecord,
@@ -61,6 +62,8 @@ export type TeacherAnnouncementAction =
   | 'UPDATE'
   | 'PUBLISH'
   | 'UNPUBLISH'
+  | 'PIN'
+  | 'UNPIN'
   | 'DELETE';
 
 export interface TeacherAnnouncementMutationInput {
@@ -68,9 +71,11 @@ export interface TeacherAnnouncementMutationInput {
   announcementId?: string;
   title?: string;
   body?: string;
+  category?: AnnouncementCategory;
   audience?: 'all' | 'approved_students' | 'track';
   trackId?: string;
   priority?: 'normal' | 'important';
+  pinned?: boolean;
   publishNow?: boolean;
 }
 
@@ -187,6 +192,8 @@ export function subscribeToAllAnnouncements(
         id: docSnap.id,
       }));
       items.sort((a, b) => {
+        const pinnedDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        if (pinnedDiff !== 0) return pinnedDiff;
         const keyA = a.publishedAt || a.updatedAt || a.createdAt || '';
         const keyB = b.publishedAt || b.updatedAt || b.createdAt || '';
         return keyB.localeCompare(keyA);
@@ -553,15 +560,19 @@ export async function mutateTeacherAnnouncement(
     if (input.action === 'CREATE') {
       const ref = doc(collection(db, 'announcements'));
       const published = Boolean(input.publishNow);
+      const pinned = Boolean(input.pinned);
       await setDoc(ref, {
         id: ref.id,
         title: (input.title || '').trim(),
         body: (input.body || '').trim(),
+        category: input.category || 'general',
         audience: input.audience || 'all',
         ...(input.audience === 'track' && input.trackId
           ? { trackId: input.trackId }
           : {}),
         priority: input.priority === 'important' ? 'important' : 'normal',
+        pinned,
+        ...(pinned ? { pinnedAt: now, pinnedByUid: auth.currentUser.uid } : {}),
         authorUid: auth.currentUser.uid,
         authorName:
           auth.currentUser.displayName || auth.currentUser.email || 'Teacher Admin',
@@ -578,6 +589,19 @@ export async function mutateTeacherAnnouncement(
         await deleteDoc(ref);
         return { announcementId: input.announcementId, published: false, updatedAt: now };
       }
+      if (input.action === 'PIN' || input.action === 'UNPIN') {
+        const nextPinned = input.action === 'PIN';
+        await updateDoc(ref, {
+          pinned: nextPinned,
+          ...(nextPinned ? { pinnedAt: now, pinnedByUid: auth.currentUser.uid } : {}),
+          updatedAt: now,
+        });
+        return {
+          announcementId: input.announcementId,
+          published: true,
+          updatedAt: now,
+        };
+      }
       if (input.action === 'PUBLISH' || input.action === 'UNPUBLISH') {
         const nextPublished = input.action === 'PUBLISH';
         await updateDoc(ref, {
@@ -593,12 +617,16 @@ export async function mutateTeacherAnnouncement(
       }
       if (input.action === 'UPDATE') {
         const nextPublished = Boolean(input.publishNow);
+        const pinned = Boolean(input.pinned);
         await updateDoc(ref, {
           title: (input.title || '').trim(),
           body: (input.body || '').trim(),
+          category: input.category || 'general',
           audience: input.audience || 'all',
           trackId: input.audience === 'track' ? input.trackId || '' : '',
           priority: input.priority === 'important' ? 'important' : 'normal',
+          pinned,
+          ...(pinned ? { pinnedAt: now, pinnedByUid: auth.currentUser.uid } : {}),
           published: nextPublished,
           ...(nextPublished ? { publishedAt: now } : {}),
           updatedAt: now,

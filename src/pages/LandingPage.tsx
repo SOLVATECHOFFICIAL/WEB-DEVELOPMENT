@@ -13,6 +13,7 @@ import { PublicLayout } from '../components/layout/PublicLayout';
 import { Card } from '../components/ui/Card';
 import { PROGRAMME_TRACKS } from '../constants/academicCatalogue';
 import { PROGRAMME_BRAND } from '../constants/programme';
+import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
 const PROGRAMME_BENEFITS = [
   {
@@ -69,6 +70,15 @@ const HOW_IT_WORKS_STEPS = [
 ] as const;
 
 export function LandingPage() {
+  const { loading: regStatusLoading, registrationOpen } =
+    useRegistrationStatus();
+  const registerTarget =
+    !regStatusLoading && registrationOpen ? '/register' : '/login';
+  const registerState =
+    !regStatusLoading && registrationOpen
+      ? undefined
+      : { registrationClosedNotice: true };
+
   return (
     <PublicLayout>
       {/* Hero */}
@@ -87,7 +97,8 @@ export function LandingPage() {
 
             <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
               <Link
-                to="/register"
+                to={registerTarget}
+                state={registerState}
                 className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-6 py-3 text-sm font-medium text-white shadow-xs transition-all duration-150 active:scale-[0.985] hover:bg-[#1D4ED8] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
               >
                 <span>Register as Student</span>
@@ -249,7 +260,8 @@ export function LandingPage() {
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <Link
-              to="/register"
+              to={registerTarget}
+              state={registerState}
               className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-all duration-150 active:scale-[0.985] hover:bg-[#3B82F6] whitespace-nowrap shrink-0"
             >
               <span>Student Registration</span>

@@ -1,4 +1,5 @@
-import { Link } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   BadgeCheck,
@@ -7,15 +8,23 @@ import {
   CheckSquare,
   Clock,
   Megaphone,
+  Pin,
   Radio,
 } from 'lucide-react';
 import {
+  Button,
   EmptyState,
+  Modal,
   SectionCard,
   StatCard,
   StatGrid,
   StatusBadge,
 } from '../../components/ui';
+import {
+  formatUnreadCount,
+  markNotificationAsRead,
+  resolveSafeNotificationRoute,
+} from '../../services/notificationService';
 import {
   calculateAttendanceSummary,
   classifyClasses,
@@ -71,6 +80,9 @@ export function StudentHomeSection({
   notifications,
   liveClass,
 }: StudentHomeSectionProps) {
+  const navigate = useNavigate();
+  const [selectedAnnouncement, setSelectedAnnouncement] =
+    useState<AnnouncementRecord | null>(null);
   const trustedNowMs = useTrustedNow();
   const firstName = profile?.firstName?.trim() || 'Student';
   const assignedId = profile?.studentId || studentId || 'Assigned on approval';
@@ -85,6 +97,23 @@ export function StudentHomeSection({
     trustedNowMs
   );
   const unreadCount = notifications.filter((n) => !n.read).length;
+
+  const isRecentNotice = (item: AnnouncementRecord) => {
+    const raw = item.publishedAt || item.createdAt;
+    if (!raw) return false;
+    const ms = Date.parse(raw);
+    return !Number.isNaN(ms) && trustedNowMs - ms <= 48 * 60 * 60 * 1000;
+  };
+
+  const handleOpenRecentNotification = (note: NotificationRecord) => {
+    const safeRoute =
+      resolveSafeNotificationRoute('STUDENT', note.actionRoute) ||
+      '/student/notifications';
+    if (!note.read) {
+      void markNotificationAsRead(note.id).catch(() => undefined);
+    }
+    navigate(safeRoute);
+  };
 
   return (
     <div className="space-y-6">
@@ -159,7 +188,7 @@ export function StudentHomeSection({
         />
         <StatCard
           label="Unread Notifications"
-          value={unreadCount}
+          value={formatUnreadCount(unreadCount)}
           helper={`${notifications.length} total alerts`}
           tone={unreadCount > 0 ? 'warning' : 'default'}
           icon={<Bell className="h-5 w-5" aria-hidden="true" />}
@@ -336,18 +365,32 @@ export function StudentHomeSection({
           ) : (
             <div className="divide-y divide-[#E2E8F0]">
               {announcements.slice(0, 3).map((item) => (
-                <Link
+                <button
                   key={item.id}
-                  to="/student/announcements"
-                  className="block py-3 first:pt-0 last:pb-0 hover:bg-[#F8FAFC] rounded-md px-1 transition-colors"
+                  type="button"
+                  onClick={() => setSelectedAnnouncement(item)}
+                  className="block w-full text-left py-3 first:pt-0 last:pb-0 hover:bg-[#F8FAFC] rounded-md px-1 transition-colors cursor-pointer"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <p className="text-sm font-medium text-[#172033]">
-                      {item.title}
-                    </p>
-                    {item.priority === 'important' ? (
-                      <StatusBadge label="Important" tone="warning" withIcon={false} />
-                    ) : null}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {item.pinned ? (
+                        <Pin
+                          className="h-3.5 w-3.5 shrink-0 text-[#2563EB]"
+                          aria-label="Pinned"
+                        />
+                      ) : null}
+                      <p className="text-sm font-medium text-[#172033] truncate">
+                        {item.title}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isRecentNotice(item) ? (
+                        <StatusBadge label="New" tone="success" withIcon={false} />
+                      ) : null}
+                      {item.priority === 'important' ? (
+                        <StatusBadge label="Important" tone="warning" withIcon={false} />
+                      ) : null}
+                    </div>
                   </div>
                   <p className="mt-1 line-clamp-2 text-xs text-[#64748B]">
                     {item.body}
@@ -355,7 +398,7 @@ export function StudentHomeSection({
                   <p className="mt-1.5 text-[11px] text-[#64748B]">
                     {formatShortDate(item.publishedAt || item.createdAt)} · {item.authorName}
                   </p>
-                </Link>
+                </button>
               ))}
             </div>
           )}
@@ -384,10 +427,11 @@ export function StudentHomeSection({
           ) : (
             <div className="divide-y divide-[#E2E8F0]">
               {notifications.slice(0, 3).map((note) => (
-                <Link
+                <button
                   key={note.id}
-                  to="/student/notifications"
-                  className="block py-3 first:pt-0 last:pb-0 hover:bg-[#F8FAFC] rounded-md px-1 transition-colors"
+                  type="button"
+                  onClick={() => handleOpenRecentNotification(note)}
+                  className="block w-full text-left py-3 first:pt-0 last:pb-0 hover:bg-[#F8FAFC] rounded-md px-1 transition-colors cursor-pointer"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <p
@@ -409,12 +453,61 @@ export function StudentHomeSection({
                   <p className="mt-1.5 text-[11px] text-[#64748B]">
                     {formatShortDate(note.createdAt)}
                   </p>
-                </Link>
+                </button>
               ))}
             </div>
           )}
         </SectionCard>
       </div>
+
+      <Modal
+        open={Boolean(selectedAnnouncement)}
+        onClose={() => setSelectedAnnouncement(null)}
+        title={selectedAnnouncement?.title ?? 'Announcement'}
+        description={
+          selectedAnnouncement
+            ? `Published ${formatShortDate(
+                selectedAnnouncement.publishedAt || selectedAnnouncement.createdAt
+              )} by ${selectedAnnouncement.authorName}`
+            : undefined
+        }
+        size="md"
+        footer={
+          <div className="flex items-center justify-between w-full gap-2">
+            <Link
+              to="/student/announcements"
+              className="text-xs font-medium text-[#2563EB] hover:underline"
+            >
+              Open All Announcements
+            </Link>
+            <Button
+              variant="outline"
+              onClick={() => setSelectedAnnouncement(null)}
+            >
+              Close
+            </Button>
+          </div>
+        }
+      >
+        {selectedAnnouncement ? (
+          <div className="space-y-3">
+            {selectedAnnouncement.pinned ||
+            selectedAnnouncement.priority === 'important' ? (
+              <div className="flex flex-wrap gap-2">
+                {selectedAnnouncement.pinned ? (
+                  <StatusBadge label="Pinned" tone="info" />
+                ) : null}
+                {selectedAnnouncement.priority === 'important' ? (
+                  <StatusBadge label="Important Notice" tone="warning" />
+                ) : null}
+              </div>
+            ) : null}
+            <p className="whitespace-pre-line text-sm leading-relaxed text-[#172033]">
+              {selectedAnnouncement.body}
+            </p>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

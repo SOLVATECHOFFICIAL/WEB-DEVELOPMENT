@@ -1,0 +1,451 @@
+import { deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { deleteToken, getToken, onMessage } from 'firebase/messaging';
+import { firebaseConfig, firebaseVapidKey } from '../config/firebaseConfig';
+import { auth, db, getMessagingClient } from '../lib/firebase';
+import { parseApiResponse } from '../utils/apiResponse';
+import { AuthDomainError } from '../utils/firebaseErrors';
+
+const LOCAL_PUSH_TOKEN_KEY = 'webdev_active_push_token';
+
+export type BrowserPushPermissionState =
+  | NotificationPermission
+  | 'unsupported';
+
+export interface PushCapabilities {
+  notificationApiSupported: boolean;
+  serviceWorkerSupported: boolean;
+  isIos: boolean;
+  isAndroid: boolean;
+  isStandalonePwa: boolean;
+  isIosBrowserTab: boolean;
+  permission: BrowserPushPermissionState;
+  vapidConfigured: boolean;
+  canEnablePush: boolean;
+}
+
+export interface ForegroundPushPayload {
+  title: string;
+  body: string;
+  actionRoute?: string;
+  notificationId?: string;
+  dedupeKey?: string;
+}
+
+export function detectPushCapabilities(): PushCapabilities {
+  if (typeof window === 'undefined') {
+    return {
+      notificationApiSupported: false,
+      serviceWorkerSupported: false,
+      isIos: false,
+      isAndroid: false,
+      isStandalonePwa: false,
+      isIosBrowserTab: false,
+      permission: 'unsupported',
+      vapidConfigured: Boolean(firebaseVapidKey.trim()),
+      canEnablePush: false,
+    };
+  }
+
+  const ua = window.navigator.userAgent || '';
+  const isIos =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (window.navigator.platform === 'MacIntel' &&
+      window.navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isStandalonePwa =
+    window.matchMedia?.('(display-mode: standalone)').matches === true ||
+    Boolean((window.navigator as { standalone?: boolean }).standalone);
+
+  const notificationApiSupported = 'Notification' in window;
+  const serviceWorkerSupported = 'serviceWorker' in window.navigator;
+  const permission: BrowserPushPermissionState = notificationApiSupported
+    ? Notification.permission
+    : 'unsupported';
+  const vapidConfigured = firebaseVapidKey.trim().length > 0;
+  const isIosBrowserTab = isIos && !isStandalonePwa;
+  const canEnablePush =
+    notificationApiSupported && serviceWorkerSupported && !isIosBrowserTab;
+
+  return {
+    notificationApiSupported,
+    serviceWorkerSupported,
+    isIos,
+    isAndroid,
+    isStandalonePwa,
+    isIosBrowserTab,
+    permission,
+    vapidConfigured,
+    canEnablePush,
+  };
+}
+
+function getPlatformTag(caps: PushCapabilities): 'android' | 'ios_pwa' | 'desktop' | 'web' {
+  if (caps.isIos && caps.isStandalonePwa) return 'ios_pwa';
+  if (caps.isAndroid) return 'android';
+  if (!caps.isIos && !caps.isAndroid) return 'desktop';
+  return 'web';
+}
+
+function getReadableDeviceLabel(caps: PushCapabilities): string {
+  if (caps.isIos && caps.isStandalonePwa) return 'iPhone/iPad Home Screen App';
+  if (caps.isAndroid) return 'Android Browser';
+  return 'Desktop Browser';
+}
+
+function buildServiceWorkerUrl(): string {
+  const params = new URLSearchParams({
+    apiKey: firebaseConfig.apiKey,
+    authDomain: firebaseConfig.authDomain,
+    databaseURL: firebaseConfig.databaseURL,
+    projectId: firebaseConfig.projectId,
+    storageBucket: firebaseConfig.storageBucket,
+    messagingSenderId: firebaseConfig.messagingSenderId,
+    appId: firebaseConfig.appId,
+  });
+  return `/firebase-messaging-sw.js?${params.toString()}`;
+}
+
+async function computeTokenDocId(token: string): Promise<string> {
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    const encoded = new TextEncoder().encode(token);
+    const digest = await window.crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 40);
+  }
+  return token.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+}
+
+async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration> {
+  const registration = await navigator.serviceWorker.register(
+    buildServiceWorkerUrl(),
+    { scope: '/' }
+  );
+  await navigator.serviceWorker.ready;
+  return registration;
+}
+
+async function syncTokenWithBackend(
+  action: 'REGISTER' | 'UNREGISTER',
+  token: string,
+  caps: PushCapabilities
+): Promise<void> {
+  if (!auth?.currentUser) {
+    throw new AuthDomainError(
+      'not-authenticated',
+      'Sign in to manage push notifications.'
+    );
+  }
+
+  const uid = auth.currentUser.uid;
+  const idToken = await auth.currentUser.getIdToken(true);
+  const response = await fetch('/api/notifications/push-subscription', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      action,
+      token,
+      platform: getPlatformTag(caps),
+      userAgentLabel: getReadableDeviceLabel(caps),
+    }),
+  });
+
+  const parsed = await parseApiResponse<{ active: boolean; updatedAt: string }>(
+    response
+  );
+
+  if (parsed.ok) {
+    return;
+  }
+
+  if (
+    (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+      parsed.code === 'API_UNAVAILABLE') &&
+    db
+  ) {
+    const docId = await computeTokenDocId(token);
+    const tokenRef = doc(db, 'fcmTokens', docId);
+    const now = new Date().toISOString();
+
+    if (action === 'UNREGISTER') {
+      await deleteDoc(tokenRef).catch(() => undefined);
+      return;
+    }
+
+    await setDoc(tokenRef, {
+      id: docId,
+      userId: uid,
+      token,
+      platform: getPlatformTag(caps),
+      userAgentLabel: getReadableDeviceLabel(caps),
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+      lastSeenAt: now,
+    });
+
+    await setDoc(
+      doc(db, 'notificationPreferences', uid),
+      {
+        userId: uid,
+        pushEnabled: true,
+        essentialAccountAlerts: true,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    return;
+  }
+
+  throw new AuthDomainError(
+    parsed.code || 'push-subscription-failed',
+    parsed.error || 'Unable to update push notification registration.'
+  );
+}
+
+/**
+ * Requests browser permission strictly on an explicit user click, registers the
+ * notification service worker, obtains a push token, and registers it for the account.
+ */
+export async function enableBrowserPushNotifications(): Promise<{
+  token: string;
+}> {
+  const caps = detectPushCapabilities();
+
+  if (caps.isIosBrowserTab) {
+    throw new AuthDomainError(
+      'ios-home-screen-required',
+      'On iPhone or iPad, first add this app to your Home Screen via Safari Share -> Add to Home Screen, then open the installed app to enable notifications.'
+    );
+  }
+
+  if (!caps.notificationApiSupported || !caps.serviceWorkerSupported) {
+    throw new AuthDomainError(
+      'push-unsupported',
+      'This browser does not support background push alerts.'
+    );
+  }
+
+  if (caps.permission === 'denied') {
+    throw new AuthDomainError(
+      'permission-denied',
+      'Notifications are currently blocked in your browser settings. Allow notifications for this site in browser settings, then try again.'
+    );
+  }
+
+  if (!caps.vapidConfigured) {
+    throw new AuthDomainError(
+      'push-not-configured',
+      'Browser push delivery key is not configured for this environment yet.'
+    );
+  }
+
+  const permissionResult =
+    caps.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
+
+  if (permissionResult === 'denied') {
+    throw new AuthDomainError(
+      'permission-denied',
+      'Notification permission was declined. You can still view all alerts inside your dashboard.'
+    );
+  }
+
+  if (permissionResult !== 'granted') {
+    throw new AuthDomainError(
+      'permission-dismissed',
+      'Notification permission was dismissed before completing.'
+    );
+  }
+
+  const messaging = await getMessagingClient();
+  if (!messaging) {
+    throw new AuthDomainError(
+      'push-unsupported',
+      'Push messaging is not supported in this browser session.'
+    );
+  }
+
+  const registration = await registerPushServiceWorker();
+  const token = await getToken(messaging, {
+    vapidKey: firebaseVapidKey.trim(),
+    serviceWorkerRegistration: registration,
+  });
+
+  if (!token) {
+    throw new AuthDomainError(
+      'push-token-unavailable',
+      'Could not obtain a push subscription for this browser. Please try again.'
+    );
+  }
+
+  await syncTokenWithBackend('REGISTER', token, caps);
+  try {
+    window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, token);
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+
+  return { token };
+}
+
+export async function disableBrowserPushNotifications(): Promise<void> {
+  const caps = detectPushCapabilities();
+  let storedToken = (() => {
+    try {
+      return window.localStorage.getItem(LOCAL_PUSH_TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const messaging = await getMessagingClient();
+  if (!storedToken && messaging && caps.permission === 'granted' && caps.vapidConfigured) {
+    try {
+      const registration = await registerPushServiceWorker();
+      storedToken =
+        (await getToken(messaging, {
+          vapidKey: firebaseVapidKey.trim(),
+          serviceWorkerRegistration: registration,
+        })) || '';
+    } catch {
+      storedToken = '';
+    }
+  }
+
+  if (storedToken) {
+    await syncTokenWithBackend('UNREGISTER', storedToken, caps).catch(() => undefined);
+  }
+
+  if (messaging) {
+    await deleteToken(messaging).catch(() => undefined);
+  }
+
+  try {
+    window.localStorage.removeItem(LOCAL_PUSH_TOKEN_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Quietly refreshes an existing push subscription ONLY when the browser
+ * permission is already 'granted' and the user enabled push alerts.
+ * Never prompts the user automatically.
+ */
+export async function syncExistingPushTokenIfGranted(): Promise<void> {
+  const caps = detectPushCapabilities();
+  if (
+    !caps.canEnablePush ||
+    caps.permission !== 'granted' ||
+    !caps.vapidConfigured ||
+    !auth?.currentUser
+  ) {
+    return;
+  }
+
+  try {
+    const messaging = await getMessagingClient();
+    if (!messaging) return;
+    const registration = await registerPushServiceWorker();
+    const token = await getToken(messaging, {
+      vapidKey: firebaseVapidKey.trim(),
+      serviceWorkerRegistration: registration,
+    });
+    if (!token) return;
+
+    let previous = '';
+    try {
+      previous = window.localStorage.getItem(LOCAL_PUSH_TOKEN_KEY) || '';
+    } catch {
+      previous = '';
+    }
+
+    if (previous !== token) {
+      await syncTokenWithBackend('REGISTER', token, caps);
+      try {
+        window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, token);
+      } catch {
+        // Ignore
+      }
+    }
+  } catch {
+    // Non-fatal background refresh
+  }
+}
+
+export function subscribeForegroundPushMessages(
+  onReceive: (payload: ForegroundPushPayload) => void
+): () => void {
+  let active = true;
+  let unsubMessaging: (() => void) | null = null;
+  const seenKeys = new Set<string>();
+
+  void getMessagingClient().then((messaging) => {
+    if (!active || !messaging) return;
+    unsubMessaging = onMessage(messaging, (payload) => {
+      const data = (payload.data || {}) as Record<string, string | undefined>;
+      const title =
+        payload.notification?.title || data.title || 'WEBDEV Notification';
+      const body = payload.notification?.body || data.body || '';
+      const dedupeKey =
+        data.dedupeKey || data.notificationId || payload.messageId || `${title}:${body}`;
+
+      if (dedupeKey && seenKeys.has(dedupeKey)) {
+        return;
+      }
+      if (dedupeKey) {
+        if (seenKeys.size >= 100) {
+          seenKeys.clear();
+        }
+        seenKeys.add(dedupeKey);
+      }
+
+      onReceive({
+        title,
+        body,
+        actionRoute: data.actionRoute,
+        notificationId: data.notificationId,
+        dedupeKey,
+      });
+    });
+  });
+
+  return () => {
+    active = false;
+    unsubMessaging?.();
+  };
+}
+
+export function subscribeServiceWorkerNavigation(
+  onNavigate: (actionRoute: string) => void
+): () => void {
+  if (typeof window === 'undefined' || !('serviceWorker' in window.navigator)) {
+    return () => {};
+  }
+
+  const handler = (event: MessageEvent) => {
+    const payload = event.data as
+      | { type?: unknown; actionRoute?: unknown }
+      | undefined;
+    if (
+      payload &&
+      payload.type === 'WEBDEV_NOTIFICATION_NAVIGATE' &&
+      typeof payload.actionRoute === 'string' &&
+      payload.actionRoute.startsWith('/') &&
+      !payload.actionRoute.startsWith('//')
+    ) {
+      onNavigate(payload.actionRoute);
+    }
+  };
+
+  navigator.serviceWorker.addEventListener('message', handler);
+  return () => {
+    navigator.serviceWorker.removeEventListener('message', handler);
+  };
+}

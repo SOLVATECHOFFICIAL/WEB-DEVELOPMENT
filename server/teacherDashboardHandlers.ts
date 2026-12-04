@@ -6,8 +6,14 @@ import {
   suggestAttendanceWindow,
   validateClassSchedule,
 } from '../shared/classSchedule';
+import type { Database } from 'firebase-admin/database';
 import type { Firestore } from 'firebase-admin/firestore';
+import type { Messaging } from 'firebase-admin/messaging';
 import { getAdminServices } from './firebaseAdmin';
+import {
+  deliverNotificationsToApprovedStudents,
+  deliverNotificationsToUsers,
+} from './notificationService';
 import { HttpRouteError } from './registrationHandlers';
 import { verifyTeacherFromIdToken } from './teacherAuth';
 
@@ -245,6 +251,8 @@ function normalizeRadiusMeters(value: unknown): number {
 
 async function queueClassNotificationsForApprovedStudents(params: {
   db: Firestore;
+  rtdb: Database;
+  messaging: Messaging;
   classId: string;
   eventType:
     | 'class_scheduled'
@@ -254,47 +262,22 @@ async function queueClassNotificationsForApprovedStudents(params: {
   title: string;
   body: string;
   now: string;
+  dedupeVersion: string;
 }): Promise<number> {
-  try {
-    const approvedSnap = await params.db
-      .collection('studentProfiles')
-      .where('accountStatus', '==', 'APPROVED')
-      .get();
-
-    if (approvedSnap.empty) {
-      return 0;
-    }
-
-    const docs = approvedSnap.docs;
-    const chunkSize = 400;
-    let createdCount = 0;
-
-    for (let i = 0; i < docs.length; i += chunkSize) {
-      const slice = docs.slice(i, i + chunkSize);
-      const batch = params.db.batch();
-      for (const studentDoc of slice) {
-        const notifRef = params.db.collection('notifications').doc();
-        batch.set(notifRef, {
-          id: notifRef.id,
-          userId: studentDoc.id,
-          title: params.title,
-          body: params.body,
-          category: 'class',
-          actionRoute: '/student/classes',
-          classId: params.classId,
-          eventType: params.eventType,
-          read: false,
-          createdAt: params.now,
-        });
-        createdCount += 1;
-      }
-      await batch.commit();
-    }
-
-    return createdCount;
-  } catch {
-    return 0;
-  }
+  const res = await deliverNotificationsToApprovedStudents({
+    db: params.db,
+    rtdb: params.rtdb,
+    messaging: params.messaging,
+    title: params.title,
+    body: params.body,
+    category: 'class',
+    eventType: params.eventType,
+    actionRoute: `/student/classes?classId=${encodeURIComponent(params.classId)}`,
+    classId: params.classId,
+    dedupeKey: `cls_${params.eventType}_${params.classId}_${params.dedupeVersion}`,
+    now: params.now,
+  });
+  return res.notificationsCreated;
 }
 
 async function pulseRealtimeScheduleState(
@@ -318,7 +301,7 @@ export async function handleTeacherClassMutation(
   notificationsQueued: number;
 }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db, rtdb } = requireAdmin();
+  const { db, rtdb, messaging } = requireAdmin();
 
   const action = payload.action;
   const nowMs = Date.now();
@@ -500,6 +483,8 @@ export async function handleTeacherClassMutation(
     const notificationsQueued = shouldNotify
       ? await queueClassNotificationsForApprovedStudents({
           db,
+          rtdb,
+          messaging,
           classId: classRef.id,
           eventType: 'class_scheduled',
           title: `New Class Scheduled: ${title}`,
@@ -507,6 +492,7 @@ export async function handleTeacherClassMutation(
             attendanceType === 'online' ? 'Online via WhatsApp' : location
           }).`,
           now,
+          dedupeVersion: String(nowMs),
         })
       : 0;
 
@@ -571,6 +557,8 @@ export async function handleTeacherClassMutation(
 
     const notificationsQueued = await queueClassNotificationsForApprovedStudents({
       db,
+      rtdb,
+      messaging,
       classId,
       eventType: 'class_cancelled',
       title: `Class Cancelled: ${existing.title || 'WEBDEV Session'}`,
@@ -578,6 +566,7 @@ export async function handleTeacherClassMutation(
         ? `Scheduled for ${existing.scheduledDate} · ${existing.startTime}–${existing.endTime} WAT. Reason: ${reason}`
         : `The class scheduled for ${existing.scheduledDate} · ${existing.startTime}–${existing.endTime} WAT has been cancelled.`,
       now,
+      dedupeVersion: String(nowMs),
     });
 
     await pulseRealtimeScheduleState(rtdb, nowMs);
@@ -658,6 +647,8 @@ export async function handleTeacherClassMutation(
 
     const notificationsQueued = await queueClassNotificationsForApprovedStudents({
       db,
+      rtdb,
+      messaging,
       classId,
       eventType: 'class_rescheduled',
       title: `Class Rescheduled: ${existing.title || 'WEBDEV Session'}`,
@@ -665,6 +656,7 @@ export async function handleTeacherClassMutation(
         ? `New schedule: ${scheduledDate} · ${startTime}–${endTime} WAT. Note: ${reason}`
         : `New schedule: ${scheduledDate} · ${startTime}–${endTime} WAT.`,
       now,
+      dedupeVersion: String(nowMs),
     });
 
     await pulseRealtimeScheduleState(rtdb, nowMs);
@@ -895,6 +887,8 @@ export async function handleTeacherClassMutation(
       importantDetailsChanged && existing.status !== 'cancelled'
         ? await queueClassNotificationsForApprovedStudents({
             db,
+            rtdb,
+            messaging,
             classId,
             eventType: 'class_updated',
             title: `Class Details Updated: ${title}`,
@@ -902,6 +896,7 @@ export async function handleTeacherClassMutation(
               attendanceType === 'online' ? 'Online via WhatsApp' : location
             }).`,
             now,
+            dedupeVersion: String(nowMs),
           })
         : 0;
 
@@ -926,7 +921,7 @@ export async function handleCorrectAttendanceRecord(
   payload: { recordId?: unknown; reason?: unknown }
 ): Promise<{ recordId: string; status: 'present'; correctedAt: string }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db, rtdb } = requireAdmin();
+  const { db, rtdb, messaging } = requireAdmin();
 
   const recordId = sanitizeText(payload.recordId, 128);
   const reason = sanitizeText(payload.reason, 400);
@@ -949,7 +944,7 @@ export async function handleCorrectAttendanceRecord(
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
 
-  await db.runTransaction(async (tx) => {
+  const correctedMeta = await db.runTransaction(async (tx) => {
     const recordRef = db.collection('attendance').doc(recordId);
     const recordSnap = await tx.get(recordRef);
 
@@ -1010,7 +1005,30 @@ export async function handleCorrectAttendanceRecord(
       reason,
       timestamp: now,
     });
+
+    return {
+      studentUid: recordData.studentUid as string,
+      classId: recordData.classId as string | undefined,
+      classTitle: (recordData.classTitle as string) || 'WEBDEV Class',
+    };
   });
+
+  if (correctedMeta.studentUid) {
+    await deliverNotificationsToUsers({
+      db,
+      rtdb,
+      messaging,
+      recipientUids: [correctedMeta.studentUid],
+      title: `Attendance Updated: ${correctedMeta.classTitle}`,
+      body: `An instructor updated your record to Present (Excused). Note: ${reason}`,
+      category: 'attendance',
+      eventType: 'attendance_excused',
+      actionRoute: '/student/attendance',
+      ...(correctedMeta.classId ? { classId: correctedMeta.classId } : {}),
+      dedupeKey: `att_excused_${recordId}`,
+      now,
+    });
+  }
 
   try {
     await rtdb.ref('liveState/attendanceUpdatedAt').set(nowMs);
@@ -1029,38 +1047,106 @@ export type TeacherAnnouncementAction =
   | 'UPDATE'
   | 'PUBLISH'
   | 'UNPUBLISH'
+  | 'PIN'
+  | 'UNPIN'
   | 'DELETE';
+
+export type AnnouncementCategory =
+  | 'general'
+  | 'schedule'
+  | 'attendance'
+  | 'programme';
 
 export interface TeacherAnnouncementPayload {
   action: TeacherAnnouncementAction;
   announcementId?: string;
   title?: string;
   body?: string;
+  category?: AnnouncementCategory;
   audience?: 'all' | 'approved_students' | 'track';
   trackId?: string;
   priority?: 'normal' | 'important';
+  pinned?: boolean;
   publishNow?: boolean;
+}
+
+function normalizeAnnouncementCategory(value: unknown): AnnouncementCategory {
+  if (value === 'schedule' || value === 'attendance' || value === 'programme') {
+    return value;
+  }
+  return 'general';
+}
+
+async function notifyApprovedStudentsForPublishedAnnouncement(params: {
+  db: Firestore;
+  rtdb: Database;
+  messaging: Messaging;
+  announcementId: string;
+  title: string;
+  body: string;
+  audience: 'all' | 'approved_students' | 'track';
+  trackId?: string;
+  now: string;
+}): Promise<number> {
+  const preview =
+    params.body.length > 140
+      ? `${params.body.slice(0, 137).trim()}...`
+      : params.body;
+  const res = await deliverNotificationsToApprovedStudents({
+    db: params.db,
+    rtdb: params.rtdb,
+    messaging: params.messaging,
+    title: `New Announcement: ${params.title}`,
+    body: preview,
+    category: 'announcement',
+    eventType: 'announcement_published',
+    actionRoute: `/student/announcements?announcementId=${encodeURIComponent(
+      params.announcementId
+    )}`,
+    announcementId: params.announcementId,
+    dedupeKey: `ann_pub_${params.announcementId}`,
+    trackIdFilter: params.audience === 'track' ? params.trackId : undefined,
+    now: params.now,
+  });
+  return res.notificationsCreated;
+}
+
+async function pulseAnnouncementsRtdb(rtdb: Database, nowMs: number) {
+  try {
+    await rtdb.ref('liveState/announcementsUpdatedAt').set(nowMs);
+  } catch {
+    // Non-fatal RTDB update
+  }
 }
 
 export async function handleTeacherAnnouncementMutation(
   idToken: string,
   payload: TeacherAnnouncementPayload
-): Promise<{ announcementId: string; published: boolean; updatedAt: string }> {
+): Promise<{
+  announcementId: string;
+  published: boolean;
+  pinned?: boolean;
+  notificationsQueued?: number;
+  updatedAt: string;
+}> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db } = requireAdmin();
+  const { db, rtdb, messaging } = requireAdmin();
 
   const action = payload.action;
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
 
   if (action === 'CREATE') {
     const title = sanitizeText(payload.title, 200);
     const body = sanitizeText(payload.body, 8000);
+    const category = normalizeAnnouncementCategory(payload.category);
     const audience =
       payload.audience === 'approved_students' || payload.audience === 'track'
         ? payload.audience
         : 'all';
     const trackId = audience === 'track' ? sanitizeText(payload.trackId, 60) : '';
     const priority = payload.priority === 'important' ? 'important' : 'normal';
+    const pinned = Boolean(payload.pinned);
     const published = Boolean(payload.publishNow);
 
     if (!title || !body) {
@@ -1077,9 +1163,12 @@ export async function handleTeacherAnnouncementMutation(
       id: docRef.id,
       title,
       body,
+      category,
       audience,
       ...(trackId ? { trackId } : {}),
       priority,
+      pinned,
+      ...(pinned ? { pinnedAt: now, pinnedByUid: teacher.uid } : {}),
       authorUid: teacher.uid,
       authorName: teacher.displayName,
       published,
@@ -1100,7 +1189,30 @@ export async function handleTeacherAnnouncementMutation(
     });
 
     await batch.commit();
-    return { announcementId: docRef.id, published, updatedAt: now };
+
+    let notificationsQueued = 0;
+    if (published) {
+      notificationsQueued = await notifyApprovedStudentsForPublishedAnnouncement({
+        db,
+        rtdb,
+        messaging,
+        announcementId: docRef.id,
+        title,
+        body,
+        audience,
+        trackId,
+        now,
+      });
+    }
+    await pulseAnnouncementsRtdb(rtdb, nowMs);
+
+    return {
+      announcementId: docRef.id,
+      published,
+      pinned,
+      notificationsQueued,
+      updatedAt: now,
+    };
   }
 
   const announcementId = sanitizeText(payload.announcementId, 128);
@@ -1136,7 +1248,40 @@ export async function handleTeacherAnnouncementMutation(
       timestamp: now,
     });
     await batch.commit();
+    await pulseAnnouncementsRtdb(rtdb, nowMs);
     return { announcementId, published: false, updatedAt: now };
+  }
+
+  if (action === 'PIN' || action === 'UNPIN') {
+    const nextPinned = action === 'PIN';
+    const batch = db.batch();
+    batch.set(
+      docRef,
+      {
+        pinned: nextPinned,
+        ...(nextPinned ? { pinnedAt: now, pinnedByUid: teacher.uid } : {}),
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    const auditRef = db.collection('auditLogs').doc();
+    batch.set(auditRef, {
+      id: auditRef.id,
+      action: nextPinned ? 'ANNOUNCEMENT_PINNED' : 'ANNOUNCEMENT_UNPINNED',
+      actorUid: teacher.uid,
+      actorEmail: teacher.email,
+      targetLabel: existing.title || announcementId,
+      newStatus: nextPinned ? 'pinned' : 'unpinned',
+      timestamp: now,
+    });
+    await batch.commit();
+    await pulseAnnouncementsRtdb(rtdb, nowMs);
+    return {
+      announcementId,
+      published: Boolean(existing.published),
+      pinned: nextPinned,
+      updatedAt: now,
+    };
   }
 
   if (action === 'PUBLISH' || action === 'UNPUBLISH') {
@@ -1164,18 +1309,51 @@ export async function handleTeacherAnnouncementMutation(
       timestamp: now,
     });
     await batch.commit();
-    return { announcementId, published: nextPublished, updatedAt: now };
+
+    let notificationsQueued = 0;
+    if (nextPublished && !existing.published) {
+      notificationsQueued = await notifyApprovedStudentsForPublishedAnnouncement({
+        db,
+        rtdb,
+        messaging,
+        announcementId,
+        title: (existing.title as string) || 'Programme Announcement',
+        body: (existing.body as string) || '',
+        audience:
+          existing.audience === 'approved_students' || existing.audience === 'track'
+            ? existing.audience
+            : 'all',
+        trackId: (existing.trackId as string) || undefined,
+        now,
+      });
+    }
+    await pulseAnnouncementsRtdb(rtdb, nowMs);
+
+    return {
+      announcementId,
+      published: nextPublished,
+      pinned: Boolean(existing.pinned),
+      notificationsQueued,
+      updatedAt: now,
+    };
   }
 
   if (action === 'UPDATE') {
     const title = sanitizeText(payload.title, 200);
     const body = sanitizeText(payload.body, 8000);
+    const category = normalizeAnnouncementCategory(
+      payload.category ?? existing.category
+    );
     const audience =
       payload.audience === 'approved_students' || payload.audience === 'track'
         ? payload.audience
         : 'all';
     const trackId = audience === 'track' ? sanitizeText(payload.trackId, 60) : '';
     const priority = payload.priority === 'important' ? 'important' : 'normal';
+    const nextPinned =
+      typeof payload.pinned === 'boolean'
+        ? payload.pinned
+        : Boolean(existing.pinned);
     const nextPublished =
       typeof payload.publishNow === 'boolean'
         ? payload.publishNow
@@ -1195,9 +1373,14 @@ export async function handleTeacherAnnouncementMutation(
       {
         title,
         body,
+        category,
         audience,
         trackId,
         priority,
+        pinned: nextPinned,
+        ...(nextPinned && !existing.pinned
+          ? { pinnedAt: now, pinnedByUid: teacher.uid }
+          : {}),
         published: nextPublished,
         ...(nextPublished
           ? { publishedAt: existing.publishedAt || now }
@@ -1220,7 +1403,30 @@ export async function handleTeacherAnnouncementMutation(
       timestamp: now,
     });
     await batch.commit();
-    return { announcementId, published: nextPublished, updatedAt: now };
+
+    let notificationsQueued = 0;
+    if (nextPublished && !existing.published) {
+      notificationsQueued = await notifyApprovedStudentsForPublishedAnnouncement({
+        db,
+        rtdb,
+        messaging,
+        announcementId,
+        title,
+        body,
+        audience,
+        trackId,
+        now,
+      });
+    }
+    await pulseAnnouncementsRtdb(rtdb, nowMs);
+
+    return {
+      announcementId,
+      published: nextPublished,
+      pinned: nextPinned,
+      notificationsQueued,
+      updatedAt: now,
+    };
   }
 
   throw new HttpRouteError(

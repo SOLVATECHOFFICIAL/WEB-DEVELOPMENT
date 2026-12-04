@@ -10,8 +10,11 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
+  setDoc,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
 import { normalizeEmail } from '../config/accessControl';
@@ -45,6 +48,10 @@ export async function fetchRegistrationStatus(): Promise<{
   registrationOpen: boolean;
   adminConfigured: boolean;
 }> {
+  let apiSucceeded = false;
+  let apiResult: { registrationOpen: boolean; adminConfigured: boolean } | null =
+    null;
+
   try {
     const response = await fetch('/api/registration/status');
     const parsed = await parseApiResponse<{
@@ -52,7 +59,8 @@ export async function fetchRegistrationStatus(): Promise<{
       adminConfigured: boolean;
     }>(response);
     if (parsed.ok && parsed.data) {
-      return parsed.data;
+      apiSucceeded = true;
+      apiResult = parsed.data;
     }
   } catch {
     // Fall back to Firestore direct read when available
@@ -64,34 +72,100 @@ export async function fetchRegistrationStatus(): Promise<{
         doc(db, 'applicationSettings', 'programme')
       );
       if (settingsSnap.exists()) {
+        const firestoreOpen = settingsSnap.data()?.registrationOpen !== false;
         return {
-          registrationOpen: settingsSnap.data()?.registrationOpen !== false,
-          adminConfigured: false,
+          registrationOpen:
+            apiSucceeded && apiResult
+              ? apiResult.registrationOpen && firestoreOpen
+              : firestoreOpen,
+          adminConfigured: apiResult?.adminConfigured ?? false,
         };
       }
+      return apiResult ?? { registrationOpen: true, adminConfigured: false };
     } catch {
-      // Ignore if rules deny or document absent
+      // Fall through to API result or fail-closed
     }
   }
 
-  return { registrationOpen: true, adminConfigured: false };
+  if (apiSucceeded && apiResult) {
+    return apiResult;
+  }
+
+  return { registrationOpen: false, adminConfigured: false };
+}
+
+export function subscribeToRegistrationStatus(
+  onUpdate: (status: { registrationOpen: boolean; resolved: boolean }) => void
+): Unsubscribe {
+  let active = true;
+  let firestoreKnown = false;
+  let firestoreOpen = true;
+  let apiKnown = false;
+  let apiOpen = true;
+
+  const emit = () => {
+    if (!active) return;
+    if (!firestoreKnown && !apiKnown) return;
+    const resolvedOpen =
+      (firestoreKnown ? firestoreOpen : true) && (apiKnown ? apiOpen : true);
+    onUpdate({ registrationOpen: resolvedOpen, resolved: true });
+  };
+
+  void fetchRegistrationStatus()
+    .then((status) => {
+      apiKnown = true;
+      apiOpen = status.registrationOpen;
+      emit();
+    })
+    .catch(() => {
+      apiKnown = true;
+      apiOpen = false;
+      emit();
+    });
+
+  if (!db) {
+    return () => {
+      active = false;
+    };
+  }
+
+  const unsub = onSnapshot(
+    doc(db, 'applicationSettings', 'programme'),
+    (snapshot) => {
+      firestoreKnown = true;
+      firestoreOpen = snapshot.exists()
+        ? snapshot.data()?.registrationOpen !== false
+        : true;
+      emit();
+    },
+    () => {
+      firestoreKnown = true;
+      firestoreOpen = false;
+      emit();
+    }
+  );
+
+  return () => {
+    active = false;
+    unsub();
+  };
 }
 
 export async function submitStudentRegistration(
   input: StudentRegistrationInput
 ): Promise<{ uid: string; accountStatus: string }> {
-  if (!isFirebaseReady || !auth) {
-    throw new AuthDomainError(
-      'firebase-not-ready',
-      'Registration is temporarily unavailable. Please try again later.'
-    );
-  }
-
   const statusCheck = await fetchRegistrationStatus();
   if (!statusCheck.registrationOpen) {
     throw new AuthDomainError(
       'registration-closed',
-      'Registration is currently closed. Please check back later.'
+      'The student registration form has been closed.'
+    );
+  }
+
+  if (!isFirebaseReady || !auth) {
+    throw new AuthDomainError(
+      'firebase-not-ready',
+      'Registration is temporarily unavailable. Please try again later.'
     );
   }
 
@@ -263,12 +337,35 @@ export async function updateRegistrationSetting(
     updatedAt: string;
   }>(response);
 
-  if (!parsed.ok || !parsed.data) {
-    throw new AuthDomainError(
-      parsed.code || 'setting-update-failed',
-      parsed.error || 'Failed to update registration availability setting.'
-    );
+  if (parsed.ok && parsed.data) {
+    return parsed.data;
   }
 
-  return parsed.data;
+  if (
+    (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+      parsed.code === 'API_UNAVAILABLE') &&
+    db
+  ) {
+    const now = new Date().toISOString();
+    await setDoc(
+      doc(db, 'applicationSettings', 'programme'),
+      {
+        id: 'programme',
+        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+        registrationOpen: Boolean(registrationOpen),
+        updatedAt: now,
+        updatedByUid: auth.currentUser.uid,
+      },
+      { merge: true }
+    );
+    return {
+      registrationOpen: Boolean(registrationOpen),
+      updatedAt: now,
+    };
+  }
+
+  throw new AuthDomainError(
+    parsed.code || 'setting-update-failed',
+    parsed.error || 'Failed to update registration availability setting.'
+  );
 }

@@ -21,6 +21,7 @@ import {
   type ScheduleableClassLike,
 } from '../shared/classSchedule';
 import { getAdminServices } from './firebaseAdmin';
+import { deliverNotificationsToUsers } from './notificationService';
 import { HttpRouteError } from './registrationHandlers';
 import { verifyTeacherFromIdToken } from './teacherAuth';
 
@@ -206,7 +207,7 @@ export async function handleStudentPhysicalAttendance(
   markedAt: string;
 }> {
   const { admin, uid } = await requireVerifiedApprovedStudent(idToken);
-  const { db, rtdb } = admin;
+  const { db, rtdb, messaging } = admin;
 
   const classId = sanitizeText(payload.classId, 128);
   const latitude = Number(payload.latitude);
@@ -414,6 +415,7 @@ export async function handleStudentPhysicalAttendance(
     return {
       recordId,
       classId,
+      classTitle: (cls.title as string) || 'WEBDEV Session',
       status: 'present' as const,
       distanceMeters: roundedDistance,
       permittedRadiusMeters: permittedRadius,
@@ -421,8 +423,30 @@ export async function handleStudentPhysicalAttendance(
     };
   });
 
+  await deliverNotificationsToUsers({
+    db,
+    rtdb,
+    messaging,
+    recipientUids: [uid],
+    title: `Attendance Recorded: ${result.classTitle}`,
+    body: `Your physical attendance was recorded as Present (${result.distanceMeters}m from venue).`,
+    category: 'attendance',
+    eventType: 'attendance_recorded',
+    actionRoute: '/student/attendance',
+    classId,
+    dedupeKey: `att_present_${recordId}`,
+    now: nowIso,
+  });
+
   await syncLiveAttendanceRtdb(db, rtdb, nowMs);
-  return result;
+  return {
+    recordId: result.recordId,
+    classId: result.classId,
+    status: result.status,
+    distanceMeters: result.distanceMeters,
+    permittedRadiusMeters: result.permittedRadiusMeters,
+    markedAt: result.markedAt,
+  };
 }
 
 // =============================================================================
@@ -692,7 +716,7 @@ export async function handleStudentOnlineAttendance(
   markedAt: string;
 }> {
   const { admin, uid } = await requireVerifiedApprovedStudent(idToken);
-  const { db, rtdb } = admin;
+  const { db, rtdb, messaging } = admin;
 
   const classId = sanitizeText(payload.classId, 128);
   const rawCode = typeof payload.code === 'string' ? payload.code : '';
@@ -903,13 +927,34 @@ export async function handleStudentOnlineAttendance(
     return {
       recordId,
       classId,
+      classTitle: (cls.title as string) || 'Online Class',
       status: 'present' as const,
       markedAt: nowIso,
     };
   });
 
+  await deliverNotificationsToUsers({
+    db,
+    rtdb,
+    messaging,
+    recipientUids: [uid],
+    title: `Attendance Recorded: ${result.classTitle}`,
+    body: 'Your online attendance was recorded as Present.',
+    category: 'attendance',
+    eventType: 'attendance_recorded',
+    actionRoute: '/student/attendance',
+    classId,
+    dedupeKey: `att_present_${recordId}`,
+    now: nowIso,
+  });
+
   await syncLiveAttendanceRtdb(db, rtdb, nowMs);
-  return result;
+  return {
+    recordId: result.recordId,
+    classId: result.classId,
+    status: result.status,
+    markedAt: result.markedAt,
+  };
 }
 
 // =============================================================================

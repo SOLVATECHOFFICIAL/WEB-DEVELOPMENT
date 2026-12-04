@@ -5,9 +5,12 @@ import {
   query,
   updateDoc,
   where,
-  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import {
+  markAllNotificationsAsRead,
+  markNotificationAsRead,
+} from './notificationService';
 import {
   deduplicateAttendanceRecords,
   getAttendanceWindowState,
@@ -145,6 +148,8 @@ export function subscribeToPublishedAnnouncements(
         id: docSnap.id,
       }));
       items.sort((a, b) => {
+        const pinnedDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        if (pinnedDiff !== 0) return pinnedDiff;
         const dateA = a.publishedAt || a.createdAt || '';
         const dateB = b.publishedAt || b.createdAt || '';
         return dateB.localeCompare(dateA);
@@ -192,19 +197,13 @@ export function subscribeToStudentNotifications(
 export async function markStudentNotificationRead(
   notificationId: string
 ): Promise<void> {
-  if (!db) return;
-  await updateDoc(doc(db, 'notifications', notificationId), { read: true });
+  await markNotificationAsRead(notificationId);
 }
 
 export async function markAllStudentNotificationsRead(
   notificationIds: string[]
 ): Promise<void> {
-  if (!db || notificationIds.length === 0) return;
-  const batch = writeBatch(db);
-  for (const id of notificationIds) {
-    batch.update(doc(db, 'notifications', id), { read: true });
-  }
-  await batch.commit();
+  await markAllNotificationsAsRead(notificationIds);
 }
 
 export async function updateStudentPersonalProfile(

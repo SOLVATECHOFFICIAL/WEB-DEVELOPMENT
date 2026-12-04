@@ -1,6 +1,6 @@
 /* eslint-disable no-undef */
 /**
- * Firebase Cloud Messaging Background Service Worker for WEBDEV
+ * Firebase Cloud Messaging Background & Notification Click Service Worker for WEBDEV
  */
 importScripts('https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js');
 importScripts('https://www.gstatic.com/firebasejs/13.4.0/firebase-messaging-compat.js');
@@ -18,9 +18,12 @@ const urlParams = new URLSearchParams(self.location.search);
 const swFirebaseConfig = {
   apiKey: urlParams.get('apiKey') || 'AIzaSyDnPX2z9JXmveRnUQwM8r9144wtOp2Hex4',
   authDomain: urlParams.get('authDomain') || 'sap-webdevelopment.firebaseapp.com',
-  databaseURL: urlParams.get('databaseURL') || 'https://sap-webdevelopment-default-rtdb.firebaseio.com',
+  databaseURL:
+    urlParams.get('databaseURL') ||
+    'https://sap-webdevelopment-default-rtdb.firebaseio.com',
   projectId: urlParams.get('projectId') || 'sap-webdevelopment',
-  storageBucket: urlParams.get('storageBucket') || 'sap-webdevelopment.firebasestorage.app',
+  storageBucket:
+    urlParams.get('storageBucket') || 'sap-webdevelopment.firebasestorage.app',
   messagingSenderId: urlParams.get('messagingSenderId') || '539783657589',
   appId: urlParams.get('appId') || '1:539783657589:web:08ca66c21b976a8bd1e03c',
 };
@@ -29,14 +32,79 @@ if (firebase.apps.length === 0) {
   firebase.initializeApp(swFirebaseConfig);
 }
 
+function resolveSafePath(rawRoute) {
+  if (typeof rawRoute !== 'string' || !rawRoute.startsWith('/')) {
+    return '/';
+  }
+  if (rawRoute.startsWith('//')) {
+    return '/';
+  }
+  return rawRoute;
+}
+
 const messaging = firebase.messaging();
 messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title || 'WEBDEV Update';
+  const data = payload.data || {};
+  const title =
+    (payload.notification && payload.notification.title) ||
+    data.title ||
+    'WEBDEV Update';
+  const body =
+    (payload.notification && payload.notification.body) || data.body || '';
+  const targetRoute = resolveSafePath(data.actionRoute || '/');
+  const tag =
+    data.dedupeKey || data.notificationId || `webdev-${Date.now()}`;
+
   const options = {
-    body: payload.notification?.body || '',
-    icon: '/web.webp',
-    badge: '/web.webp',
-    data: payload.data || {},
+    body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag,
+    renotify: false,
+    data: {
+      ...data,
+      actionRoute: targetRoute,
+    },
   };
-  self.registration.showNotification(title, options);
+
+  return self.registration.showNotification(title, options);
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const targetPath = resolveSafePath(data.actionRoute || '/');
+  const targetUrl = new URL(targetPath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (windowClients) => {
+        for (const client of windowClients) {
+          if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+            await client.focus();
+            if ('navigate' in client) {
+              try {
+                await client.navigate(targetUrl);
+              } catch {
+                client.postMessage({
+                  type: 'WEBDEV_NOTIFICATION_NAVIGATE',
+                  actionRoute: targetPath,
+                });
+              }
+            } else {
+              client.postMessage({
+                type: 'WEBDEV_NOTIFICATION_NAVIGATE',
+                actionRoute: targetPath,
+              });
+            }
+            return;
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
+  );
 });

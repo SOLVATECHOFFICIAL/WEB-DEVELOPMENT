@@ -67,6 +67,10 @@ export function formatAuditActionLabel(action: string): string {
       return 'Announcement Published';
     case 'ANNOUNCEMENT_UNPUBLISHED':
       return 'Announcement Moved to Draft';
+    case 'ANNOUNCEMENT_PINNED':
+      return 'Announcement Pinned';
+    case 'ANNOUNCEMENT_UNPINNED':
+      return 'Announcement Unpinned';
     case 'ANNOUNCEMENT_DELETED':
       return 'Announcement Deleted';
     default:

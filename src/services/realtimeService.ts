@@ -103,3 +103,42 @@ export function subscribeToActiveAttendanceSessions(
     }
   );
 }
+
+export function subscribeToUnreadNotificationCount(
+  uid: string,
+  callback: (count: number | null) => void
+): Unsubscribe {
+  if (!rtdb || !uid) {
+    callback(null);
+    return () => {};
+  }
+
+  const unreadRef = ref(rtdb, `unreadNotificationCounts/${uid}`);
+  return onValue(
+    unreadRef,
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        callback(null);
+        return;
+      }
+      const value = snapshot.val() as { count?: unknown } | number | null;
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        callback(Math.max(0, Math.floor(value)));
+        return;
+      }
+      if (
+        value &&
+        typeof value === 'object' &&
+        typeof value.count === 'number' &&
+        Number.isFinite(value.count)
+      ) {
+        callback(Math.max(0, Math.floor(value.count)));
+        return;
+      }
+      callback(null);
+    },
+    () => {
+      callback(null);
+    }
+  );
+}
