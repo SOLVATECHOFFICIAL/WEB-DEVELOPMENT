@@ -23,17 +23,31 @@ if (typeof self.__WB_MANIFEST === 'undefined') {
 
 const urlParams = new URLSearchParams(self.location.search);
 
+function pickSwConfigValue(repoValue, paramKey) {
+  if (typeof repoValue === 'string' && repoValue.trim().length > 0) {
+    return repoValue.trim();
+  }
+  const paramValue = urlParams.get(paramKey);
+  return typeof paramValue === 'string' ? paramValue.trim() : '';
+}
+
 const swFirebaseConfig = {
-  apiKey: urlParams.get('apiKey') || 'AIzaSyDnPX2z9JXmveRnUQwM8r9144wtOp2Hex4',
-  authDomain: urlParams.get('authDomain') || 'sap-webdevelopment.firebaseapp.com',
-  databaseURL:
-    urlParams.get('databaseURL') ||
+  apiKey: pickSwConfigValue('AIzaSyDnPX2z9JXmveRnUQwM8r9144wtOp2Hex4', 'apiKey'),
+  authDomain: pickSwConfigValue('sap-webdevelopment.firebaseapp.com', 'authDomain'),
+  databaseURL: pickSwConfigValue(
     'https://sap-webdevelopment-default-rtdb.firebaseio.com',
-  projectId: urlParams.get('projectId') || 'sap-webdevelopment',
-  storageBucket:
-    urlParams.get('storageBucket') || 'sap-webdevelopment.firebasestorage.app',
-  messagingSenderId: urlParams.get('messagingSenderId') || '539783657589',
-  appId: urlParams.get('appId') || '1:539783657589:web:08ca66c21b976a8bd1e03c',
+    'databaseURL'
+  ),
+  projectId: pickSwConfigValue('sap-webdevelopment', 'projectId'),
+  storageBucket: pickSwConfigValue(
+    'sap-webdevelopment.firebasestorage.app',
+    'storageBucket'
+  ),
+  messagingSenderId: pickSwConfigValue('539783657589', 'messagingSenderId'),
+  appId: pickSwConfigValue(
+    '1:539783657589:web:08ca66c21b976a8bd1e03c',
+    'appId'
+  ),
 };
 
 if (fcmInitialized) {

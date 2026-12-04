@@ -1,5 +1,6 @@
 import { getAdminServices } from './firebaseAdmin.js';
 import { HttpRouteError } from './registrationHandlers.js';
+import { getResolvedServerProjectId } from './repoServerConfig.js';
 import {
   MAX_TEACHER_ACCOUNTS,
   isEmailAllowlisted,
@@ -7,10 +8,7 @@ import {
   verifyTeacherFromIdToken,
 } from './teacherAuth.js';
 
-const FIREBASE_PROJECT_ID =
-  process.env.FIREBASE_PROJECT_ID ||
-  process.env.VITE_FIREBASE_PROJECT_ID ||
-  'sap-webdevelopment';
+const FIREBASE_PROJECT_ID = getResolvedServerProjectId();
 
 function requireAdmin() {
   const admin = getAdminServices();

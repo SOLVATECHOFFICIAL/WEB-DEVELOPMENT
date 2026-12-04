@@ -1,15 +1,17 @@
 import { getAdminServices } from './firebaseAdmin.js';
+import {
+  GITHUB_REPO_SERVER_CONFIG,
+  getResolvedServerProjectId,
+  getResolvedServerWebApiKey,
+  resolveAuthorizedTeacherEmails,
+} from './repoServerConfig.js';
 
 export const MAX_TEACHER_ACCOUNTS = 3;
-export const BOOTSTRAP_TEACHER_EMAIL = 'solvatechofficial@gmail.com';
+export const BOOTSTRAP_TEACHER_EMAIL =
+  GITHUB_REPO_SERVER_CONFIG.AUTHORIZED_TEACHER_EMAILS;
 
-const FIREBASE_PROJECT_ID =
-  process.env.FIREBASE_PROJECT_ID ||
-  process.env.VITE_FIREBASE_PROJECT_ID ||
-  'sap-webdevelopment';
-const FIREBASE_WEB_API_KEY =
-  process.env.VITE_FIREBASE_API_KEY ||
-  'AIzaSyDnPX2z9JXmveRnUQwM8r9144wtOp2Hex4';
+const FIREBASE_PROJECT_ID = getResolvedServerProjectId();
+const FIREBASE_WEB_API_KEY = getResolvedServerWebApiKey();
 
 export interface TeacherVerificationResult {
   authorized: boolean;
@@ -23,18 +25,10 @@ export interface TeacherVerificationResult {
 }
 
 export function getConfiguredTeacherEmails(): string[] {
-  const raw = process.env.AUTHORIZED_TEACHER_EMAILS;
-  if (!raw || raw.trim().length === 0) {
-    return [BOOTSTRAP_TEACHER_EMAIL];
-  }
-
-  const parsed = raw
-    .split(',')
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry.length > 0 && entry.includes('@'));
-
-  const unique = Array.from(new Set([BOOTSTRAP_TEACHER_EMAIL, ...parsed]));
-  return unique.slice(0, MAX_TEACHER_ACCOUNTS);
+  return resolveAuthorizedTeacherEmails(
+    process.env.AUTHORIZED_TEACHER_EMAILS,
+    MAX_TEACHER_ACCOUNTS
+  );
 }
 
 export async function isEmailAllowlisted(

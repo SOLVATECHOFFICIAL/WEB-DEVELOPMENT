@@ -1,14 +1,19 @@
-const FALLBACK_SITE_URL = 'https://web-development-ivory-two.vercel.app';
+import {
+  GITHUB_REPO_PUBLIC_CONFIG,
+  normalizeConfigString,
+} from '../../shared/repoConfig';
+
+const FALLBACK_SITE_URL = GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL;
 
 function normalizeBaseUrl(raw?: string): string {
-  const trimmed = raw?.trim().replace(/\/+$/, '');
+  const trimmed = normalizeConfigString(raw).replace(/\/+$/, '');
   if (!trimmed) return FALLBACK_SITE_URL;
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
 export function getSiteBaseUrl(): string {
-  const envUrl = import.meta.env.VITE_SITE_URL as string | undefined;
-  if (envUrl && envUrl.trim().length > 0) {
+  const envUrl = normalizeConfigString(import.meta.env.VITE_SITE_URL);
+  if (envUrl.length > 0) {
     return normalizeBaseUrl(envUrl);
   }
   if (typeof window !== 'undefined') {

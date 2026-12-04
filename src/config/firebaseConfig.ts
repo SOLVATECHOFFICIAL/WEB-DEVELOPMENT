@@ -1,3 +1,8 @@
+import {
+  GITHUB_REPO_PUBLIC_CONFIG,
+  resolveRepoFirstConfig,
+} from '../../shared/repoConfig';
+
 export interface FirebaseWebConfig {
   apiKey: string;
   authDomain: string;
@@ -12,34 +17,49 @@ export interface FirebaseWebConfig {
 /**
  * WEBDEV Firebase Web Configuration
  *
- * Reads VITE_FIREBASE_* environment variables when present, with the
- * sap-webdevelopment Firebase web application configuration as defaults.
- * Never store Firebase Admin service-account credentials in frontend files.
+ * Checks the committed repository (GitHub) configuration first, then falls
+ * back to Vercel VITE_FIREBASE_* environment variables when any field is
+ * absent or empty. Never store Firebase Admin secrets in frontend files.
  */
 export const firebaseConfig: FirebaseWebConfig = {
-  apiKey:
-    import.meta.env.VITE_FIREBASE_API_KEY ||
-    'AIzaSyDnPX2z9JXmveRnUQwM8r9144wtOp2Hex4',
-  authDomain:
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ||
-    'sap-webdevelopment.firebaseapp.com',
-  databaseURL:
-    import.meta.env.VITE_FIREBASE_DATABASE_URL ||
-    'https://sap-webdevelopment-default-rtdb.firebaseio.com',
-  projectId:
-    import.meta.env.VITE_FIREBASE_PROJECT_ID || 'sap-webdevelopment',
-  storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
-    'sap-webdevelopment.firebasestorage.app',
-  messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '539783657589',
-  appId:
-    import.meta.env.VITE_FIREBASE_APP_ID ||
-    '1:539783657589:web:08ca66c21b976a8bd1e03c',
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '',
+  apiKey: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_API_KEY,
+    import.meta.env.VITE_FIREBASE_API_KEY
+  ),
+  authDomain: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_AUTH_DOMAIN,
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN
+  ),
+  databaseURL: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_DATABASE_URL,
+    import.meta.env.VITE_FIREBASE_DATABASE_URL
+  ),
+  projectId: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_PROJECT_ID,
+    import.meta.env.VITE_FIREBASE_PROJECT_ID
+  ),
+  storageBucket: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_STORAGE_BUCKET,
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET
+  ),
+  messagingSenderId: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID
+  ),
+  appId: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_APP_ID,
+    import.meta.env.VITE_FIREBASE_APP_ID
+  ),
+  measurementId: resolveRepoFirstConfig(
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_MEASUREMENT_ID,
+    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID
+  ),
 };
 
-export const firebaseVapidKey: string = import.meta.env.VITE_FIREBASE_VAPID_KEY ?? '';
+export const firebaseVapidKey: string = resolveRepoFirstConfig(
+  GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_VAPID_KEY,
+  import.meta.env.VITE_FIREBASE_VAPID_KEY
+);
 
 const REQUIRED_FIELDS: Array<keyof FirebaseWebConfig> = [
   'apiKey',

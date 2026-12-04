@@ -4,11 +4,18 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import {
+  GITHUB_REPO_PUBLIC_CONFIG,
+  resolveEnvThenRepoConfig,
+} from './shared/repoConfig.ts';
 
-const DEFAULT_SITE_URL = 'https://web-development-ivory-two.vercel.app';
+const DEFAULT_SITE_URL = GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL;
 
 function resolveBuildSiteUrl(): string {
-  const raw = process.env.VITE_SITE_URL?.trim().replace(/\/+$/, '');
+  const raw = resolveEnvThenRepoConfig(
+    [process.env.VITE_SITE_URL],
+    DEFAULT_SITE_URL
+  ).replace(/\/+$/, '');
   if (!raw) return DEFAULT_SITE_URL;
   return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
 }
@@ -53,11 +60,34 @@ function siteSeoPlugin(): Plugin {
   };
 }
 
+function disableHmrWebSocketPlugin(): Plugin {
+  let hmrDisabled = false;
+
+  return {
+    name: 'webdev-disable-hmr-ws',
+    apply: 'serve',
+    enforce: 'post',
+    configResolved(config) {
+      hmrDisabled = config.server.hmr === false || config.server.ws === false;
+    },
+    transform(code, id) {
+      if (!hmrDisabled) return null;
+      const normalized = id.replace(/\\/g, '/');
+      if (!normalized.endsWith('/vite/dist/client/client.mjs')) return null;
+      return code.replace(
+        'await wsTransport.connect(handlers);',
+        'return;'
+      );
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
     siteSeoPlugin(),
+    disableHmrWebSocketPlugin(),
     VitePWA({
       registerType: 'autoUpdate',
       manifest: false,
@@ -116,6 +146,8 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 3000,
     allowedHosts: true,
+    hmr: false,
+    ws: false,
   },
   preview: {
     host: '0.0.0.0',

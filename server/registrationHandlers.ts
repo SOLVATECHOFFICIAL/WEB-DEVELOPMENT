@@ -4,6 +4,7 @@ import {
   deliverNotificationsToActiveTeachers,
   deliverNotificationsToUsers,
 } from './notificationService.js';
+import { getResolvedServerProjectId } from './repoServerConfig.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 export class HttpRouteError extends Error {
@@ -17,10 +18,7 @@ export class HttpRouteError extends Error {
   }
 }
 
-const FIREBASE_PROJECT_ID =
-  process.env.FIREBASE_PROJECT_ID ||
-  process.env.VITE_FIREBASE_PROJECT_ID ||
-  'sap-webdevelopment';
+const FIREBASE_PROJECT_ID = getResolvedServerProjectId();
 
 function requireAdmin() {
   const admin = getAdminServices();
