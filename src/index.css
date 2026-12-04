@@ -39,12 +39,16 @@
     background-color: var(--webdev-bg);
     color: var(--webdev-text);
     scroll-behavior: smooth;
+    max-width: 100%;
+    overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
   }
 
-  body {
+  body,
+  #root {
     background-color: var(--webdev-bg);
     color: var(--webdev-text);
+    max-width: 100%;
     overflow-x: clip;
   }
 

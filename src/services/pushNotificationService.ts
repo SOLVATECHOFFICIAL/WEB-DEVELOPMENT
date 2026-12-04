@@ -118,6 +118,14 @@ async function computeTokenDocId(token: string): Promise<string> {
 }
 
 async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration> {
+  const existing = await navigator.serviceWorker.getRegistration('/');
+  if (existing && (existing.active || existing.installing || existing.waiting)) {
+    const ready = await navigator.serviceWorker.ready;
+    if (ready) {
+      return ready;
+    }
+  }
+
   const registration = await navigator.serviceWorker.register(
     buildServiceWorkerUrl(),
     { scope: '/' }
@@ -286,7 +294,11 @@ export async function enableBrowserPushNotifications(): Promise<{
 
   await syncTokenWithBackend('REGISTER', token, caps);
   try {
-    window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, token);
+    const uid = auth?.currentUser?.uid || '';
+    window.localStorage.setItem(
+      LOCAL_PUSH_TOKEN_KEY,
+      uid ? `${uid}:${token}` : token
+    );
   } catch {
     // Ignore storage quota/privacy mode errors
   }
@@ -333,6 +345,37 @@ export async function disableBrowserPushNotifications(): Promise<void> {
   }
 }
 
+export async function requestDeviceNotificationPermission(): Promise<NotificationPermission> {
+  const caps = detectPushCapabilities();
+
+  if (caps.isIosBrowserTab) {
+    throw new AuthDomainError(
+      'ios-home-screen-required',
+      'On iPhone or iPad, first add this app to your Home Screen via Safari Share -> Add to Home Screen, then open the installed app to allow notifications.'
+    );
+  }
+
+  if (!caps.notificationApiSupported) {
+    throw new AuthDomainError(
+      'push-unsupported',
+      'This browser does not support notifications.'
+    );
+  }
+
+  if (caps.permission === 'granted') {
+    return 'granted';
+  }
+
+  if (caps.permission === 'denied') {
+    throw new AuthDomainError(
+      'permission-denied',
+      'Notifications are currently blocked in your browser or device settings.'
+    );
+  }
+
+  return Notification.requestPermission();
+}
+
 /**
  * Quietly refreshes an existing push subscription ONLY when the browser
  * permission is already 'granted' and the user enabled push alerts.
@@ -359,6 +402,8 @@ export async function syncExistingPushTokenIfGranted(): Promise<void> {
     });
     if (!token) return;
 
+    const uid = auth.currentUser.uid;
+    const scopedValue = `${uid}:${token}`;
     let previous = '';
     try {
       previous = window.localStorage.getItem(LOCAL_PUSH_TOKEN_KEY) || '';
@@ -366,10 +411,10 @@ export async function syncExistingPushTokenIfGranted(): Promise<void> {
       previous = '';
     }
 
-    if (previous !== token) {
+    if (previous !== scopedValue) {
       await syncTokenWithBackend('REGISTER', token, caps);
       try {
-        window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, token);
+        window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, scopedValue);
       } catch {
         // Ignore
       }

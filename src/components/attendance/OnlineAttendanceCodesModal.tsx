@@ -247,8 +247,8 @@ export function OnlineAttendanceCodesModal({
                   )}
                 </Button>
               </div>
-              <div className="mt-3 rounded-lg border border-blue-200 bg-white px-4 py-3 text-center">
-                <span className="font-mono text-xl font-bold tracking-[0.22em] text-[#102A43] select-all">
+              <div className="mt-3 rounded-lg border border-blue-200 bg-white px-3 py-3 text-center">
+                <span className="break-all font-mono text-base font-bold tracking-[0.12em] text-[#102A43] select-all sm:text-xl sm:tracking-[0.2em]">
                   {latestGeneratedCode}
                 </span>
               </div>

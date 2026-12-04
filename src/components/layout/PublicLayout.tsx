@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { ShareWebsiteButton } from '../common/ShareWebsiteButton';
+import { InAppAppPrompt } from '../pwa/InAppAppPrompt';
 import { PROGRAMME_BRAND, PUBLIC_NAV_LINKS } from '../../constants/programme';
 import { useRegistrationStatus } from '../../hooks/useRegistrationStatus';
 
@@ -81,7 +82,7 @@ export function PublicLayout({ children }: PublicLayoutProps) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F8FAFC] text-[#172033]">
+    <div className="flex min-h-screen w-full max-w-full flex-col overflow-x-clip bg-[#F8FAFC] text-[#172033]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-[#2563EB] focus:px-4 focus:py-2.5 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
@@ -90,7 +91,7 @@ export function PublicLayout({ children }: PublicLayoutProps) {
       </a>
 
       <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4 sm:h-16 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:h-16 sm:gap-6 sm:px-6">
           <BrandLogo to="/" size="md" />
 
           <nav
@@ -142,17 +143,18 @@ export function PublicLayout({ children }: PublicLayoutProps) {
         id="main-content"
         tabIndex={-1}
         key={location.pathname}
-        className="animate-webdev-page flex-1 focus:outline-none"
+        className="animate-webdev-page flex-1 min-w-0 w-full focus:outline-none"
       >
+        <InAppAppPrompt variant="public" />
         {children}
       </main>
 
       <footer className="border-t border-[#E2E8F0] bg-white">
-        <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-10 sm:px-6 md:flex-row md:items-center md:justify-between">
-          <div className="space-y-2">
+        <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6 md:flex-row md:items-center md:justify-between">
+          <div className="space-y-1.5">
             <BrandLogo to="/" size="sm" />
-            <p className="text-sm text-[#64748B]">
-              {PROGRAMME_BRAND.fullTitle}
+            <p className="text-xs text-[#64748B]">
+              {PROGRAMME_BRAND.name} · Smart Attendance Portal
             </p>
           </div>
 
@@ -163,8 +165,8 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             <Link to="/about" className="hover:text-[#172033] transition-colors">
               About
             </Link>
-            <Link to="/#benefits" className="hover:text-[#172033] transition-colors">
-              Benefits
+            <Link to="/#features" className="hover:text-[#172033] transition-colors">
+              Features
             </Link>
             <Link to="/#how-it-works" className="hover:text-[#172033] transition-colors">
               How It Works

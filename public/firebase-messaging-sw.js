@@ -2,16 +2,24 @@
 /**
  * Firebase Cloud Messaging Background & Notification Click Service Worker for WEBDEV
  */
-importScripts('https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js');
-importScripts('https://www.gstatic.com/firebasejs/13.4.0/firebase-messaging-compat.js');
+var fcmInitialized = false;
+try {
+  importScripts('https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js');
+  importScripts('https://www.gstatic.com/firebasejs/13.4.0/firebase-messaging-compat.js');
+  fcmInitialized = typeof firebase !== 'undefined';
+} catch {
+  fcmInitialized = false;
+}
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
-});
+if (typeof self.__WB_MANIFEST === 'undefined') {
+  self.addEventListener('install', () => {
+    self.skipWaiting();
+  });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
-});
+  self.addEventListener('activate', (event) => {
+    event.waitUntil(self.clients.claim());
+  });
+}
 
 const urlParams = new URLSearchParams(self.location.search);
 
@@ -28,8 +36,38 @@ const swFirebaseConfig = {
   appId: urlParams.get('appId') || '1:539783657589:web:08ca66c21b976a8bd1e03c',
 };
 
-if (firebase.apps.length === 0) {
-  firebase.initializeApp(swFirebaseConfig);
+if (fcmInitialized) {
+  if (firebase.apps.length === 0) {
+    firebase.initializeApp(swFirebaseConfig);
+  }
+
+  const messaging = firebase.messaging();
+  messaging.onBackgroundMessage((payload) => {
+    const data = payload.data || {};
+    const title =
+      (payload.notification && payload.notification.title) ||
+      data.title ||
+      'WEBDEV Update';
+    const body =
+      (payload.notification && payload.notification.body) || data.body || '';
+    const targetRoute = resolveSafePath(data.actionRoute || '/');
+    const tag =
+      data.dedupeKey || data.notificationId || `webdev-${Date.now()}`;
+
+    const options = {
+      body,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      tag,
+      renotify: false,
+      data: {
+        ...data,
+        actionRoute: targetRoute,
+      },
+    };
+
+    return self.registration.showNotification(title, options);
+  });
 }
 
 function resolveSafePath(rawRoute) {
@@ -41,34 +79,6 @@ function resolveSafePath(rawRoute) {
   }
   return rawRoute;
 }
-
-const messaging = firebase.messaging();
-messaging.onBackgroundMessage((payload) => {
-  const data = payload.data || {};
-  const title =
-    (payload.notification && payload.notification.title) ||
-    data.title ||
-    'WEBDEV Update';
-  const body =
-    (payload.notification && payload.notification.body) || data.body || '';
-  const targetRoute = resolveSafePath(data.actionRoute || '/');
-  const tag =
-    data.dedupeKey || data.notificationId || `webdev-${Date.now()}`;
-
-  const options = {
-    body,
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
-    tag,
-    renotify: false,
-    data: {
-      ...data,
-      actionRoute: targetRoute,
-    },
-  };
-
-  return self.registration.showNotification(title, options);
-});
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();

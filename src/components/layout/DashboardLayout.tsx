@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { SeoHead } from '../seo/SeoHead';
+import { InAppAppPrompt } from '../pwa/InAppAppPrompt';
 import { STUDENT_NAV_ITEMS, TEACHER_NAV_ITEMS } from '../../constants/programme';
 import { useAuth } from '../../context/authContext';
 import type { UserRole } from '../../types/programme';
@@ -186,7 +187,7 @@ export function DashboardLayout({
   );
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC] text-[#172033]">
+    <div className="flex min-h-screen w-full max-w-full overflow-x-clip bg-[#F8FAFC] text-[#172033]">
       <SeoHead
         title={`${sectionLabel} · ${roleLabel} · WEBDEV`}
         description="Authenticated WEBDEV portal workspace."
@@ -281,7 +282,7 @@ export function DashboardLayout({
               {accountMenuOpen ? (
                 <div
                   role="menu"
-                  className="animate-webdev-menu absolute right-0 mt-2 w-60 rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-lg"
+                  className="animate-webdev-menu absolute right-0 mt-2 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#E2E8F0] bg-white p-1.5 shadow-lg"
                 >
                   <div className="border-b border-[#E2E8F0] px-3 py-2.5">
                     <p className="text-xs font-semibold text-[#172033] truncate">
@@ -323,12 +324,13 @@ export function DashboardLayout({
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex-1 px-4 pt-5 pb-24 focus:outline-none sm:px-6 lg:px-8 lg:py-7"
+          className="flex-1 min-w-0 w-full px-4 pt-5 pb-24 focus:outline-none sm:px-6 lg:px-8 lg:py-7"
         >
           <div
             key={location.pathname}
-            className="animate-webdev-page mx-auto max-w-6xl space-y-6"
+            className="animate-webdev-page mx-auto w-full max-w-6xl space-y-6"
           >
+            <InAppAppPrompt variant="dashboard" />
             {children}
           </div>
         </main>

@@ -22,7 +22,7 @@ export function Card({
 }: CardProps) {
   return (
     <div
-      className={`rounded-xl border border-[#E2E8F0] bg-white transition-all duration-200 ${
+      className={`min-w-0 max-w-full rounded-xl border border-[#E2E8F0] bg-white transition-all duration-200 ${
         interactive
           ? 'hover:border-[#CBD5E1] hover:shadow-sm'
           : ''
@@ -52,9 +52,9 @@ export function SectionCard({
 }: SectionCardProps) {
   return (
     <Card padding="none" className={className}>
-      <div className="flex flex-col gap-3 border-b border-[#E2E8F0] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <div className="flex flex-col gap-3 border-b border-[#E2E8F0] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="min-w-0">
-          <h2 className="font-display text-base font-semibold text-[#172033] truncate">
+          <h2 className="font-display text-base font-semibold leading-snug text-[#172033]">
             {title}
           </h2>
           {description ? (
