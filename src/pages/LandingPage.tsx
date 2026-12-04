@@ -1,11 +1,12 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Building2,
   CalendarClock,
   FileSpreadsheet,
   KeyRound,
+  LogOut,
   MapPin,
 } from 'lucide-react';
 import heroHallImage from '../assets/images/hero_university_hall_1796420743333.jpg';
@@ -16,6 +17,8 @@ import {
   DEFAULT_SOCIAL_DESCRIPTION,
   DEFAULT_SOCIAL_TITLE,
 } from '../config/siteConfig';
+import { useAuth } from '../context/authContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
 const HIGHLIGHTS = [
@@ -46,9 +49,21 @@ const STEPS = [
 ] as const;
 
 export function LandingPage() {
+  const navigate = useNavigate();
+  const { user, role, loading: authLoading, signOutUser } = useAuth();
+  const { isStandalone } = usePWAInstall();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
   const [heroImageError, setHeroImageError] = useState(false);
+
+  const isSignedIn = !authLoading && Boolean(user && role);
+  const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
+
+  useEffect(() => {
+    if (isStandalone && isSignedIn) {
+      navigate(dashboardPath, { replace: true });
+    }
+  }, [isStandalone, isSignedIn, dashboardPath, navigate]);
 
   const registerTarget =
     !regStatusLoading && registrationOpen ? '/register' : '/login';
@@ -56,6 +71,11 @@ export function LandingPage() {
     !regStatusLoading && registrationOpen
       ? undefined
       : { registrationClosedNotice: true };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+    navigate('/login', { replace: true });
+  };
 
   return (
     <PublicLayout>
@@ -87,20 +107,42 @@ export function LandingPage() {
               </p>
 
               <div className="mt-7 flex flex-wrap items-center gap-3">
-                <Link
-                  to="/login"
-                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-[#2563EB]/20 transition-all duration-150 active:scale-[0.985] hover:bg-[#1D4ED8] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-                >
-                  <span>Sign In</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </Link>
-                <Link
-                  to={registerTarget}
-                  state={registerState}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-all duration-150 active:scale-[0.985] hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-                >
-                  Register
-                </Link>
+                {isSignedIn ? (
+                  <>
+                    <Link
+                      to={dashboardPath}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-[#2563EB]/20 transition-all duration-150 active:scale-[0.985] hover:bg-[#1D4ED8] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+                    >
+                      <span>Open Dashboard</span>
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-all duration-150 active:scale-[0.985] hover:border-[#DC2626] hover:text-[#DC2626] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                      <span>Sign Out</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      to="/login"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white shadow-sm shadow-[#2563EB]/20 transition-all duration-150 active:scale-[0.985] hover:bg-[#1D4ED8] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+                    >
+                      <span>Sign In</span>
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    </Link>
+                    <Link
+                      to={registerTarget}
+                      state={registerState}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-all duration-150 active:scale-[0.985] hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+                    >
+                      Register
+                    </Link>
+                  </>
+                )}
                 <ShareWebsiteButton variant="outline" size="md" label="Share" />
               </div>
 
@@ -108,13 +150,17 @@ export function LandingPage() {
                 <span className="text-[#102A43]">Student &amp; Instructor Portals</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-[#2563EB]">WAT</span>
-                <span aria-hidden="true">·</span>
-                <Link
-                  to="/teacher/login"
-                  className="text-[#102A43] hover:text-[#2563EB] transition-colors"
-                >
-                  Instructor Portal
-                </Link>
+                {!isSignedIn ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <Link
+                      to="/teacher/login"
+                      className="text-[#102A43] hover:text-[#2563EB] transition-colors"
+                    >
+                      Instructor Portal
+                    </Link>
+                  </>
+                ) : null}
               </div>
             </div>
 
@@ -203,19 +249,41 @@ export function LandingPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 shrink-0">
-              <Link
-                to="/login"
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#3B82F6] whitespace-nowrap shrink-0"
-              >
-                <span>Student Sign In</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Link>
-              <Link
-                to="/teacher/login"
-                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
-              >
-                Instructor Portal
-              </Link>
+              {isSignedIn ? (
+                <>
+                  <Link
+                    to={dashboardPath}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#3B82F6] whitespace-nowrap shrink-0"
+                  >
+                    <span>Open Dashboard</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    <span>Sign Out</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Link
+                    to="/login"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#3B82F6] whitespace-nowrap shrink-0"
+                  >
+                    <span>Student Sign In</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                  <Link
+                    to="/teacher/login"
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
+                  >
+                    Instructor Portal
+                  </Link>
+                </>
+              )}
             </div>
           </div>
         </div>

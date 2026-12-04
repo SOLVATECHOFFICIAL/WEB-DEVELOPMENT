@@ -1,11 +1,19 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Lock, LogOut, MailCheck, RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
-import { AlertBanner, LoadingState } from '../../components/ui';
+import {
+  AlertBanner,
+  Button,
+  Card,
+  LoadingState,
+  StatusBadge,
+} from '../../components/ui';
 import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
+import { resendVerificationEmail } from '../../services/authService';
 import { syncClosedClassAbsences } from '../../services/attendanceService';
 import {
   subscribeForegroundPushMessages,
@@ -29,6 +37,7 @@ import type {
   ClassRecord,
   LiveClassState,
   NotificationRecord,
+  StudentAccountStatus,
   StudentProfile,
 } from '../../types/programme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
@@ -106,7 +115,14 @@ const STUDENT_SECTION_META: Record<
 };
 
 export function StudentModulePage({ section }: { section: StudentSectionKey }) {
-  const { user, studentId } = useAuth();
+  const {
+    user,
+    studentStatus,
+    studentId,
+    statusReason,
+    refreshSession,
+    signOutUser,
+  } = useAuth();
   const navigate = useNavigate();
   const { showToast } = useToast();
   const meta = STUDENT_SECTION_META[section];
@@ -123,6 +139,20 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   const { showLoader: showProfileLoader, progress: profileProgress } =
     useSmoothLoading(loadingProfile);
   const [syncError, setSyncError] = useState<string | null>(null);
+
+  const [resendingEmail, setResendingEmail] = useState(false);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [statusFeedback, setStatusFeedback] = useState<{
+    tone: 'info' | 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const emailVerified = Boolean(user?.emailVerified);
+  const resolvedAccountStatus: StudentAccountStatus = !emailVerified
+    ? 'EMAIL_VERIFICATION_PENDING'
+    : (profile?.accountStatus ?? studentStatus ?? 'AWAITING_APPROVAL');
+  const resolvedReason = profile?.statusReason ?? statusReason;
+  const isApproved = emailVerified && resolvedAccountStatus === 'APPROVED';
 
   useEffect(() => {
     if (!user) return;
@@ -145,16 +175,6 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       }
     );
 
-    const unsubClasses = subscribeToProgrammeClasses(setClasses, handleSyncError);
-    const unsubAttendance = subscribeToStudentAttendance(
-      user.uid,
-      setAttendance,
-      handleSyncError
-    );
-    const unsubAnnouncements = subscribeToPublishedAnnouncements(
-      setAnnouncements,
-      handleSyncError
-    );
     const unsubNotifications = subscribeToStudentNotifications(
       user.uid,
       (items) => {
@@ -164,13 +184,13 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       },
       handleSyncError
     );
+
     const unsubRtdbUnread = subscribeToUnreadNotificationCount(
       user.uid,
       (count) => {
         if (active) setRtdbUnreadCount(count);
       }
     );
-    const unsubLiveClass = subscribeToLiveClassState(setLiveClass);
 
     const unsubForegroundPush = subscribeForegroundPushMessages((payload) => {
       showToast({
@@ -184,27 +204,138 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       navigate(route);
     });
 
-    void syncExistingPushTokenIfGranted().catch(() => undefined);
-    void syncClosedClassAbsences().catch(() => undefined);
+    if (user.emailVerified) {
+      void syncExistingPushTokenIfGranted().catch(() => undefined);
+    }
 
     return () => {
       active = false;
       unsubProfile();
-      unsubClasses();
-      unsubAttendance();
-      unsubAnnouncements();
       unsubNotifications();
       unsubRtdbUnread();
-      unsubLiveClass();
       unsubForegroundPush();
       unsubSwNav();
     };
   }, [user, navigate, showToast]);
 
+  useEffect(() => {
+    if (!user || !isApproved) {
+      return undefined;
+    }
+
+    let active = true;
+    const handleSyncError = (err: Error) => {
+      if (active) setSyncError(getReadableAuthError(err));
+    };
+
+    const unsubClasses = subscribeToProgrammeClasses(setClasses, handleSyncError);
+    const unsubAttendance = subscribeToStudentAttendance(
+      user.uid,
+      setAttendance,
+      handleSyncError
+    );
+    const unsubAnnouncements = subscribeToPublishedAnnouncements(
+      setAnnouncements,
+      handleSyncError
+    );
+    const unsubLiveClass = subscribeToLiveClassState(setLiveClass);
+
+    void syncClosedClassAbsences().catch(() => undefined);
+
+    return () => {
+      active = false;
+      unsubClasses();
+      unsubAttendance();
+      unsubAnnouncements();
+      unsubLiveClass();
+    };
+  }, [user, isApproved]);
+
   const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
   const unreadCount = notificationsLoaded
     ? firestoreUnreadCount
     : (rtdbUnreadCount ?? firestoreUnreadCount);
+
+  const handleResendVerification = async () => {
+    setStatusFeedback(null);
+    setResendingEmail(true);
+    try {
+      await resendVerificationEmail();
+      setStatusFeedback({
+        tone: 'success',
+        message: `Verification link sent to ${user?.email}. Open your inbox and click the link, then tap Refresh Status.`,
+      });
+      showToast({
+        tone: 'success',
+        title: 'Verification email sent',
+        description: 'Check your email inbox and spam folder.',
+      });
+    } catch (error) {
+      setStatusFeedback({
+        tone: 'error',
+        message: getReadableAuthError(error),
+      });
+    } finally {
+      setResendingEmail(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    setStatusFeedback(null);
+    setRefreshingStatus(true);
+    try {
+      await refreshSession();
+      setStatusFeedback({
+        tone: 'info',
+        message: 'Account status checked.',
+      });
+    } catch (error) {
+      setStatusFeedback({
+        tone: 'error',
+        message: getReadableAuthError(error),
+      });
+    } finally {
+      setRefreshingStatus(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+    navigate('/login', { replace: true });
+  };
+
+  const lockBannerMeta = (() => {
+    if (!emailVerified || resolvedAccountStatus === 'EMAIL_VERIFICATION_PENDING') {
+      return {
+        badgeLabel: 'Email Verification Pending',
+        badgeTone: 'warning' as const,
+        heading: 'Email verification required',
+        description: `Verification link sent to ${user?.email || 'your email'}.`,
+      };
+    }
+    if (resolvedAccountStatus === 'AWAITING_APPROVAL') {
+      return {
+        badgeLabel: 'Pending Approval',
+        badgeTone: 'info' as const,
+        heading: 'Application pending instructor approval',
+        description: 'Your email is verified. Access begins once approved.',
+      };
+    }
+    if (resolvedAccountStatus === 'REJECTED') {
+      return {
+        badgeLabel: 'Not Approved',
+        badgeTone: 'danger' as const,
+        heading: 'Application not approved',
+        description: 'Contact a programme instructor for assistance.',
+      };
+    }
+    return {
+      badgeLabel: 'Suspended',
+      badgeTone: 'danger' as const,
+      heading: 'Account suspended',
+      description: 'Contact a programme instructor to restore access.',
+    };
+  })();
 
   return (
     <DashboardLayout
@@ -212,10 +343,99 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       pageTitle={meta.pageTitle}
       sectionLabel={meta.sectionLabel}
       unreadNotifications={unreadCount}
+      navigationLocked={!isApproved}
     >
       <FirebaseConfigNotice compact />
 
       {syncError ? <AlertBanner tone="error" message={syncError} /> : null}
+
+      {!loadingProfile && !isApproved ? (
+        <Card padding="md" className="border-[#DBEAFE] bg-white">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Lock className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+                <StatusBadge
+                  label={lockBannerMeta.badgeLabel}
+                  tone={lockBannerMeta.badgeTone}
+                />
+              </div>
+              <h2 className="font-display text-lg font-bold text-[#102A43]">
+                {lockBannerMeta.heading}
+              </h2>
+              <p className="text-sm leading-relaxed text-[#475569]">
+                {lockBannerMeta.description}
+              </p>
+              {resolvedReason ? (
+                <p className="text-xs font-medium text-[#102A43]">
+                  Instructor Note: {resolvedReason}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!emailVerified ||
+              resolvedAccountStatus === 'EMAIL_VERIFICATION_PENDING' ? (
+                <>
+                  <Button
+                    size="sm"
+                    onClick={() => void handleResendVerification()}
+                    loading={resendingEmail}
+                    disabled={refreshingStatus}
+                  >
+                    <MailCheck className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {resendingEmail ? 'Sending...' : 'Resend Verification Link'}
+                    </span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void handleRefreshVerification()}
+                    loading={refreshingStatus}
+                    disabled={resendingEmail}
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {refreshingStatus ? 'Checking...' : 'Refresh Status'}
+                    </span>
+                  </Button>
+                </>
+              ) : resolvedAccountStatus === 'AWAITING_APPROVAL' ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void handleRefreshVerification()}
+                  loading={refreshingStatus}
+                >
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {refreshingStatus ? 'Checking...' : 'Check Approval Status'}
+                  </span>
+                </Button>
+              ) : null}
+
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void handleSignOut()}
+              >
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+                <span>Sign Out</span>
+              </Button>
+            </div>
+          </div>
+
+          {statusFeedback ? (
+            <div className="mt-4">
+              <AlertBanner
+                tone={statusFeedback.tone}
+                message={statusFeedback.message}
+              />
+            </div>
+          ) : null}
+        </Card>
+      ) : null}
 
       {showProfileLoader ? (
         <LoadingState
@@ -224,40 +444,52 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
           progress={profileProgress}
         />
       ) : (
-        <Suspense
-          fallback={
-            <LoadingState
-              title={`Loading ${meta.sectionLabel}`}
-              description="Preparing section..."
-            />
+        <div
+          aria-disabled={!isApproved}
+          inert={!isApproved ? true : undefined}
+          className={
+            !isApproved
+              ? 'pointer-events-none select-none grayscale opacity-45'
+              : undefined
           }
         >
-          {section === 'overview' ? (
-            <StudentHomeSection
-              profile={profile}
-              studentId={studentId}
-              classes={classes}
-              attendance={attendance}
-              announcements={announcements}
-              notifications={notifications}
-              liveClass={liveClass}
-            />
-          ) : section === 'classes' ? (
-            <StudentClassesSection classes={classes} attendance={attendance} />
-          ) : section === 'attendance' ? (
-            <StudentAttendanceSection
-              records={attendance}
-              classes={classes}
-              profile={profile}
-            />
-          ) : section === 'announcements' ? (
-            <StudentAnnouncementsSection announcements={announcements} />
-          ) : section === 'notifications' ? (
-            <StudentNotificationsSection notifications={notifications} />
-          ) : (
-            <StudentProfileSection profile={profile} studentId={studentId} />
-          )}
-        </Suspense>
+          <Suspense
+            fallback={
+              <LoadingState
+                title={`Loading ${meta.sectionLabel}`}
+                description="Preparing section..."
+              />
+            }
+          >
+            {section === 'overview' ? (
+              <StudentHomeSection
+                profile={profile}
+                studentId={studentId}
+                accountStatus={resolvedAccountStatus}
+                emailVerified={emailVerified}
+                classes={classes}
+                attendance={attendance}
+                announcements={announcements}
+                notifications={notifications}
+                liveClass={liveClass}
+              />
+            ) : section === 'classes' ? (
+              <StudentClassesSection classes={classes} attendance={attendance} />
+            ) : section === 'attendance' ? (
+              <StudentAttendanceSection
+                records={attendance}
+                classes={classes}
+                profile={profile}
+              />
+            ) : section === 'announcements' ? (
+              <StudentAnnouncementsSection announcements={announcements} />
+            ) : section === 'notifications' ? (
+              <StudentNotificationsSection notifications={notifications} />
+            ) : (
+              <StudentProfileSection profile={profile} studentId={studentId} />
+            )}
+          </Suspense>
+        </div>
       )}
     </DashboardLayout>
   );

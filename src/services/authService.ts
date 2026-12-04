@@ -1,5 +1,6 @@
 import {
   GoogleAuthProvider,
+  deleteUser,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -13,6 +14,47 @@ import { normalizeEmail } from '../config/accessControl';
 import type { StudentAccountStatus, UserRole } from '../types/programme';
 import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
+
+let teacherAuthFlowActive = false;
+
+export function isTeacherAuthFlowActive(): boolean {
+  return teacherAuthFlowActive;
+}
+
+async function cleanupUnauthorizedTeacherGoogleAccount(
+  firebaseUser: User,
+  fallbackMessage: string
+): Promise<never> {
+  const { auth: firebaseAuth, db: firestore } = assertFirebaseInitialized();
+  let hasExistingStudentRecord: boolean;
+
+  try {
+    const [userSnap, studentSnap] = await Promise.all([
+      getDoc(doc(firestore, 'users', firebaseUser.uid)),
+      getDoc(doc(firestore, 'studentProfiles', firebaseUser.uid)),
+    ]);
+    hasExistingStudentRecord = userSnap.exists() || studentSnap.exists();
+  } catch {
+    hasExistingStudentRecord = false;
+  }
+
+  if (hasExistingStudentRecord) {
+    await signOut(firebaseAuth).catch(() => undefined);
+    throw new AuthDomainError(
+      'unauthorized-teacher',
+      'This Gmail account is registered as a student, not an authorized teacher account. Use Student Sign In instead.'
+    );
+  }
+
+  try {
+    await deleteUser(firebaseUser);
+  } catch {
+    // Fall back to signOut if deleteUser fails
+  }
+  await signOut(firebaseAuth).catch(() => undefined);
+
+  throw new AuthDomainError('unauthorized-teacher', fallbackMessage);
+}
 
 export interface ResolvedAccountState {
   role: UserRole;
@@ -364,33 +406,38 @@ export async function loginStudentWithEmail(
 
 /**
  * Authenticates an already-provisioned Teacher Admin via Google Sign-In.
- * Never creates a new teacher profile.
+ * Never creates or leaves behind a non-teacher account.
  */
 export async function loginTeacherWithGoogle(): Promise<ResolvedAccountState> {
   const { auth: firebaseAuth } = assertFirebaseInitialized();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
 
-  const credential = await signInWithPopup(firebaseAuth, provider);
-  const authorized = await verifyTeacherAuthorization(credential.user);
+  teacherAuthFlowActive = true;
+  try {
+    const credential = await signInWithPopup(firebaseAuth, provider);
+    const authorized = await verifyTeacherAuthorization(credential.user);
 
-  if (!authorized) {
-    await signOut(firebaseAuth);
-    throw new AuthDomainError(
-      'unauthorized-teacher',
-      'This Google account does not have an active Teacher Admin account or is not authorized.'
-    );
+    if (!authorized) {
+      await cleanupUnauthorizedTeacherGoogleAccount(
+        credential.user,
+        'This Gmail account is not an authorized teacher account. All sign-in details for this attempt have been cleared so you can register or sign in as a student later.'
+      );
+    }
+
+    return {
+      role: 'TEACHER_ADMIN',
+      studentStatus: null,
+    };
+  } finally {
+    teacherAuthFlowActive = false;
   }
-
-  return {
-    role: 'TEACHER_ADMIN',
-    studentStatus: null,
-  };
 }
 
 /**
  * Registers an allowlisted Teacher Admin through the trusted backend provisioning endpoint
  * when teacherSignupEnabled is true and seats remain (< 3).
+ * Deletes the Firebase Auth record immediately if the Google account is not authorized.
  */
 export async function signupTeacherWithGoogle(): Promise<ResolvedAccountState> {
   const { auth: firebaseAuth } = assertFirebaseInitialized();
@@ -408,40 +455,69 @@ export async function signupTeacherWithGoogle(): Promise<ResolvedAccountState> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
 
-  const credential = await signInWithPopup(firebaseAuth, provider);
+  teacherAuthFlowActive = true;
   try {
-    const idToken = await credential.user.getIdToken(true);
-    const response = await fetch('/api/teacher/provision', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
-      },
-    });
+    const credential = await signInWithPopup(firebaseAuth, provider);
+    try {
+      const idToken = await credential.user.getIdToken(true);
+      const response = await fetch('/api/teacher/provision', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+      });
 
-    const parsed = await parseApiResponse<unknown>(response);
-    if (!parsed.ok) {
-      await signOut(firebaseAuth);
-      throw new AuthDomainError(
-        parsed.code || 'teacher-provision-failed',
-        parsed.error || 'Teacher Admin registration could not be completed.'
+      const parsed = await parseApiResponse<unknown>(response);
+      if (!parsed.ok) {
+        if (parsed.code === 'UNAUTHORIZED_TEACHER') {
+          await cleanupUnauthorizedTeacherGoogleAccount(
+            credential.user,
+            'This Gmail account is not an authorized teacher account. Your details have been cleared so you can register as a student later.'
+          );
+        }
+
+        if (
+          parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+          parsed.code === 'API_UNAVAILABLE'
+        ) {
+          const alreadyAuthorized = await verifyTeacherAuthorization(
+            credential.user
+          );
+          if (alreadyAuthorized) {
+            return {
+              role: 'TEACHER_ADMIN',
+              studentStatus: null,
+            };
+          }
+          await cleanupUnauthorizedTeacherGoogleAccount(
+            credential.user,
+            'This Gmail account is not an authorized teacher account. Your details have been cleared so you can register as a student later.'
+          );
+        }
+
+        await cleanupUnauthorizedTeacherGoogleAccount(
+          credential.user,
+          parsed.error ||
+            'This Gmail account could not be registered as a teacher account. Your details have been cleared.'
+        );
+      }
+
+      return {
+        role: 'TEACHER_ADMIN',
+        studentStatus: null,
+      };
+    } catch (error) {
+      if (error instanceof AuthDomainError) {
+        throw error;
+      }
+      return await cleanupUnauthorizedTeacherGoogleAccount(
+        credential.user,
+        'This Gmail account is not an authorized teacher account. Your details have been cleared.'
       );
     }
-
-    return {
-      role: 'TEACHER_ADMIN',
-      studentStatus: null,
-    };
-  } catch (error) {
-    if (error instanceof AuthDomainError) {
-      throw error;
-    }
-    try {
-      await signOut(firebaseAuth);
-    } catch {
-      // Ignore cleanup error
-    }
-    throw error;
+  } finally {
+    teacherAuthFlowActive = false;
   }
 }
 

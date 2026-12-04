@@ -166,6 +166,8 @@ export function StudentNotificationsSection({
         <PushNotificationSettingsCard roleLabel="WEBDEV student" />
       ) : (
         <>
+          <PushNotificationSettingsCard roleLabel="WEBDEV student" compact />
+
           <div className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-3">
               <SegmentedFilter

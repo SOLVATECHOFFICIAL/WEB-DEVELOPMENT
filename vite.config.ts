@@ -77,10 +77,9 @@ function disableHmrWebSocketPlugin(): Plugin {
       if (!hmrDisabled) return null;
       const normalized = id.replace(/\\/g, '/');
       if (!normalized.endsWith('/vite/dist/client/client.mjs')) return null;
-      return code.replace(
-        'await wsTransport.connect(handlers);',
-        'return;'
-      );
+      return code
+        .replace('await wsTransport.connect(handlers);', 'return;')
+        .replace('ws.send(JSON.stringify(data));', 'ws?.send(JSON.stringify(data));');
     },
   };
 }
@@ -95,7 +94,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       manifest: false,
       devOptions: {
-        enabled: true,
+        enabled: false,
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],

@@ -1,4 +1,4 @@
-import { deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
 import { deleteToken, getToken, onMessage } from 'firebase/messaging';
 import { firebaseConfig, firebaseVapidKey } from '../config/firebaseConfig';
 import { auth, db, getMessagingClient } from '../lib/firebase';
@@ -6,6 +6,10 @@ import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
 
 const LOCAL_PUSH_TOKEN_KEY = 'webdev_active_push_token';
+const PUSH_PROMPT_ACCEPTED_KEY = 'webdev_push_prompt_accepted';
+const PUSH_PROMPT_DISMISS_UNTIL_KEY = 'webdev_push_prompt_dismiss_until';
+const PUSH_DISMISS_COOLDOWN_MS = 20 * 60 * 1000;
+const PUSH_DENIED_DISMISS_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 
 export type BrowserPushPermissionState =
   | NotificationPermission
@@ -196,10 +200,19 @@ async function syncTokenWithBackend(
       lastSeenAt: now,
     });
 
+    const prefsRef = doc(db, 'notificationPreferences', uid);
+    const existingPrefs = await getDoc(prefsRef).catch(() => null);
+    const existingData = existingPrefs?.exists()
+      ? (existingPrefs.data() as Record<string, unknown>)
+      : null;
+
     await setDoc(
-      doc(db, 'notificationPreferences', uid),
+      prefsRef,
       {
         userId: uid,
+        announcements: existingData ? existingData.announcements !== false : true,
+        classes: existingData ? existingData.classes !== false : true,
+        attendance: existingData ? existingData.attendance !== false : true,
         pushEnabled: true,
         essentialAccountAlerts: true,
         updatedAt: now,
@@ -299,6 +312,8 @@ export async function enableBrowserPushNotifications(): Promise<{
       LOCAL_PUSH_TOKEN_KEY,
       uid ? `${uid}:${token}` : token
     );
+    window.localStorage.setItem(PUSH_PROMPT_ACCEPTED_KEY, 'true');
+    window.localStorage.removeItem(PUSH_PROMPT_DISMISS_UNTIL_KEY);
   } catch {
     // Ignore storage quota/privacy mode errors
   }
@@ -340,9 +355,119 @@ export async function disableBrowserPushNotifications(): Promise<void> {
 
   try {
     window.localStorage.removeItem(LOCAL_PUSH_TOKEN_KEY);
+    window.localStorage.removeItem(PUSH_PROMPT_ACCEPTED_KEY);
   } catch {
     // Ignore
   }
+}
+
+export function markPushPromptAccepted(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PUSH_PROMPT_ACCEPTED_KEY, 'true');
+    window.localStorage.removeItem(PUSH_PROMPT_DISMISS_UNTIL_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearPushPromptAccepted(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PUSH_PROMPT_ACCEPTED_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function hasPushPromptBeenAccepted(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(PUSH_PROMPT_ACCEPTED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function readPushPromptDismissUntil(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(PUSH_PROMPT_DISMISS_UNTIL_KEY);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function dismissPushPromptTemporarily(isDenied = false): number {
+  const nextUntil =
+    Date.now() +
+    (isDenied ? PUSH_DENIED_DISMISS_COOLDOWN_MS : PUSH_DISMISS_COOLDOWN_MS);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        PUSH_PROMPT_DISMISS_UNTIL_KEY,
+        String(nextUntil)
+      );
+    } catch {
+      // Ignore
+    }
+  }
+  return nextUntil;
+}
+
+export function subscribeNotificationPermissionChanges(
+  onChange: (caps: PushCapabilities) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  let active = true;
+  let permissionStatus: PermissionStatus | null = null;
+
+  const notify = () => {
+    if (!active) return;
+    const nextCaps = detectPushCapabilities();
+    if (nextCaps.permission !== 'granted') {
+      clearPushPromptAccepted();
+    }
+    onChange(nextCaps);
+  };
+
+  if ('permissions' in navigator && typeof navigator.permissions?.query === 'function') {
+    void navigator.permissions
+      .query({ name: 'notifications' as PermissionName })
+      .then((status) => {
+        if (!active) return;
+        permissionStatus = status;
+        permissionStatus.onchange = notify;
+      })
+      .catch(() => undefined);
+  }
+
+  const handleStorage = (event: StorageEvent) => {
+    if (
+      event.key === PUSH_PROMPT_ACCEPTED_KEY ||
+      event.key === PUSH_PROMPT_DISMISS_UNTIL_KEY ||
+      event.key === LOCAL_PUSH_TOKEN_KEY
+    ) {
+      notify();
+    }
+  };
+
+  window.addEventListener('focus', notify);
+  window.addEventListener('storage', handleStorage);
+  document.addEventListener('visibilitychange', notify);
+
+  return () => {
+    active = false;
+    if (permissionStatus) {
+      permissionStatus.onchange = null;
+    }
+    window.removeEventListener('focus', notify);
+    window.removeEventListener('storage', handleStorage);
+    document.removeEventListener('visibilitychange', notify);
+  };
 }
 
 export async function requestDeviceNotificationPermission(): Promise<NotificationPermission> {
@@ -393,6 +518,16 @@ export async function syncExistingPushTokenIfGranted(): Promise<void> {
   }
 
   try {
+    const uid = auth.currentUser.uid;
+    if (db) {
+      const prefsSnap = await getDoc(
+        doc(db, 'notificationPreferences', uid)
+      ).catch(() => null);
+      if (prefsSnap?.exists() && prefsSnap.data()?.pushEnabled === false) {
+        return;
+      }
+    }
+
     const messaging = await getMessagingClient();
     if (!messaging) return;
     const registration = await registerPushServiceWorker();
@@ -402,7 +537,6 @@ export async function syncExistingPushTokenIfGranted(): Promise<void> {
     });
     if (!token) return;
 
-    const uid = auth.currentUser.uid;
     const scopedValue = `${uid}:${token}`;
     let previous = '';
     try {
@@ -415,6 +549,7 @@ export async function syncExistingPushTokenIfGranted(): Promise<void> {
       await syncTokenWithBackend('REGISTER', token, caps);
       try {
         window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, scopedValue);
+        window.localStorage.setItem(PUSH_PROMPT_ACCEPTED_KEY, 'true');
       } catch {
         // Ignore
       }

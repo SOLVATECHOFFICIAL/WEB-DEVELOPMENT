@@ -171,7 +171,11 @@ export function TeacherSignupPage() {
             </div>
 
             {errorMessage ? (
-              <AlertBanner tone="error" message={errorMessage} />
+              <AlertBanner
+                tone="error"
+                title="Teacher Access Notice"
+                message={errorMessage}
+              />
             ) : null}
 
             <Button

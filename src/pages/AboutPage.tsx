@@ -1,14 +1,16 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   FileSpreadsheet,
   GraduationCap,
   KeyRound,
+  LogOut,
   MapPin,
 } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
+import { useAuth } from '../context/authContext';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
 const ABOUT_CARDS = [
@@ -35,14 +37,25 @@ const ABOUT_CARDS = [
 ] as const;
 
 export function AboutPage() {
+  const navigate = useNavigate();
+  const { user, role, loading: authLoading, signOutUser } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
+
+  const isSignedIn = !authLoading && Boolean(user && role);
+  const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
+
   const registerTarget =
     !regStatusLoading && registrationOpen ? '/register' : '/login';
   const registerState =
     !regStatusLoading && registrationOpen
       ? undefined
       : { registrationClosedNotice: true };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+    navigate('/login', { replace: true });
+  };
 
   return (
     <PublicLayout>
@@ -70,20 +83,42 @@ export function AboutPage() {
             </p>
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
-              <Link
-                to="/login"
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
-              >
-                <span>Sign In</span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Link>
-              <Link
-                to={registerTarget}
-                state={registerState}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-colors hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0"
-              >
-                Register
-              </Link>
+              {isSignedIn ? (
+                <>
+                  <Link
+                    to={dashboardPath}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+                  >
+                    <span>Open Dashboard</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-colors hover:border-[#DC2626] hover:text-[#DC2626] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    <span>Sign Out</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Link
+                    to="/login"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+                  >
+                    <span>Sign In</span>
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                  <Link
+                    to={registerTarget}
+                    state={registerState}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-colors hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0"
+                  >
+                    Register
+                  </Link>
+                </>
+              )}
               <ShareWebsiteButton path="/about" variant="outline" label="Share" />
             </div>
           </div>

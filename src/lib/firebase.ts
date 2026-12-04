@@ -2,10 +2,18 @@ import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
   setPersistence,
   type Auth,
 } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import { getDatabase, type Database } from 'firebase/database';
 import { getMessaging, isSupported, type Messaging } from 'firebase/messaging';
 import { firebaseConfig, isFirebaseConfigured } from '../config/firebaseConfig';
@@ -17,11 +25,26 @@ let rtdb: Database | null = null;
 
 if (isFirebaseConfigured()) {
   firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-  auth = getAuth(firebaseApp);
-  setPersistence(auth, browserLocalPersistence).catch(() => {
-    // Fallback to default browser persistence if storage is restricted
-  });
-  db = getFirestore(firebaseApp);
+
+  try {
+    auth = initializeAuth(firebaseApp, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+    });
+  } catch {
+    auth = getAuth(firebaseApp);
+    void setPersistence(auth, browserLocalPersistence).catch(() => undefined);
+  }
+
+  try {
+    db = initializeFirestore(firebaseApp, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch {
+    db = getFirestore(firebaseApp);
+  }
+
   rtdb = getDatabase(firebaseApp);
 }
 

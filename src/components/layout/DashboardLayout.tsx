@@ -18,7 +18,6 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { SeoHead } from '../seo/SeoHead';
-import { InAppAppPrompt } from '../pwa/InAppAppPrompt';
 import { STUDENT_NAV_ITEMS, TEACHER_NAV_ITEMS } from '../../constants/programme';
 import { useAuth } from '../../context/authContext';
 import type { UserRole } from '../../types/programme';
@@ -29,6 +28,7 @@ interface DashboardLayoutProps {
   pageTitle: string;
   sectionLabel: string;
   unreadNotifications?: number;
+  navigationLocked?: boolean;
   children: ReactNode;
 }
 
@@ -63,6 +63,7 @@ export function DashboardLayout({
   pageTitle,
   sectionLabel,
   unreadNotifications = 0,
+  navigationLocked = false,
   children,
 }: DashboardLayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -127,7 +128,7 @@ export function DashboardLayout({
     <div className="flex h-full flex-col justify-between bg-white">
       <div>
         <div className="flex h-16 items-center justify-between border-b border-[#E2E8F0] px-5">
-          <BrandLogo to={rootPath} size="sm" />
+          <BrandLogo to={navigationLocked ? '' : rootPath} size="sm" />
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
@@ -144,18 +145,28 @@ export function DashboardLayout({
               key={item.to}
               to={item.to}
               end={item.to === rootPath}
-              onClick={() => setSidebarOpen(false)}
+              tabIndex={navigationLocked ? -1 : undefined}
+              aria-disabled={navigationLocked ? true : undefined}
+              onClick={(event) => {
+                if (navigationLocked) {
+                  event.preventDefault();
+                  return;
+                }
+                setSidebarOpen(false);
+              }}
               className={({ isActive }) =>
                 `flex min-h-[44px] items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm transition-colors ${
-                  isActive
-                    ? 'bg-[#EFF6FF] font-medium text-[#2563EB]'
-                    : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]'
+                  navigationLocked
+                    ? 'pointer-events-none select-none grayscale opacity-45 text-[#64748B]'
+                    : isActive
+                      ? 'bg-[#EFF6FF] font-medium text-[#2563EB]'
+                      : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]'
                 }`
               }
             >
               <NavIcon name={item.icon} />
               <span className="truncate flex-1">{item.label}</span>
-              {item.to === notificationsPath && unreadNotifications > 0 ? (
+              {!navigationLocked && item.to === notificationsPath && unreadNotifications > 0 ? (
                 <span className="inline-flex min-h-[20px] min-w-[20px] items-center justify-center rounded-full bg-[#2563EB] px-1.5 text-[10px] font-semibold text-white tabular-nums">
                   {unreadNotifications > 999 ? '999+' : unreadNotifications}
                 </span>
@@ -229,7 +240,7 @@ export function DashboardLayout({
             </button>
 
             <div className="lg:hidden shrink-0">
-              <BrandLogo to={rootPath} size="sm" showWordmark={false} />
+              <BrandLogo to={navigationLocked ? '' : rootPath} size="sm" showWordmark={false} />
             </div>
 
             <div className="min-w-0">
@@ -247,15 +258,24 @@ export function DashboardLayout({
           <div className="flex items-center gap-2 shrink-0">
             <Link
               to={notificationsPath}
+              tabIndex={navigationLocked ? -1 : undefined}
+              aria-disabled={navigationLocked ? true : undefined}
+              onClick={(event) => {
+                if (navigationLocked) event.preventDefault();
+              }}
               aria-label={
                 unreadNotifications > 0
                   ? `Open notifications (${unreadNotifications} unread)`
                   : 'Open notifications'
               }
-              className="relative inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:bg-[#EFF6FF] hover:text-[#2563EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              className={`relative inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#64748B] transition-colors ${
+                navigationLocked
+                  ? 'pointer-events-none select-none grayscale opacity-45'
+                  : 'hover:bg-[#EFF6FF] hover:text-[#2563EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]'
+              }`}
             >
               <Bell className="h-4 w-4" aria-hidden="true" />
-              {unreadNotifications > 0 ? (
+              {!navigationLocked && unreadNotifications > 0 ? (
                 <span className="absolute -right-1 -top-1 inline-flex min-h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#2563EB] px-1 text-[10px] font-semibold text-white tabular-nums">
                   {unreadNotifications > 999 ? '999+' : unreadNotifications}
                 </span>
@@ -295,8 +315,20 @@ export function DashboardLayout({
                     <Link
                       to={settingsPath}
                       role="menuitem"
-                      onClick={() => setAccountMenuOpen(false)}
-                      className="flex min-h-[40px] items-center gap-2.5 rounded-lg px-3 text-xs font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                      tabIndex={navigationLocked ? -1 : undefined}
+                      aria-disabled={navigationLocked ? true : undefined}
+                      onClick={(event) => {
+                        if (navigationLocked) {
+                          event.preventDefault();
+                          return;
+                        }
+                        setAccountMenuOpen(false);
+                      }}
+                      className={`flex min-h-[40px] items-center gap-2.5 rounded-lg px-3 text-xs font-medium text-[#172033] ${
+                        navigationLocked
+                          ? 'pointer-events-none select-none grayscale opacity-45'
+                          : 'hover:bg-[#F8FAFC]'
+                      }`}
                     >
                       <Settings className="h-4 w-4 text-[#64748B]" aria-hidden="true" />
                       <span>
@@ -330,7 +362,6 @@ export function DashboardLayout({
             key={location.pathname}
             className="animate-webdev-page mx-auto w-full max-w-6xl space-y-6"
           >
-            <InAppAppPrompt variant="dashboard" />
             {children}
           </div>
         </main>
@@ -347,9 +378,20 @@ export function DashboardLayout({
               key={item.to}
               to={item.to}
               end={item.to === rootPath}
+              tabIndex={navigationLocked ? -1 : undefined}
+              aria-disabled={navigationLocked ? true : undefined}
+              onClick={(event) => {
+                if (navigationLocked) {
+                  event.preventDefault();
+                }
+              }}
               className={({ isActive }) =>
                 `flex min-h-[56px] flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium transition-colors ${
-                  isActive ? 'text-[#2563EB]' : 'text-[#64748B] hover:text-[#172033]'
+                  navigationLocked
+                    ? 'pointer-events-none select-none grayscale opacity-45 text-[#64748B]'
+                    : isActive
+                      ? 'text-[#2563EB]'
+                      : 'text-[#64748B] hover:text-[#172033]'
                 }`
               }
             >

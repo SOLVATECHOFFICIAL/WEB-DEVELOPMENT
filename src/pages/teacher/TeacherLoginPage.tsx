@@ -31,7 +31,7 @@ export function TeacherLoginPage() {
   const requestedPath = (location.state as LocationState | null)?.from;
 
   useEffect(() => {
-    if (loading || !user || !role) return;
+    if (loading || submitting || !user || !role) return;
 
     if (role === 'TEACHER_ADMIN') {
       const target =
@@ -42,8 +42,8 @@ export function TeacherLoginPage() {
       return;
     }
 
-    navigate('/account-status', { replace: true });
-  }, [loading, user, role, requestedPath, navigate]);
+    navigate('/student', { replace: true });
+  }, [loading, submitting, user, role, requestedPath, navigate]);
 
   if (loading) {
     return <AppLoadingScreen message="Checking instructor session..." />;
@@ -108,7 +108,11 @@ export function TeacherLoginPage() {
           </div>
 
           {feedback || authError ? (
-            <AlertBanner tone="error" message={feedback ?? authError ?? ''} />
+            <AlertBanner
+              tone="error"
+              title="Teacher Access Notice"
+              message={feedback ?? authError ?? ''}
+            />
           ) : null}
 
           <Button

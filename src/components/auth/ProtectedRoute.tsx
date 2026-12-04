@@ -10,7 +10,7 @@ interface ProtectedRouteProps {
 }
 
 export function ProtectedRoute({ allowedRole, children }: ProtectedRouteProps) {
-  const { user, role, studentStatus, loading, firebaseConfigured } = useAuth();
+  const { user, role, loading, firebaseConfigured } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -29,18 +29,13 @@ export function ProtectedRoute({ allowedRole, children }: ProtectedRouteProps) {
 
   if (allowedRole === 'TEACHER_ADMIN') {
     if (role !== 'TEACHER_ADMIN') {
-      const target = studentStatus === 'APPROVED' ? '/student' : '/account-status';
-      return <Navigate to={target} replace />;
+      return <Navigate to="/student" replace />;
     }
     return <>{children}</>;
   }
 
   if (role === 'TEACHER_ADMIN') {
     return <Navigate to="/teacher" replace />;
-  }
-
-  if (!user.emailVerified || studentStatus !== 'APPROVED') {
-    return <Navigate to="/account-status" replace />;
   }
 
   return <>{children}</>;

@@ -30,8 +30,7 @@ export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { showToast } = useToast();
-  const { user, role, studentStatus, loading, firebaseConfigured, authError } =
-    useAuth();
+  const { user, role, loading, firebaseConfigured, authError } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
 
@@ -93,17 +92,12 @@ export function LoginPage() {
       return;
     }
 
-    if (studentStatus === 'APPROVED') {
-      const target =
-        requestedPath && requestedPath.startsWith('/student')
-          ? requestedPath
-          : '/student';
-      navigate(target, { replace: true });
-      return;
-    }
-
-    navigate('/account-status', { replace: true });
-  }, [loading, user, role, studentStatus, requestedPath, navigate]);
+    const target =
+      requestedPath && requestedPath.startsWith('/student')
+        ? requestedPath
+        : '/student';
+    navigate(target, { replace: true });
+  }, [loading, user, role, requestedPath, navigate]);
 
   if (loading) {
     return <AppLoadingScreen message="Checking session..." />;
@@ -133,14 +127,12 @@ export function LoginPage() {
             ? requestedPath
             : '/teacher';
         navigate(target, { replace: true });
-      } else if (accountState.studentStatus === 'APPROVED') {
+      } else {
         const target =
           requestedPath && requestedPath.startsWith('/student')
             ? requestedPath
             : '/student';
         navigate(target, { replace: true });
-      } else {
-        navigate('/account-status', { replace: true });
       }
     } catch (error) {
       setFeedback(getReadableAuthError(error));

@@ -1,10 +1,19 @@
 import { Suspense, lazy, useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { ToastProvider } from './components/ui/Toast';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
+import { InAppAppPrompt } from './components/pwa/InAppAppPrompt';
 import { AppLoadingScreen } from './components/ui/Loading';
 import { LandingPage } from './pages/LandingPage';
+import { subscribeServiceWorkerNavigation } from './services/pushNotificationService';
 
 const AboutPage = lazy(() =>
   import('./pages/AboutPage').then((m) => ({ default: m.AboutPage }))
@@ -63,12 +72,26 @@ function ScrollManager() {
   return null;
 }
 
+function NotificationNavigationBridge() {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    return subscribeServiceWorkerNavigation((route) => {
+      navigate(route);
+    });
+  }, [navigate]);
+
+  return null;
+}
+
 export function App() {
   return (
     <ToastProvider>
       <AuthProvider>
         <BrowserRouter>
           <ScrollManager />
+          <NotificationNavigationBridge />
+          <InAppAppPrompt />
           <Suspense fallback={<AppLoadingScreen message="Loading page..." />}>
             <Routes>
               {/* Public Routes */}

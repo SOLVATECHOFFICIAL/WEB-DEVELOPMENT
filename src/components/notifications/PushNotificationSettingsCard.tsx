@@ -7,7 +7,7 @@ import {
   Lock,
   Smartphone,
 } from 'lucide-react';
-import { AlertBanner, Button, Card } from '../ui';
+import { AlertBanner, Button, Card, StatusBadge } from '../ui';
 import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import {
@@ -16,9 +16,12 @@ import {
   updateNotificationPreferences,
 } from '../../services/notificationService';
 import {
+  clearPushPromptAccepted,
   detectPushCapabilities,
   disableBrowserPushNotifications,
   enableBrowserPushNotifications,
+  markPushPromptAccepted,
+  subscribeNotificationPermissionChanges,
   type PushCapabilities,
 } from '../../services/pushNotificationService';
 import type { NotificationPreferencesRecord } from '../../types/programme';
@@ -26,10 +29,12 @@ import { getReadableAuthError } from '../../utils/firebaseErrors';
 
 interface PushNotificationSettingsCardProps {
   roleLabel?: string;
+  compact?: boolean;
 }
 
 export function PushNotificationSettingsCard({
   roleLabel = 'programme',
+  compact = false,
 }: PushNotificationSettingsCardProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
@@ -43,6 +48,17 @@ export function PushNotificationSettingsCard({
   const [savingCategory, setSavingCategory] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribeCaps = subscribeNotificationPermissionChanges(
+      (nextCaps) => {
+        setCaps(nextCaps);
+      }
+    );
+    return () => {
+      unsubscribeCaps();
+    };
+  }, []);
 
   useEffect(() => {
     if (!user?.uid) return undefined;
@@ -90,11 +106,12 @@ export function PushNotificationSettingsCard({
         attendance: prefs.attendance,
         pushEnabled: true,
       });
+      markPushPromptAccepted();
       setPrefs(updated);
       setCaps(detectPushCapabilities());
       showToast({
         tone: 'success',
-        title: 'Browser push alerts enabled',
+        title: 'Real-time push alerts enabled',
         description: 'You will receive alerts for key updates on this device.',
       });
     } catch (error) {
@@ -116,6 +133,7 @@ export function PushNotificationSettingsCard({
         attendance: prefs.attendance,
         pushEnabled: false,
       });
+      clearPushPromptAccepted();
       setPrefs(updated);
       setCaps(detectPushCapabilities());
       showToast({
@@ -130,37 +148,71 @@ export function PushNotificationSettingsCard({
     }
   };
 
+  const explicitlyDisabled =
+    Boolean(prefs.updatedAt) && prefs.pushEnabled === false;
   const isPushActive =
-    prefs.pushEnabled && caps.permission === 'granted' && caps.canEnablePush;
+    caps.permission === 'granted' &&
+    caps.canEnablePush &&
+    !explicitlyDisabled &&
+    (prefs.pushEnabled || !prefs.updatedAt);
+
+  const deviceControlsSupported =
+    !caps.isIosBrowserTab &&
+    caps.notificationApiSupported &&
+    caps.serviceWorkerSupported;
 
   return (
-    <div className="space-y-6">
+    <div className={compact ? 'space-y-3' : 'space-y-6'}>
       {feedbackError ? (
         <AlertBanner tone="error" message={feedbackError} />
       ) : null}
 
       <Card padding="md">
-        <div className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-3.5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <BellRing
                   className="h-4 w-4 text-[#2563EB]"
                   aria-hidden="true"
                 />
                 <h2 className="font-display text-base font-semibold text-[#102A43]">
-                  Device Push Alerts
+                  Real-Time Push Alerts
                 </h2>
+                <StatusBadge
+                  label={
+                    caps.isIosBrowserTab
+                      ? 'Home Screen Required'
+                      : caps.permission === 'denied'
+                        ? 'Blocked'
+                        : isPushActive
+                          ? 'Active'
+                          : 'Off'
+                  }
+                  tone={
+                    caps.isIosBrowserTab
+                      ? 'info'
+                      : caps.permission === 'denied'
+                        ? 'warning'
+                        : isPushActive
+                          ? 'success'
+                          : 'neutral'
+                  }
+                  withIcon={false}
+                />
               </div>
               <p className="text-sm text-[#64748B]">
-                Receive alerts on this browser or installed mobile app when new{' '}
-                {roleLabel} updates arrive.
+                Receive live alerts on this{' '}
+                {caps.isIos
+                  ? 'iPhone Home Screen app'
+                  : caps.isAndroid
+                    ? 'Android device or browser'
+                    : 'device'}{' '}
+                when new {roleLabel} updates arrive.
               </p>
             </div>
 
-            {!caps.isIosBrowserTab &&
-            caps.notificationApiSupported &&
-            caps.serviceWorkerSupported ? (
+            {deviceControlsSupported ? (
               <div className="shrink-0">
                 {isPushActive ? (
                   <Button
@@ -170,7 +222,7 @@ export function PushNotificationSettingsCard({
                     loading={pushBusy}
                   >
                     <BellOff className="h-4 w-4" aria-hidden="true" />
-                    <span>Turn Off Push Alerts</span>
+                    <span>Turn Off Alerts</span>
                   </Button>
                 ) : (
                   <Button
@@ -180,23 +232,23 @@ export function PushNotificationSettingsCard({
                     disabled={caps.permission === 'denied' || !caps.vapidConfigured}
                   >
                     <Bell className="h-4 w-4" aria-hidden="true" />
-                    <span>Enable Push Notifications</span>
+                    <span>Enable Push Alerts</span>
                   </Button>
                 )}
               </div>
             ) : null}
           </div>
 
-          {isPushActive ? (
+          {!compact && isPushActive ? (
             <div className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
               <CheckCircle2
                 className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]"
                 aria-hidden="true"
               />
               <p>
-                Push alerts are active on this device. Your notification
-                category preferences below determine which alerts trigger push
-                delivery.
+                Real-time push alerts are active on this device. Your
+                notification category preferences below determine which alerts
+                trigger push delivery.
               </p>
             </div>
           ) : null}
@@ -212,15 +264,15 @@ export function PushNotificationSettingsCard({
                   iPhone &amp; iPad Push Requires Home Screen App Installation
                 </p>
                 <p className="text-[#475569] leading-relaxed">
-                  Ordinary browser tabs on iPhone and iPad do not support Web
-                  Push notifications. To receive push alerts on iOS:
+                  Ordinary Safari tabs on iPhone and iPad do not support Web
+                  Push notifications. To turn on iPhone push alerts:
                 </p>
                 <ol className="list-decimal pl-4 space-y-0.5 text-[#334155]">
-                  <li>Tap the Share button in Safari.</li>
-                  <li>Choose &ldquo;Add to Home Screen&rdquo; and confirm Add.</li>
+                  <li>Tap Share in Safari.</li>
+                  <li>Choose &ldquo;Add to Home Screen&rdquo; and tap Add.</li>
                   <li>
-                    Open WEBDEV from your Home Screen icon, then return here to
-                    enable push alerts.
+                    Open WEBDEV from your Home Screen icon, then tap Enable
+                    Push Alerts here.
                   </li>
                 </ol>
               </div>
@@ -229,12 +281,12 @@ export function PushNotificationSettingsCard({
             <AlertBanner
               tone="warning"
               title="Browser notifications are blocked"
-              message="Notifications were previously blocked for this site. Open your browser's site permissions to allow notifications, then return here to enable push alerts."
+              message="Notifications were turned off or blocked for this site. Open your browser site permissions to Allow notifications, then return here to turn on push alerts."
             />
           ) : !caps.notificationApiSupported || !caps.serviceWorkerSupported ? (
             <AlertBanner
               tone="info"
-              message="Background browser push notifications are not supported by this browser. Your in-app Notification Centre continues to update in real time."
+              message="Background browser push notifications are not supported by this browser. Your in-app Notification Centre updates in real time."
             />
           ) : !caps.vapidConfigured ? (
             <AlertBanner
@@ -243,118 +295,120 @@ export function PushNotificationSettingsCard({
             />
           ) : null}
 
-          {caps.isAndroid ? (
+          {!compact && caps.isAndroid ? (
             <p className="text-xs text-[#64748B] leading-relaxed">
-              On Android Chrome, notifications work even when the tab or browser
-              is closed, subject to device battery optimization settings, system
-              notification permissions, and active network connectivity.
+              On Android Chrome, notifications work both in your browser and
+              when added to your Home Screen, even when the tab is closed.
             </p>
           ) : null}
         </div>
       </Card>
 
-      <Card padding="md">
-        <div className="space-y-4">
-          <div>
-            <h2 className="font-display text-base font-semibold text-[#102A43]">
-              Notification Categories
-            </h2>
-            <p className="mt-0.5 text-sm text-[#64748B]">
-              Choose which non-essential updates create notifications and push
-              alerts for your account.
-            </p>
-          </div>
+      {!compact ? (
+        <Card padding="md">
+          <div className="space-y-4">
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#102A43]">
+                Notification Categories
+              </h2>
+              <p className="mt-0.5 text-sm text-[#64748B]">
+                Choose which non-essential updates create notifications and push
+                alerts for your account.
+              </p>
+            </div>
 
-          <div className="divide-y divide-[#E2E8F0]">
-            <label className="flex items-start justify-between gap-4 py-3 first:pt-0 cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[#172033]">
-                  Announcements
-                </p>
-                <p className="text-xs text-[#64748B]">
-                  New and pinned programme notices published by Teacher Admins.
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                checked={prefs.announcements}
-                disabled={savingCategory === 'announcements'}
-                onChange={(e) =>
-                  void handleToggleCategory('announcements', e.target.checked)
-                }
-                className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
-              />
-            </label>
-
-            <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[#172033]">
-                  Class Schedule Updates
-                </p>
-                <p className="text-xs text-[#64748B]">
-                  Newly scheduled classes, reschedules, venue updates, and
-                  cancellations.
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                checked={prefs.classes}
-                disabled={savingCategory === 'classes'}
-                onChange={(e) =>
-                  void handleToggleCategory('classes', e.target.checked)
-                }
-                className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
-              />
-            </label>
-
-            <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[#172033]">
-                  Attendance Confirmations &amp; Corrections
-                </p>
-                <p className="text-xs text-[#64748B]">
-                  Confirmation when your attendance is recorded or updated to
-                  Excused.
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                checked={prefs.attendance}
-                disabled={savingCategory === 'attendance'}
-                onChange={(e) =>
-                  void handleToggleCategory('attendance', e.target.checked)
-                }
-                className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
-              />
-            </label>
-
-            <div className="flex items-start justify-between gap-4 pt-3 pb-0">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <Lock
-                    className="h-3.5 w-3.5 text-[#64748B]"
-                    aria-hidden="true"
-                  />
+            <div className="divide-y divide-[#E2E8F0]">
+              <label className="flex items-start justify-between gap-4 py-3 first:pt-0 cursor-pointer">
+                <div>
                   <p className="text-sm font-medium text-[#172033]">
-                    Essential Security &amp; Account Alerts
+                    Announcements
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    New and pinned programme notices published by Teacher
+                    Admins.
                   </p>
                 </div>
-                <p className="text-xs text-[#64748B]">
-                  Account approvals, status updates, and security notices remain
-                  enabled at all times.
-                </p>
+                <input
+                  type="checkbox"
+                  checked={prefs.announcements}
+                  disabled={savingCategory === 'announcements'}
+                  onChange={(e) =>
+                    void handleToggleCategory('announcements', e.target.checked)
+                  }
+                  className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
+                <div>
+                  <p className="text-sm font-medium text-[#172033]">
+                    Class Schedule Updates
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    Newly scheduled classes, reschedules, venue updates, and
+                    cancellations.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefs.classes}
+                  disabled={savingCategory === 'classes'}
+                  onChange={(e) =>
+                    void handleToggleCategory('classes', e.target.checked)
+                  }
+                  className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
+                <div>
+                  <p className="text-sm font-medium text-[#172033]">
+                    Attendance Confirmations &amp; Corrections
+                  </p>
+                  <p className="text-xs text-[#64748B]">
+                    Confirmation when your attendance is recorded or updated to
+                    Excused.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={prefs.attendance}
+                  disabled={savingCategory === 'attendance'}
+                  onChange={(e) =>
+                    void handleToggleCategory('attendance', e.target.checked)
+                  }
+                  className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+                />
+              </label>
+
+              <div className="flex items-start justify-between gap-4 pt-3 pb-0">
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <Lock
+                      className="h-3.5 w-3.5 text-[#64748B]"
+                      aria-hidden="true"
+                    />
+                    <p className="text-sm font-medium text-[#172033]">
+                      Essential Security &amp; Account Alerts
+                    </p>
+                  </div>
+                  <p className="text-xs text-[#64748B]">
+                    Account approvals, status updates, and security notices
+                    remain enabled at all times.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked
+                  disabled
+                  aria-label="Essential security and account alerts (always enabled)"
+                  className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] opacity-60 cursor-not-allowed"
+                />
               </div>
-              <input
-                type="checkbox"
-                checked
-                disabled
-                aria-label="Essential security and account alerts (always enabled)"
-                className="mt-1 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] opacity-60 cursor-not-allowed"
-              />
             </div>
           </div>
-        </div>
-      </Card>
+        </Card>
+      ) : null}
     </div>
   );
 }

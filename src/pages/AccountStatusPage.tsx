@@ -46,9 +46,7 @@ export function AccountStatusPage() {
       navigate('/teacher', { replace: true });
       return;
     }
-    if (studentStatus === 'APPROVED') {
-      navigate('/student', { replace: true });
-    }
+    navigate('/student', { replace: true });
   }, [loading, user, role, studentStatus, navigate]);
 
   if (loading || !user) {
@@ -115,11 +113,10 @@ export function AccountStatusPage() {
         };
       case 'AWAITING_APPROVAL':
         return {
-          badgeLabel: 'Awaiting Approval',
+          badgeLabel: 'Pending Approval',
           badgeTone: 'info' as const,
-          heading: 'Your application is under review.',
-          description:
-            'Your email is verified. Your Student Dashboard will open once your application is approved.',
+          heading: 'Application pending instructor approval',
+          description: 'Your email is verified. Access begins once approved.',
         };
       case 'REJECTED':
         return {

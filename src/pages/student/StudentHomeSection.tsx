@@ -40,12 +40,15 @@ import type {
   ClassRecord,
   LiveClassState,
   NotificationRecord,
+  StudentAccountStatus,
   StudentProfile,
 } from '../../types/programme';
 
 interface StudentHomeSectionProps {
   profile: StudentProfile | null;
   studentId?: string;
+  accountStatus?: StudentAccountStatus | null;
+  emailVerified?: boolean;
   classes: ClassRecord[];
   attendance: AttendanceRecord[];
   announcements: AnnouncementRecord[];
@@ -74,6 +77,8 @@ function formatAttendanceType(item: ClassRecord): string {
 export function StudentHomeSection({
   profile,
   studentId,
+  accountStatus,
+  emailVerified = true,
   classes,
   attendance,
   announcements,
@@ -86,6 +91,19 @@ export function StudentHomeSection({
   const trustedNowMs = useTrustedNow();
   const firstName = profile?.firstName?.trim() || 'Student';
   const assignedId = profile?.studentId || studentId || 'Assigned on approval';
+  const resolvedStatus = !emailVerified
+    ? 'EMAIL_VERIFICATION_PENDING'
+    : (accountStatus ?? profile?.accountStatus ?? 'APPROVED');
+  const statusBadge =
+    resolvedStatus === 'APPROVED'
+      ? { label: 'Approved & Active', tone: 'success' as const }
+      : resolvedStatus === 'EMAIL_VERIFICATION_PENDING'
+        ? { label: 'Verify Email', tone: 'warning' as const }
+        : resolvedStatus === 'AWAITING_APPROVAL'
+          ? { label: 'Awaiting Approval', tone: 'info' as const }
+          : resolvedStatus === 'REJECTED'
+            ? { label: 'Not Approved', tone: 'danger' as const }
+            : { label: 'Suspended', tone: 'danger' as const };
   const { nextClass, todayClasses } = classifyClasses(classes, trustedNowMs);
   const nextClassStatus = nextClass
     ? resolveEffectiveClassStatus(nextClass, trustedNowMs)
@@ -130,11 +148,11 @@ export function StudentHomeSection({
             <p className="text-sm text-[#64748B]">
               {profile?.academic
                 ? `${profile.academic.collegeCode} · ${profile.academic.departmentName} · ${profile.academic.programmeName}`
-                : 'Your approved WEBDEV participant profile is active.'}
+                : 'Your WEBDEV participant dashboard.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <StatusBadge label="Approved & Active" tone="success" />
+            <StatusBadge label={statusBadge.label} tone={statusBadge.tone} />
             <span className="inline-flex items-center rounded-md border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-1 font-mono text-xs font-semibold text-[#102A43] tabular-nums">
               {assignedId}
             </span>

@@ -119,7 +119,6 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
   alreadyProvisioned: boolean;
   teacherCount: number;
 }> {
-  const { db, rtdb } = requireAdmin();
   const user = await verifyFirebaseUserFromIdToken(idToken);
 
   if (!user.emailVerified) {
@@ -143,10 +142,11 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
     throw new HttpRouteError(
       403,
       'UNAUTHORIZED_TEACHER',
-      'This Google account is not authorized to register as a Teacher Admin.'
+      'This Google account is not authorized as a teacher account.'
     );
   }
 
+  const { db, rtdb } = requireAdmin();
   const now = new Date().toISOString();
 
   const txResult = await db.runTransaction(async (tx) => {

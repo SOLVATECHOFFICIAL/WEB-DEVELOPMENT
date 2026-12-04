@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
@@ -137,7 +137,7 @@ function validateAcademicSection(values: RegistrationFormValues): FieldErrors {
 export function RegisterPage() {
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const { user, role, refreshSession } = useAuth();
+  const { user, role, loading: authLoading, refreshSession } = useAuth();
 
   const { loading: checkingStatus, registrationOpen } = useRegistrationStatus();
   const { showLoader: showStatusLoader, progress: statusProgress } =
@@ -150,6 +150,13 @@ export function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authLoading || submitting || !user || !role) return;
+    navigate(role === 'TEACHER_ADMIN' ? '/teacher' : '/student', {
+      replace: true,
+    });
+  }, [authLoading, submitting, user, role, navigate]);
 
   const departments = useMemo(
     () => getDepartmentsForCollege(values.collegeId),
@@ -291,7 +298,7 @@ export function RegisterPage() {
           'Check your email inbox to verify your email address and advance to approval.',
       });
 
-      navigate('/account-status', { replace: true });
+      navigate('/student', { replace: true });
     } catch (error) {
       const message = getReadableAuthError(error);
       if (
@@ -361,26 +368,6 @@ export function RegisterPage() {
         <div className="mb-6">
           <FirebaseConfigNotice />
         </div>
-
-        {user && !submitting ? (
-          <div className="mb-6 space-y-2.5">
-            <AlertBanner
-              tone="info"
-              title="Signed-in Session Active"
-              message={`You are currently signed in as ${user.email}. Return to your ${
-                role === 'TEACHER_ADMIN' ? 'Teacher Dashboard' : 'Account Portal'
-              } or sign out before submitting a new student application.`}
-            />
-            <div>
-              <Link
-                to={role === 'TEACHER_ADMIN' ? '/teacher' : '/account-status'}
-                className="inline-flex min-h-[36px] items-center rounded-lg bg-[#2563EB] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8]"
-              >
-                Open Portal
-              </Link>
-            </div>
-          </div>
-        ) : null}
 
         {showStatusLoader || checkingStatus ? (
           <LoadingState

@@ -4,13 +4,77 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
 import { isFirebaseConfigured } from '../config/firebaseConfig';
 import {
+  isTeacherAuthFlowActive,
   refreshVerificationStatus,
   resolveAccountState,
 } from '../services/authService';
+import {
+  disableBrowserPushNotifications,
+  syncExistingPushTokenIfGranted,
+} from '../services/pushNotificationService';
 import type { StudentAccountStatus, UserRole } from '../types/programme';
 import { getReadableAuthError } from '../utils/firebaseErrors';
 import { useSmoothLoading } from '../hooks/useSmoothLoading';
 import { AuthContext, type AuthContextValue } from './authContext';
+
+const DEVICE_ACCOUNT_STORAGE_KEY = 'webdev_saved_device_account_v1';
+
+interface SavedDeviceAccount {
+  uid: string;
+  email: string;
+  role: UserRole;
+  studentStatus: StudentAccountStatus | null;
+  studentId?: string;
+  statusReason?: string;
+  savedAt: string;
+}
+
+function readSavedDeviceAccount(uid: string): SavedDeviceAccount | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = window.localStorage.getItem(DEVICE_ACCOUNT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedDeviceAccount>;
+    if (
+      parsed.uid !== uid ||
+      (parsed.role !== 'STUDENT' && parsed.role !== 'TEACHER_ADMIN')
+    ) {
+      return null;
+    }
+    return {
+      uid: parsed.uid,
+      email: typeof parsed.email === 'string' ? parsed.email : '',
+      role: parsed.role,
+      studentStatus: parsed.studentStatus ?? null,
+      studentId: parsed.studentId,
+      statusReason: parsed.statusReason,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedDeviceAccount(account: SavedDeviceAccount): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      DEVICE_ACCOUNT_STORAGE_KEY,
+      JSON.stringify(account)
+    );
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+
+function clearSavedDeviceAccount(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(DEVICE_ACCOUNT_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const firebaseConfigured = isFirebaseConfigured();
@@ -27,6 +91,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthError(null);
 
     if (!firebaseUser) {
+      clearSavedDeviceAccount();
       setUser(null);
       setRole(null);
       setStudentStatus(null);
@@ -36,6 +101,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
+    const cached = readSavedDeviceAccount(firebaseUser.uid);
+    if (cached) {
+      setUser(firebaseUser);
+      setRole(cached.role);
+      setStudentStatus(cached.studentStatus);
+      setStudentId(cached.studentId);
+      setStatusReason(cached.statusReason);
+    }
+
     try {
       const resolved = await resolveAccountState(firebaseUser);
       setUser(firebaseUser);
@@ -43,16 +117,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentStatus(resolved.studentStatus);
       setStudentId(resolved.studentId);
       setStatusReason(resolved.statusReason);
+      writeSavedDeviceAccount({
+        uid: firebaseUser.uid,
+        email: firebaseUser.email || '',
+        role: resolved.role,
+        studentStatus: resolved.studentStatus,
+        studentId: resolved.studentId,
+        statusReason: resolved.statusReason,
+        savedAt: new Date().toISOString(),
+      });
     } catch (error) {
       setUser(firebaseUser);
-      setRole('STUDENT');
-      setStudentStatus(
-        firebaseUser.emailVerified
-          ? 'AWAITING_APPROVAL'
-          : 'EMAIL_VERIFICATION_PENDING'
-      );
-      setStudentId(undefined);
-      setAuthError(getReadableAuthError(error));
+      if (cached) {
+        setRole(cached.role);
+        setStudentStatus(cached.studentStatus);
+        setStudentId(cached.studentId);
+        setStatusReason(cached.statusReason);
+      } else {
+        setRole('STUDENT');
+        setStudentStatus(
+          firebaseUser.emailVerified
+            ? 'AWAITING_APPROVAL'
+            : 'EMAIL_VERIFICATION_PENDING'
+        );
+        setStudentId(undefined);
+        setAuthError(getReadableAuthError(error));
+      }
     } finally {
       setRawLoading(false);
     }
@@ -66,6 +156,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsubscribe = onAuthStateChanged(
       auth,
       (firebaseUser) => {
+        if (isTeacherAuthFlowActive()) {
+          return;
+        }
         void syncUserState(firebaseUser);
       },
       (error) => {
@@ -77,6 +170,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsubscribe();
   }, [syncUserState]);
 
+  // Keep push notifications synced on the device whenever a verified account is active
+  useEffect(() => {
+    if (!user?.emailVerified) return;
+    void syncExistingPushTokenIfGranted().catch(() => undefined);
+  }, [user?.uid, user?.emailVerified]);
+
   useEffect(() => {
     if (!db || !user || role !== 'STUDENT') return;
 
@@ -86,19 +185,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       (snap) => {
         if (!snap.exists()) return;
         const data = snap.data();
-        if (typeof data?.accountStatus === 'string') {
-          setStudentStatus(data.accountStatus as StudentAccountStatus);
-        }
-        setStudentId(
+        const nextStatus =
+          typeof data?.accountStatus === 'string'
+            ? (data.accountStatus as StudentAccountStatus)
+            : null;
+        const nextStudentId =
           typeof data?.studentId === 'string' && data.studentId.length > 0
             ? data.studentId
-            : undefined
-        );
-        setStatusReason(
+            : undefined;
+        const nextReason =
           typeof data?.statusReason === 'string' && data.statusReason.length > 0
             ? data.statusReason
-            : undefined
-        );
+            : undefined;
+
+        if (nextStatus) {
+          setStudentStatus(nextStatus);
+        }
+        setStudentId(nextStudentId);
+        setStatusReason(nextReason);
+
+        writeSavedDeviceAccount({
+          uid: user.uid,
+          email: user.email || '',
+          role: 'STUDENT',
+          studentStatus: nextStatus ?? readSavedDeviceAccount(user.uid)?.studentStatus ?? null,
+          studentId: nextStudentId,
+          statusReason: nextReason,
+          savedAt: new Date().toISOString(),
+        });
       },
       () => {
         // Non-fatal if rules deny before verification
@@ -117,10 +231,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentStatus(accountState.studentStatus);
       setStudentId(accountState.studentId);
       setStatusReason(accountState.statusReason);
+      writeSavedDeviceAccount({
+        uid: auth.currentUser.uid,
+        email: auth.currentUser.email || '',
+        role: accountState.role,
+        studentStatus: accountState.studentStatus,
+        studentId: accountState.studentId,
+        statusReason: accountState.statusReason,
+        savedAt: new Date().toISOString(),
+      });
     }
   }, []);
 
   const signOutUser = useCallback(async () => {
+    clearSavedDeviceAccount();
+    await disableBrowserPushNotifications().catch(() => undefined);
     if (!auth) return;
     await signOut(auth);
   }, []);
