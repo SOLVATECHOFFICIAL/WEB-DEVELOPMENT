@@ -10,10 +10,10 @@ import {
   type ReportFilters,
   type ReportPeriodPreset,
   type ReportScope,
-} from '../shared/attendanceAnalytics';
-import { getAdminServices } from './firebaseAdmin';
-import { HttpRouteError } from './registrationHandlers';
-import { verifyTeacherFromIdToken } from './teacherAuth';
+} from '../shared/attendanceAnalytics.js';
+import { getAdminServices } from './firebaseAdmin.js';
+import { HttpRouteError } from './registrationHandlers.js';
+import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 const REPORT_CACHE_TTL_MS = 60_000;
 

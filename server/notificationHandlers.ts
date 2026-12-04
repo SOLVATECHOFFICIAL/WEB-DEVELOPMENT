@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { getAdminServices } from './firebaseAdmin';
-import { syncUserUnreadCountRtdb } from './notificationService';
-import { HttpRouteError } from './registrationHandlers';
+import { getAdminServices } from './firebaseAdmin.js';
+import { syncUserUnreadCountRtdb } from './notificationService.js';
+import { HttpRouteError } from './registrationHandlers.js';
 
 function requireAdmin() {
   const admin = getAdminServices();

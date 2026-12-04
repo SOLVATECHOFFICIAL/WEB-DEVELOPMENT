@@ -5,17 +5,17 @@ import {
   sanitizeSafeHttpUrl,
   suggestAttendanceWindow,
   validateClassSchedule,
-} from '../shared/classSchedule';
+} from '../shared/classSchedule.js';
 import type { Database } from 'firebase-admin/database';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Messaging } from 'firebase-admin/messaging';
-import { getAdminServices } from './firebaseAdmin';
+import { getAdminServices } from './firebaseAdmin.js';
 import {
   deliverNotificationsToApprovedStudents,
   deliverNotificationsToUsers,
-} from './notificationService';
-import { HttpRouteError } from './registrationHandlers';
-import { verifyTeacherFromIdToken } from './teacherAuth';
+} from './notificationService.js';
+import { HttpRouteError } from './registrationHandlers.js';
+import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 function requireAdmin() {
   const admin = getAdminServices();

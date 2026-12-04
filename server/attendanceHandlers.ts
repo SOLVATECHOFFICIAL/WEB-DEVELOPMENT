@@ -13,17 +13,17 @@ import {
   isValidOnlineCodeFormat,
   maskAttendanceCode,
   normalizeOnlineCode,
-} from '../shared/attendance';
+} from '../shared/attendance.js';
 import {
   DEFAULT_ATTENDANCE_RADIUS_METERS,
   resolveEffectiveClassStatus,
   toLagosEpochMs,
   type ScheduleableClassLike,
-} from '../shared/classSchedule';
-import { getAdminServices } from './firebaseAdmin';
-import { deliverNotificationsToUsers } from './notificationService';
-import { HttpRouteError } from './registrationHandlers';
-import { verifyTeacherFromIdToken } from './teacherAuth';
+} from '../shared/classSchedule.js';
+import { getAdminServices } from './firebaseAdmin.js';
+import { deliverNotificationsToUsers } from './notificationService.js';
+import { HttpRouteError } from './registrationHandlers.js';
+import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 function requireAdmin() {
   const admin = getAdminServices();

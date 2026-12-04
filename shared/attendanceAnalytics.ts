@@ -2,13 +2,13 @@ import {
   deduplicateAttendanceRecords,
   getAttendanceWindowState,
   isStudentEligibleForClass,
-} from './attendance';
+} from './attendance.js';
 import {
   PROGRAMME_TIMEZONE,
   formatLagosDateDisplay,
   getLagosNow,
   toLagosEpochMs,
-} from './classSchedule';
+} from './classSchedule.js';
 
 export interface ProgrammeTrackMeta {
   id: string;

@@ -1,6 +1,6 @@
 import express from 'express';
-import { getLagosNow, PROGRAMME_TIMEZONE } from '../shared/classSchedule';
-import { verifyTeacherFromIdToken } from './teacherAuth';
+import { getLagosNow, PROGRAMME_TIMEZONE } from '../shared/classSchedule.js';
+import { verifyTeacherFromIdToken } from './teacherAuth.js';
 import {
   HttpRouteError,
   handleGetRegistrationStatus,
@@ -9,16 +9,16 @@ import {
   handleUpdateRegistrationSetting,
   type SubmitRegistrationPayload,
   type TeacherDecisionAction,
-} from './registrationHandlers';
+} from './registrationHandlers.js';
 import {
   handleGetTeacherSignupStatus,
   handleProvisionTeacher,
   handleUpdateTeacherSignupSetting,
-} from './teacherHandlers';
+} from './teacherHandlers.js';
 import {
   handleUpdateStudentPersonalProfile,
   type UpdateStudentProfilePayload,
-} from './studentHandlers';
+} from './studentHandlers.js';
 import {
   handleCorrectAttendanceRecord,
   handleDeleteStudentAccount,
@@ -28,7 +28,7 @@ import {
   type ProgrammePreferencesPayload,
   type TeacherAnnouncementPayload,
   type TeacherClassPayload,
-} from './teacherDashboardHandlers';
+} from './teacherDashboardHandlers.js';
 import {
   handleStudentOnlineAttendance,
   handleStudentPhysicalAttendance,
@@ -37,7 +37,7 @@ import {
   type OnlineAttendancePayload,
   type PhysicalAttendancePayload,
   type TeacherAttendanceCodePayload,
-} from './attendanceHandlers';
+} from './attendanceHandlers.js';
 import {
   handleMarkNotificationsRead,
   handlePushSubscriptionMutation,
@@ -45,12 +45,12 @@ import {
   type MarkNotificationsReadPayload,
   type NotificationPreferencesPayload,
   type PushSubscriptionPayload,
-} from './notificationHandlers';
+} from './notificationHandlers.js';
 import {
   handleGetStudentReport,
   handleGetTeacherReport,
   handleLogReportExportAudit,
-} from './reportHandlers';
+} from './reportHandlers.js';
 
 function extractBearerToken(headerValue: string | undefined): string | null {
   if (!headerValue || !headerValue.startsWith('Bearer ')) {

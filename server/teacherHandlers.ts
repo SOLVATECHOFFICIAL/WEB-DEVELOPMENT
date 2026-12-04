@@ -1,11 +1,11 @@
-import { getAdminServices } from './firebaseAdmin';
-import { HttpRouteError } from './registrationHandlers';
+import { getAdminServices } from './firebaseAdmin.js';
+import { HttpRouteError } from './registrationHandlers.js';
 import {
   MAX_TEACHER_ACCOUNTS,
   isEmailAllowlisted,
   verifyFirebaseUserFromIdToken,
   verifyTeacherFromIdToken,
-} from './teacherAuth';
+} from './teacherAuth.js';
 
 const FIREBASE_PROJECT_ID =
   process.env.FIREBASE_PROJECT_ID ||

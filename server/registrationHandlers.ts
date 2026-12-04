@@ -1,10 +1,10 @@
-import { findProgrammePlacement } from '../shared/academicCatalogue';
-import { getAdminServices } from './firebaseAdmin';
+import { findProgrammePlacement } from '../shared/academicCatalogue.js';
+import { getAdminServices } from './firebaseAdmin.js';
 import {
   deliverNotificationsToActiveTeachers,
   deliverNotificationsToUsers,
-} from './notificationService';
-import { verifyTeacherFromIdToken } from './teacherAuth';
+} from './notificationService.js';
+import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 export class HttpRouteError extends Error {
   status: number;

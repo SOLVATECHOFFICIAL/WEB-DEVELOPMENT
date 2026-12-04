@@ -2,7 +2,7 @@ import {
   DEFAULT_ATTENDANCE_RADIUS_METERS,
   toLagosEpochMs,
   type ScheduleableClassLike,
-} from './classSchedule';
+} from './classSchedule.js';
 
 export const DEFAULT_PHYSICAL_RADIUS_METERS = DEFAULT_ATTENDANCE_RADIUS_METERS;
 export const MAX_STUDENT_GPS_ACCURACY_METERS = 65;

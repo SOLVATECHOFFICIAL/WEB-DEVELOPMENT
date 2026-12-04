@@ -1,6 +1,6 @@
-import { getAdminServices } from './firebaseAdmin';
-import { HttpRouteError } from './registrationHandlers';
-import { verifyTeacherFromIdToken } from './teacherAuth';
+import { getAdminServices } from './firebaseAdmin.js';
+import { HttpRouteError } from './registrationHandlers.js';
+import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 export interface UpdateStudentProfilePayload {
   firstName: string;

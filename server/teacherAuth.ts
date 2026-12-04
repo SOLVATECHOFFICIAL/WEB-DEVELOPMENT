@@ -1,4 +1,4 @@
-import { getAdminServices } from './firebaseAdmin';
+import { getAdminServices } from './firebaseAdmin.js';
 
 export const MAX_TEACHER_ACCOUNTS = 3;
 export const BOOTSTRAP_TEACHER_EMAIL = 'solvatechofficial@gmail.com';
