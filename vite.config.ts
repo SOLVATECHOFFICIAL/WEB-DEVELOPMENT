@@ -6,17 +6,15 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import {
   GITHUB_REPO_PUBLIC_CONFIG,
-  resolveRepoFirstConfig,
+  resolveEnvThenRepoConfig,
 } from './shared/repoConfig.ts';
 
-const DEFAULT_SITE_URL = GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL;
-
 function resolveBuildSiteUrl(): string {
-  const raw = resolveRepoFirstConfig(
-    DEFAULT_SITE_URL,
-    process.env.VITE_SITE_URL
+  const raw = resolveEnvThenRepoConfig(
+    [process.env.VITE_SITE_URL, process.env.URL, process.env.DEPLOY_PRIME_URL],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL
   ).replace(/\/+$/, '');
-  if (!raw) return DEFAULT_SITE_URL;
+  if (!raw) return '';
   return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
 }
 
@@ -31,13 +29,24 @@ function siteSeoPlugin(): Plugin {
     },
     transformIndexHtml(html) {
       let updated = html;
-      if (siteUrl !== DEFAULT_SITE_URL) {
-        updated = updated.split(DEFAULT_SITE_URL).join(siteUrl);
+      if (siteUrl) {
+        updated = updated
+          .replace(/__WEBDEV_SITE_URL__/g, siteUrl)
+          .replace(
+            'content="/og-image.png"',
+            `content="${siteUrl}/og-image.png"`
+          );
+      } else {
+        updated = updated
+          .replace(/<link rel="canonical"[^>]*>\n?/i, '')
+          .replace(/<meta property="og:url"[^>]*>\n?/i, '')
+          .replace(/"url": "__WEBDEV_SITE_URL__\/",\n?\s*/g, '')
+          .replace(/__WEBDEV_SITE_URL__/g, '');
       }
 
-      const token = resolveRepoFirstConfig(
-        GITHUB_REPO_PUBLIC_CONFIG.VITE_GOOGLE_SITE_VERIFICATION,
-        process.env.VITE_GOOGLE_SITE_VERIFICATION
+      const token = resolveEnvThenRepoConfig(
+        [process.env.VITE_GOOGLE_SITE_VERIFICATION],
+        GITHUB_REPO_PUBLIC_CONFIG.VITE_GOOGLE_SITE_VERIFICATION
       );
       if (!token) return updated;
       const safeToken = token.replace(/[^A-Za-z0-9_-]/g, '');
@@ -48,16 +57,14 @@ function siteSeoPlugin(): Plugin {
       );
     },
     closeBundle() {
-      if (siteUrl === DEFAULT_SITE_URL) return;
       for (const fileName of ['robots.txt', 'sitemap.xml']) {
         const targetPath = path.join(outDir, fileName);
         if (!fs.existsSync(targetPath)) continue;
         const content = fs.readFileSync(targetPath, 'utf-8');
-        fs.writeFileSync(
-          targetPath,
-          content.split(DEFAULT_SITE_URL).join(siteUrl),
-          'utf-8'
-        );
+        const nextContent = siteUrl
+          ? content.replace(/__WEBDEV_SITE_URL__/g, siteUrl)
+          : content.replace(/__WEBDEV_SITE_URL__/g, '');
+        fs.writeFileSync(targetPath, nextContent, 'utf-8');
       }
     },
   };

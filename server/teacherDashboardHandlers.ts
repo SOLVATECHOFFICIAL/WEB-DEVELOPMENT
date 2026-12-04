@@ -9,7 +9,10 @@ import {
 import type { Database } from 'firebase-admin/database';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Messaging } from 'firebase-admin/messaging';
-import { getAdminServices } from './firebaseAdmin.js';
+import {
+  getAdminConfigurationMessage,
+  getAdminServices,
+} from './firebaseAdmin.js';
 import {
   deliverNotificationsToApprovedStudents,
   deliverNotificationsToUsers,
@@ -23,7 +26,7 @@ function requireAdmin() {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
-      'This service is temporarily unavailable. Please try again later.'
+      getAdminConfigurationMessage()
     );
   }
   return admin;

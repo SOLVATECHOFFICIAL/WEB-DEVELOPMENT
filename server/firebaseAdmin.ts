@@ -13,6 +13,7 @@ import { normalizeConfigString } from '../shared/repoConfig.js';
 import {
   getResolvedServerDatabaseUrl,
   getResolvedServerProjectId,
+  getServerEnvDiagnostics,
 } from './repoServerConfig.js';
 
 interface AdminServices {
@@ -33,6 +34,7 @@ interface RawServiceAccountShape {
 }
 
 let cachedServices: AdminServices | null | undefined;
+let lastAdminConfigError: string | null = null;
 let warnedMissingOrInvalidAdmin = false;
 
 function escapeControlCharsInsideJsonStrings(input: string): string {
@@ -121,7 +123,10 @@ function tryParseServiceAccountCandidate(
 }
 
 function loadServiceAccountFromEnv(): ServiceAccount | null {
-  const defaultProjectId = getResolvedServerProjectId();
+  const resolvedProjectId = getResolvedServerProjectId();
+  const explicitProjectId = normalizeConfigString(
+    process.env.FIREBASE_PROJECT_ID
+  );
 
   const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
   if (rawJson && rawJson.length > 0) {
@@ -152,8 +157,9 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
       if (!parsed) continue;
 
       const projectId =
+        explicitProjectId ||
         normalizeConfigString(parsed.project_id || parsed.projectId) ||
-        defaultProjectId;
+        resolvedProjectId;
       const clientEmail = normalizeConfigString(
         parsed.client_email || parsed.clientEmail
       );
@@ -162,22 +168,33 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
       );
 
       if (projectId && clientEmail && privateKey) {
+        lastAdminConfigError = null;
         return { projectId, clientEmail, privateKey };
       }
     }
 
+    lastAdminConfigError =
+      'Server environment variable FIREBASE_SERVICE_ACCOUNT_JSON is invalid or incomplete.';
     if (!warnedMissingOrInvalidAdmin) {
-      console.warn(
-        '[WEBDEV] FIREBASE_SERVICE_ACCOUNT_JSON could not be parsed; checking individual credential variables.'
-      );
+      console.warn(`[WEBDEV] ${lastAdminConfigError}`);
     }
   }
 
   const clientEmail = normalizeConfigString(process.env.FIREBASE_CLIENT_EMAIL);
   const privateKey = normalizePrivateKey(process.env.FIREBASE_PRIVATE_KEY);
 
-  if (clientEmail && privateKey && defaultProjectId) {
-    return { projectId: defaultProjectId, clientEmail, privateKey };
+  if (clientEmail && privateKey && resolvedProjectId) {
+    lastAdminConfigError = null;
+    return { projectId: resolvedProjectId, clientEmail, privateKey };
+  }
+
+  if (!lastAdminConfigError) {
+    const diagnostics = getServerEnvDiagnostics();
+    const missingLabel =
+      diagnostics.missingRequired.length > 0
+        ? diagnostics.missingRequired.join(', ')
+        : 'FIREBASE_SERVICE_ACCOUNT_JSON';
+    lastAdminConfigError = `Missing server environment variable(s): ${missingLabel}. Configure them in Netlify environment settings.`;
   }
 
   return null;
@@ -185,6 +202,19 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
 
 export function getAdminServices(): AdminServices | null {
   if (cachedServices) {
+    return cachedServices;
+  }
+
+  const existingApps = getApps();
+  if (existingApps.length > 0) {
+    const app = existingApps[0];
+    cachedServices = {
+      app,
+      auth: getAuth(app),
+      db: getFirestore(app),
+      rtdb: getDatabase(app),
+      messaging: getMessaging(app),
+    };
     return cachedServices;
   }
 
@@ -208,6 +238,7 @@ export function getAdminServices(): AdminServices | null {
             databaseURL,
           });
 
+    lastAdminConfigError = null;
     cachedServices = {
       app,
       auth: getAuth(app),
@@ -218,10 +249,25 @@ export function getAdminServices(): AdminServices | null {
 
     return cachedServices;
   } catch (error) {
-    console.error('[WEBDEV] Firebase Admin initialization failed:', error);
+    const errorCode =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    lastAdminConfigError = errorCode
+      ? `Firebase Admin initialization failed (${errorCode}).`
+      : 'Firebase Admin initialization failed. Check FIREBASE_SERVICE_ACCOUNT_JSON.';
+    console.error(`[WEBDEV] ${lastAdminConfigError}`);
     cachedServices = null;
     return null;
   }
+}
+
+export function getAdminConfigurationMessage(): string {
+  getAdminServices();
+  return (
+    lastAdminConfigError ||
+    'Firebase Admin is not configured on the server. Set FIREBASE_SERVICE_ACCOUNT_JSON and FIREBASE_PROJECT_ID.'
+  );
 }
 
 export function isAdminConfigured(): boolean {

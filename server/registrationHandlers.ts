@@ -1,5 +1,8 @@
 import { findProgrammePlacement } from '../shared/academicCatalogue.js';
-import { getAdminServices } from './firebaseAdmin.js';
+import {
+  getAdminConfigurationMessage,
+  getAdminServices,
+} from './firebaseAdmin.js';
 import {
   deliverNotificationsToActiveTeachers,
   deliverNotificationsToUsers,
@@ -26,7 +29,7 @@ function requireAdmin() {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
-      'This service is temporarily unavailable. Please try again later.'
+      getAdminConfigurationMessage()
     );
   }
   return admin;

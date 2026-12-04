@@ -20,7 +20,10 @@ import {
   toLagosEpochMs,
   type ScheduleableClassLike,
 } from '../shared/classSchedule.js';
-import { getAdminServices } from './firebaseAdmin.js';
+import {
+  getAdminConfigurationMessage,
+  getAdminServices,
+} from './firebaseAdmin.js';
 import { deliverNotificationsToUsers } from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
@@ -31,7 +34,7 @@ function requireAdmin() {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
-      'Attendance verification service is currently unavailable.'
+      getAdminConfigurationMessage()
     );
   }
   return admin;

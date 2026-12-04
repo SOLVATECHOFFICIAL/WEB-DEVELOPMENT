@@ -1,4 +1,7 @@
-import { getAdminServices } from './firebaseAdmin.js';
+import {
+  getAdminConfigurationMessage,
+  getAdminServices,
+} from './firebaseAdmin.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
@@ -35,7 +38,7 @@ export async function handleUpdateStudentPersonalProfile(
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
-      'This service is temporarily unavailable. Please try again later.'
+      getAdminConfigurationMessage()
     );
   }
 

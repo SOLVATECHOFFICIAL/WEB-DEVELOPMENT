@@ -24,11 +24,11 @@ if (typeof self.__WB_MANIFEST === 'undefined') {
 const urlParams = new URLSearchParams(self.location.search);
 
 function pickSwConfigValue(repoValue, paramKey) {
-  if (typeof repoValue === 'string' && repoValue.trim().length > 0) {
-    return repoValue.trim();
-  }
   const paramValue = urlParams.get(paramKey);
-  return typeof paramValue === 'string' ? paramValue.trim() : '';
+  if (typeof paramValue === 'string' && paramValue.trim().length > 0) {
+    return paramValue.trim();
+  }
+  return typeof repoValue === 'string' ? repoValue.trim() : '';
 }
 
 const swFirebaseConfig = {

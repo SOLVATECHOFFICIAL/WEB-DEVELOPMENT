@@ -1,5 +1,8 @@
 import crypto from 'crypto';
-import { getAdminServices } from './firebaseAdmin.js';
+import {
+  getAdminConfigurationMessage,
+  getAdminServices,
+} from './firebaseAdmin.js';
 import { syncUserUnreadCountRtdb } from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
 
@@ -9,7 +12,7 @@ function requireAdmin() {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
-      'This service is temporarily unavailable. Please try again later.'
+      getAdminConfigurationMessage()
     );
   }
   return admin;

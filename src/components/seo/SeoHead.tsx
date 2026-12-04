@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import {
   GITHUB_REPO_PUBLIC_CONFIG,
-  resolveRepoFirstConfig,
+  resolveEnvThenRepoConfig,
 } from '../../../shared/repoConfig';
 import {
   DEFAULT_SOCIAL_DESCRIPTION,
@@ -154,9 +154,9 @@ export function SeoHead({
       socialTitle
     );
 
-    const verificationToken = resolveRepoFirstConfig(
-      GITHUB_REPO_PUBLIC_CONFIG.VITE_GOOGLE_SITE_VERIFICATION,
-      import.meta.env.VITE_GOOGLE_SITE_VERIFICATION
+    const verificationToken = resolveEnvThenRepoConfig(
+      [import.meta.env.VITE_GOOGLE_SITE_VERIFICATION],
+      GITHUB_REPO_PUBLIC_CONFIG.VITE_GOOGLE_SITE_VERIFICATION
     );
     if (verificationToken && !noIndex) {
       upsertMeta(

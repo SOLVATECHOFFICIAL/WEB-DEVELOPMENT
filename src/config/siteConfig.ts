@@ -1,36 +1,33 @@
 import {
   GITHUB_REPO_PUBLIC_CONFIG,
   normalizeConfigString,
-  resolveRepoFirstConfig,
+  resolveEnvThenRepoConfig,
 } from '../../shared/repoConfig';
-
-const FALLBACK_SITE_URL = GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL;
 
 function normalizeBaseUrl(raw?: string): string {
   const trimmed = normalizeConfigString(raw).replace(/\/+$/, '');
-  if (!trimmed) return FALLBACK_SITE_URL;
+  if (!trimmed) return '';
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
 export function getSiteBaseUrl(): string {
-  const configuredUrl = resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL,
-    import.meta.env.VITE_SITE_URL
+  const configuredUrl = resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_SITE_URL],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL
   );
-  if (configuredUrl.length > 0) {
-    return normalizeBaseUrl(configuredUrl);
+  const normalizedConfigured = normalizeBaseUrl(configuredUrl);
+  if (normalizedConfigured.length > 0) {
+    return normalizedConfigured;
   }
+
   if (typeof window !== 'undefined') {
-    const { origin, hostname } = window.location;
-    const isLocalOrPreview =
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname.endsWith('.run.app');
-    if (!isLocalOrPreview && /^https?:\/\//i.test(origin)) {
+    const { origin } = window.location;
+    if (/^https?:\/\//i.test(origin)) {
       return origin.replace(/\/+$/, '');
     }
   }
-  return FALLBACK_SITE_URL;
+
+  return 'http://localhost:3000';
 }
 
 export const PRODUCTION_BASE_URL = getSiteBaseUrl();

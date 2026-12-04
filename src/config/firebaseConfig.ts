@@ -1,6 +1,6 @@
 import {
   GITHUB_REPO_PUBLIC_CONFIG,
-  resolveRepoFirstConfig,
+  resolveEnvThenRepoConfig,
 } from '../../shared/repoConfig';
 
 export interface FirebaseWebConfig {
@@ -17,48 +17,48 @@ export interface FirebaseWebConfig {
 /**
  * WEBDEV Firebase Web Configuration
  *
- * Checks the committed repository (GitHub) configuration first, then falls
- * back to Vercel VITE_FIREBASE_* environment variables when any field is
- * absent or empty. Never store Firebase Admin secrets in frontend files.
+ * Reads Netlify / Vite VITE_FIREBASE_* environment variables first, falling back
+ * to committed public repository defaults when absent. Never store server
+ * secrets in frontend files.
  */
 export const firebaseConfig: FirebaseWebConfig = {
-  apiKey: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_API_KEY,
-    import.meta.env.VITE_FIREBASE_API_KEY
+  apiKey: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_API_KEY],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_API_KEY
   ),
-  authDomain: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_AUTH_DOMAIN,
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN
+  authDomain: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_AUTH_DOMAIN],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_AUTH_DOMAIN
   ),
-  databaseURL: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_DATABASE_URL,
-    import.meta.env.VITE_FIREBASE_DATABASE_URL
+  databaseURL: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_DATABASE_URL],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_DATABASE_URL
   ),
-  projectId: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_PROJECT_ID,
-    import.meta.env.VITE_FIREBASE_PROJECT_ID
+  projectId: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_PROJECT_ID],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_PROJECT_ID
   ),
-  storageBucket: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_STORAGE_BUCKET,
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET
+  storageBucket: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_STORAGE_BUCKET],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_STORAGE_BUCKET
   ),
-  messagingSenderId: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_MESSAGING_SENDER_ID,
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID
+  messagingSenderId: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_MESSAGING_SENDER_ID
   ),
-  appId: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_APP_ID,
-    import.meta.env.VITE_FIREBASE_APP_ID
+  appId: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_APP_ID],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_APP_ID
   ),
-  measurementId: resolveRepoFirstConfig(
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_MEASUREMENT_ID,
-    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID
+  measurementId: resolveEnvThenRepoConfig(
+    [import.meta.env.VITE_FIREBASE_MEASUREMENT_ID],
+    GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_MEASUREMENT_ID
   ),
 };
 
-export const firebaseVapidKey: string = resolveRepoFirstConfig(
-  GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_VAPID_KEY,
-  import.meta.env.VITE_FIREBASE_VAPID_KEY
+export const firebaseVapidKey: string = resolveEnvThenRepoConfig(
+  [import.meta.env.VITE_FIREBASE_VAPID_KEY],
+  GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_VAPID_KEY
 );
 
 const REQUIRED_FIELDS: Array<keyof FirebaseWebConfig> = [

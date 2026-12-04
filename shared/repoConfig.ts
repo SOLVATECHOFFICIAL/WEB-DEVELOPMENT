@@ -2,8 +2,8 @@
  * Shared public/non-secret Firebase & site repository configuration for WEBDEV.
  *
  * Resolution strategy:
- * - Checks committed repository (GitHub) constants first, then falls back
- *   to Vercel environment variables if any value is absent or empty.
+ * - Reads runtime/build environment variables (Netlify / local .env) first,
+ *   then falls back to committed repository defaults when an env var is unset.
  * - Never store private server secrets (such as FIREBASE_SERVICE_ACCOUNT_JSON,
  *   FIREBASE_PRIVATE_KEY, or FIREBASE_CLIENT_EMAIL) in this file.
  */
@@ -19,7 +19,7 @@ export const GITHUB_REPO_PUBLIC_CONFIG = {
   VITE_FIREBASE_MEASUREMENT_ID: '',
   VITE_FIREBASE_VAPID_KEY: '',
   VITE_GOOGLE_SITE_VERIFICATION: '',
-  VITE_SITE_URL: 'https://web-development-ivory-two.vercel.app',
+  VITE_SITE_URL: '',
 } as const;
 
 export function normalizeConfigString(value: unknown): string {
@@ -40,19 +40,19 @@ export function normalizeConfigString(value: unknown): string {
 }
 
 /**
- * Checks the committed repository (GitHub) value first, then falls back
- * to Vercel environment variable values in priority order.
+ * Checks committed repository (GitHub) defaults first, then falls back
+ * to deployment environment values when absent.
  */
 export function resolveRepoFirstConfig(
   githubValue: unknown,
-  ...vercelEnvValues: unknown[]
+  ...envValues: unknown[]
 ): string {
   const fromRepo = normalizeConfigString(githubValue);
   if (fromRepo) {
     return fromRepo;
   }
 
-  for (const envValue of vercelEnvValues) {
+  for (const envValue of envValues) {
     const normalized = normalizeConfigString(envValue);
     if (normalized) {
       return normalized;
@@ -63,14 +63,14 @@ export function resolveRepoFirstConfig(
 }
 
 /**
- * Checks Vercel environment overrides first and falls back to the
- * committed repository (GitHub) value (e.g. custom domain URLs or optional IDs).
+ * Checks deployment environment overrides (Netlify / Vite) first and falls
+ * back to the committed repository (GitHub) default when absent.
  */
 export function resolveEnvThenRepoConfig(
-  vercelEnvValues: unknown[],
+  envValues: unknown[],
   githubFallback: unknown
 ): string {
-  for (const envValue of vercelEnvValues) {
+  for (const envValue of envValues) {
     const normalized = normalizeConfigString(envValue);
     if (normalized) {
       return normalized;

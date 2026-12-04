@@ -13,4 +13,4 @@ Disallow: /account-status
 Disallow: /register
 Disallow: /api/
 
-Sitemap: https://web-development-ivory-two.vercel.app/sitemap.xml
+Sitemap: __WEBDEV_SITE_URL__/sitemap.xml
