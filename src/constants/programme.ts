@@ -7,11 +7,9 @@ export const PROGRAMME_BRAND = {
 } as const;
 
 export const PUBLIC_NAV_LINKS = [
-  { label: 'Overview', href: '/#overview' },
+  { label: 'Home', href: '/' },
   { label: 'About', href: '/about' },
-  { label: 'Features', href: '/#features' },
-  { label: 'How It Works', href: '/#how-it-works' },
-  { label: 'Sign In', href: '/login' },
+  { label: 'Portal', href: '/login' },
 ] as const;
 
 export const STUDENT_NAV_ITEMS = [

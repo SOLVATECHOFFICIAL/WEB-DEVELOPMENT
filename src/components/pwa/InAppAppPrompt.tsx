@@ -176,56 +176,27 @@ export function InAppAppPrompt({ variant = 'public' }: InAppAppPromptProps) {
   return (
     <>
       <div className={wrapperClass}>
-        <div className="flex flex-col gap-2.5 rounded-xl border border-[#DBEAFE] bg-[#EFF6FF]/90 px-3.5 py-2.5 text-[#102A43] sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-start gap-2.5 sm:items-center">
-            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#2563EB] text-white sm:mt-0">
+        <div className="flex flex-col gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-[#102A43] sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white">
               {!isOnline ? (
-                <WifiOff className="h-4 w-4" aria-hidden="true" />
+                <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
               ) : needsInstall ? (
-                <Smartphone className="h-4 w-4" aria-hidden="true" />
+                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <Bell className="h-4 w-4" aria-hidden="true" />
+                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
               )}
             </span>
 
-            <div className="min-w-0 flex-1">
-              {!isOnline ? (
-                <>
-                  <p className="text-xs font-semibold text-[#102A43]">
-                    Offline mode
-                  </p>
-                  <p className="text-xs text-[#475569]">
-                    Reconnect to submit attendance or sync updates.
-                  </p>
-                </>
-              ) : needsInstall ? (
-                <>
-                  <p className="text-xs font-semibold text-[#102A43]">
-                    {isIos
-                      ? 'Add WEBDEV to your iPhone Home Screen'
-                      : 'Install WEBDEV App'}
-                  </p>
-                  <p className="text-xs text-[#475569]">
-                    {isIos
-                      ? 'Keep it on your Home Screen to open fast and allow iPhone notifications.'
-                      : 'Add to your Home Screen for one-tap attendance check-in and alerts.'}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="text-xs font-semibold text-[#102A43]">
-                    {caps.permission === 'denied'
-                      ? 'Notifications are blocked'
-                      : 'Allow attendance & class notifications'}
-                  </p>
-                  <p className="text-xs text-[#475569]">
-                    {caps.permission === 'denied'
-                      ? 'Enable notifications in browser or iPhone settings for reminders.'
-                      : 'Get instant alerts when classes open or attendance updates.'}
-                  </p>
-                </>
-              )}
-            </div>
+            <p className="min-w-0 truncate text-xs font-medium text-[#102A43]">
+              {!isOnline
+                ? 'Offline'
+                : needsInstall
+                  ? 'Install WEBDEV'
+                  : caps.permission === 'denied'
+                    ? 'Notifications blocked'
+                    : 'Enable alerts'}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -235,7 +206,7 @@ export function InAppAppPrompt({ variant = 'public' }: InAppAppPromptProps) {
                 size="sm"
                 variant="primary"
                 onClick={() => void handleInstallClick()}
-                className="min-h-[38px]"
+                className="min-h-[36px]"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Add to Home Screen</span>
@@ -249,7 +220,7 @@ export function InAppAppPrompt({ variant = 'public' }: InAppAppPromptProps) {
                 variant={needsInstall ? 'outline' : 'primary'}
                 loading={busyPush}
                 onClick={() => void handleAllowNotificationsClick()}
-                className="min-h-[38px]"
+                className="min-h-[36px]"
               >
                 <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
