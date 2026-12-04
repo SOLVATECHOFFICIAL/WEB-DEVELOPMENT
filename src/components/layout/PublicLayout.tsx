@@ -126,20 +126,21 @@ export function PublicLayout({ children }: PublicLayoutProps) {
       </main>
 
       <footer className="border-t border-[#E2E8F0] bg-[#F8FAFC]">
-        <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-          <div className="flex flex-col gap-8 sm:flex-row sm:items-start sm:justify-between">
-            <div className="max-w-sm space-y-2.5">
+        <div className="mx-auto max-w-6xl px-4 py-7 sm:px-6">
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[#64748B]">
               <BrandLogo to="/" size="sm" />
-              <p className="text-xs leading-relaxed text-[#64748B]">
-                {PROGRAMME_BRAND.fullTitle}. Official digital portal for class
-                timetables, verified check-ins, and academic attendance records.
-              </p>
-              <p className="font-mono text-[11px] font-medium text-[#475569] tabular-nums">
-                Schedule Standard · Africa/Lagos (WAT)
-              </p>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-[#102A43]">
+                Web Development Attendance
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px] text-[#2563EB] tabular-nums">
+                WAT
+              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-xs font-medium text-[#475569]">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-[#475569]">
               <Link to="/about" className="hover:text-[#102A43] transition-colors whitespace-nowrap">
                 About
               </Link>
@@ -165,11 +166,11 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             </div>
           </div>
 
-          <div className="mt-8 flex flex-col gap-2 border-t border-[#E2E8F0] pt-5 text-xs text-[#64748B] sm:flex-row sm:items-center sm:justify-between">
+          <div className="mt-5 flex flex-col gap-1.5 border-t border-[#E2E8F0] pt-4 text-xs text-[#64748B] sm:flex-row sm:items-center sm:justify-between">
             <span>
-              © {new Date().getFullYear()} {PROGRAMME_BRAND.name}. All rights reserved.
+              © {new Date().getFullYear()} {PROGRAMME_BRAND.name}
             </span>
-            <span>Smart Attendance Management System</span>
+            <span>Smart Attendance Modern Classes</span>
           </div>
         </div>
       </footer>

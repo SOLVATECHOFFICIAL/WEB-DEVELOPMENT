@@ -3,63 +3,34 @@ import {
   ArrowRight,
   FileSpreadsheet,
   GraduationCap,
+  KeyRound,
   MapPin,
-  ShieldCheck,
 } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
-import { PROGRAMME_BRAND } from '../constants/programme';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
-const PILLARS = [
-  {
-    index: '01.',
-    title: 'Class Scheduling',
-    detail:
-      'Structured sessions published in West Africa Time (WAT) with clear start times, venues, and active attendance windows.',
-  },
-  {
-    index: '02.',
-    title: 'Attendance Verification',
-    detail:
-      'Physical classroom check-ins enforce high-accuracy GPS perimeter validation, while virtual classes verify 12-character codes.',
-  },
-  {
-    index: '03.',
-    title: 'Cohort Reporting',
-    detail:
-      'Real-time student standing summaries and exportable CSV, Excel, and PDF reports for formal academic review.',
-  },
-] as const;
-
-const INSTITUTIONAL_STANDARDS = [
+const ABOUT_CARDS = [
   {
     icon: GraduationCap,
-    eyebrow: 'Academic Structure',
-    title: 'Verified College, Department & Programme Placement',
-    description:
-      'Each student registration captures full academic placement across recognized Colleges, Departments, and Programmes. Approved students are assigned a sequential WEBDEV identifier (e.g. WEBDEV-00001).',
+    title: 'Academic Placement',
+    description: 'College, Department, and Programme placement with WEBDEV IDs.',
   },
   {
     icon: MapPin,
-    eyebrow: 'Verification Controls',
-    title: 'Physical GPS & Online Session Integrity',
-    description:
-      'Physical classes validate device coordinates against the configured lecture hall perimeter. Online sessions issue a single-window 12-character alphanumeric code shared by the session instructor.',
+    title: 'Physical GPS Check-In',
+    description: 'Classroom radius validation for in-person classes.',
   },
   {
-    icon: ShieldCheck,
-    eyebrow: 'Programme Governance',
-    title: 'Authorized Instructor Oversight',
-    description: `Administrative control is restricted to up to ${PROGRAMME_BRAND.maxTeacherAccounts} verified Teacher Admins who oversee intake approvals, class scheduling, announcements, and attendance audits.`,
+    icon: KeyRound,
+    title: 'Online Session Codes',
+    description: 'Time-bound 12-character codes for virtual classes.',
   },
   {
     icon: FileSpreadsheet,
-    eyebrow: 'Audit & Exports',
-    title: 'Standardized Export & Record Retention',
-    description:
-      'Attendance histories, per-class roll calls, and cumulative student attendance rates can be reviewed in-portal or exported cleanly to CSV, XLSX spreadsheets, and formatted PDF summaries.',
+    title: 'Audit & Exports',
+    description: 'Attendance rates exported cleanly to CSV, Excel, and PDF.',
   },
 ] as const;
 
@@ -76,90 +47,62 @@ export function AboutPage() {
   return (
     <PublicLayout>
       <SeoHead
-        title="About WEBDEV - Smart Attendance Management System"
-        description="Official overview of the WEBDEV Smart Attendance Management System."
+        title="About WEBDEV - Web Development Attendance"
+        description="Smart Attendance Modern Classes — schedules, verified check-ins, and records."
         canonicalPath="/about"
       />
 
-      <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:py-16">
-        <div className="max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#2563EB]">
-            About {PROGRAMME_BRAND.name}
-          </p>
-          <h1 className="font-display mt-2 text-3xl font-bold tracking-tight text-[#102A43] [text-wrap:balance] sm:text-4xl">
-            Institutional attendance infrastructure for structured skill cohorts.
-          </h1>
-          <p className="mt-3 text-base leading-relaxed text-[#475569]">
-            {PROGRAMME_BRAND.fullTitle} manages participant onboarding, class
-            timetables, verified attendance submissions, and academic reporting in
-            a unified portal.
-          </p>
-
-          <div className="mt-6 flex flex-wrap items-center gap-3">
-            <Link
-              to="/login"
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
-            >
-              <span>Sign In</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Link>
-            <Link
-              to={registerTarget}
-              state={registerState}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#E2E8F0] bg-white px-5 py-2.5 text-sm font-medium text-[#102A43] transition-colors hover:bg-[#F8FAFC] whitespace-nowrap shrink-0"
-            >
-              Register
-            </Link>
-            <ShareWebsiteButton path="/about" variant="outline" label="Share" />
-          </div>
-        </div>
-
-        <div className="mt-12 grid gap-8 border-t border-[#E2E8F0] pt-8 sm:grid-cols-3">
-          {PILLARS.map((item) => (
-            <div key={item.index}>
-              <h2 className="font-display text-base font-semibold text-[#102A43]">
-                <span className="mr-1.5 font-mono text-sm font-medium tabular-nums text-[#2563EB]">
-                  {item.index}
-                </span>
-                {item.title}
-              </h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-[#64748B]">
-                {item.detail}
+      <section className="bg-gradient-to-b from-[#EFF6FF]/80 via-[#F8FAFC]/40 to-white">
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-16">
+          <div className="max-w-xl">
+            <div className="flex items-center gap-2.5">
+              <span className="h-2 w-2 rounded-full bg-[#2563EB]" aria-hidden="true" />
+              <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#2563EB]">
+                Web Development Attendance
               </p>
             </div>
-          ))}
-        </div>
-
-        <div className="mt-14 border-t border-[#E2E8F0] pt-12">
-          <div className="max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#2563EB]">
-              Operational Standards
+            <h1 className="font-display mt-3 text-3xl font-extrabold tracking-tight text-[#102A43] [text-wrap:balance] sm:text-4xl">
+              Smart Attendance{' '}
+              <span className="text-[#2563EB]">Modern Classes</span>
+            </h1>
+            <p className="mt-3 text-base leading-relaxed text-[#475569]">
+              Schedules, verified check-ins, and cohort records in one portal.
             </p>
-            <h2 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#102A43] [text-wrap:balance]">
-              Governance, academic placement, and verification rules.
-            </h2>
+
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <Link
+                to="/login"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+              >
+                <span>Sign In</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+              <Link
+                to={registerTarget}
+                state={registerState}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-colors hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0"
+              >
+                Register
+              </Link>
+              <ShareWebsiteButton path="/about" variant="outline" label="Share" />
+            </div>
           </div>
 
-          <div className="mt-8 grid gap-6 md:grid-cols-2">
-            {INSTITUTIONAL_STANDARDS.map((item) => {
+          <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {ABOUT_CARDS.map((item) => {
               const Icon = item.icon;
               return (
                 <div
                   key={item.title}
-                  className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC]/60 p-6"
+                  className="rounded-2xl border border-[#E2E8F0] bg-white p-5 transition-colors hover:border-[#BFDBFE]"
                 >
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#2563EB]">
-                      <Icon className="h-4 w-4" aria-hidden="true" />
-                    </div>
-                    <p className="font-mono text-xs font-medium text-[#2563EB]">
-                      {item.eyebrow}
-                    </p>
+                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#EFF6FF] text-[#2563EB]">
+                    <Icon className="h-4 w-4" aria-hidden="true" />
                   </div>
-                  <h3 className="font-display mt-4 text-lg font-semibold text-[#102A43]">
+                  <h2 className="font-display mt-3.5 text-base font-semibold text-[#102A43]">
                     {item.title}
-                  </h3>
-                  <p className="mt-2 text-sm leading-relaxed text-[#475569]">
+                  </h2>
+                  <p className="mt-1 text-sm leading-relaxed text-[#64748B]">
                     {item.description}
                   </p>
                 </div>
