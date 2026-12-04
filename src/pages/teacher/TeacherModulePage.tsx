@@ -116,6 +116,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const [rtdbUnreadCount, setRtdbUnreadCount] = useState<number | null>(null);
   const [settings, setSettings] = useState<ApplicationSettings | null>(null);
   const [teacherSeatsFull, setTeacherSeatsFull] = useState(false);
+  const [teacherCount, setTeacherCount] = useState<number>(1);
   const [initialLoading, setInitialLoading] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -220,7 +221,11 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
 
     void fetchTeacherSignupStatus()
       .then((status) => {
-        if (active) setTeacherSeatsFull(status.seatsFull);
+        if (!active) return;
+        setTeacherSeatsFull(status.seatsFull);
+        if (typeof status.teacherCount === 'number' && status.teacherCount > 0) {
+          setTeacherCount(status.teacherCount);
+        }
       })
       .catch(() => undefined);
 
@@ -273,6 +278,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
           auditLogs={auditLogs}
           settings={settings}
           teacherSeatsFull={teacherSeatsFull || Boolean(settings?.teacherSeatsFull)}
+          teacherCount={teacherCount}
           loading={false}
         />
       ) : section === 'participants' ? (
@@ -312,6 +318,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
           profiles={profiles}
           classes={classes}
           attendance={attendance}
+          teacherCount={teacherCount}
           loading={false}
         />
       ) : (

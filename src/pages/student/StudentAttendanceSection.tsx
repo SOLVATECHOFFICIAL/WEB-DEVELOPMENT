@@ -4,7 +4,12 @@ import {
   CheckCircle2,
   CheckSquare,
   Clock,
+  Download,
+  FileSpreadsheet,
+  FileText,
   KeyRound,
+  RotateCcw,
+  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import {
@@ -12,29 +17,55 @@ import {
   getAttendanceWindowState,
 } from '../../../shared/attendance';
 import {
+  buildStudentPersonalReport,
+  type ClassAttendanceSummary,
+  type PeriodAttendanceTrend,
+  type ReportAttendanceStatusFilter,
+  type ReportDetailRow,
+  type ReportPeriodPreset,
+  type SubjectAttendanceSummary,
+} from '../../../shared/attendanceAnalytics';
+import {
   PROGRAMME_TIMEZONE_LABEL,
   formatLagosDateDisplay,
   getLagosNow,
 } from '../../../shared/classSchedule';
 import { StudentCheckInModal } from '../../components/attendance/StudentCheckInModal';
 import {
+  AttendanceOverviewVisual,
+  MonthlyAttendanceTrendChart,
+  SubjectComparisonChart,
+} from '../../components/reports/AttendanceCharts';
+import {
   Button,
   DataTable,
   EmptyState,
+  FormInput,
+  FormSelect,
   Pagination,
+  SearchInput,
   SectionCard,
+  SegmentedFilter,
   StatCard,
   StatGrid,
   StatusBadge,
   type DataColumn,
 } from '../../components/ui';
+import { useAuth } from '../../context/authContext';
+import { useToast } from '../../context/toastContext';
 import { useTrustedNow } from '../../hooks/useTrustedNow';
+import { logReportExportAudit } from '../../services/reportService';
 import { calculateAttendanceSummary } from '../../services/studentService';
 import type {
   AttendanceRecord,
   ClassRecord,
   StudentProfile,
 } from '../../types/programme';
+import {
+  exportAttendanceReportCsv,
+  exportAttendanceReportPdf,
+  exportAttendanceReportXlsx,
+} from '../../utils/reportExport';
 
 const PAGE_SIZE = 10;
 
@@ -44,14 +75,32 @@ interface StudentAttendanceSectionProps {
   profile?: StudentProfile | null;
 }
 
+type StudentReportTab = 'history' | 'classes' | 'subjects' | 'monthly';
+
 export function StudentAttendanceSection({
   records,
   classes,
   profile,
 }: StudentAttendanceSectionProps) {
+  const { user, studentId: authStudentId } = useAuth();
+  const { showToast } = useToast();
   const trustedNowMs = useTrustedNow();
-  const [currentPage, setCurrentPage] = useState(1);
+
   const [checkInClass, setCheckInClass] = useState<ClassRecord | null>(null);
+  const [activeTab, setActiveTab] = useState<StudentReportTab>('history');
+  const [currentPage, setCurrentPage] = useState(1);
+
+  // Personal report filters
+  const [period, setPeriod] = useState<ReportPeriodPreset>('all');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [trackId, setTrackId] = useState('ALL');
+  const [statusFilter, setStatusFilter] =
+    useState<ReportAttendanceStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [exportingFormat, setExportingFormat] = useState<
+    'csv' | 'xlsx' | 'pdf' | null
+  >(null);
 
   const summary = useMemo(
     () => calculateAttendanceSummary(records, classes, profile, trustedNowMs),
@@ -96,48 +145,153 @@ export function StudentAttendanceSection({
       );
   }, [classes, lagosToday, trustedNowMs]);
 
-  const totalPages = Math.max(1, Math.ceil(cleanRecords.length / PAGE_SIZE));
+  const studentIdentity = useMemo(
+    () => ({
+      uid: profile?.uid || user?.uid || 'student',
+      fullName: profile?.fullName || user?.displayName || 'Student',
+      studentId: profile?.studentId || authStudentId,
+      accountStatus: profile?.accountStatus || 'APPROVED',
+      reviewedAt: profile?.reviewedAt,
+      createdAt: profile?.createdAt,
+      academic: profile?.academic,
+    }),
+    [profile, user, authStudentId]
+  );
+
+  const report = useMemo(
+    () =>
+      buildStudentPersonalReport({
+        student: studentIdentity,
+        classes,
+        attendance: records,
+        filters: {
+          period,
+          startDate: startDate || undefined,
+          endDate: endDate || undefined,
+          trackId: trackId !== 'ALL' ? trackId : undefined,
+          status: statusFilter,
+          searchQuery: searchQuery || undefined,
+        },
+        nowMs: trustedNowMs,
+      }),
+    [
+      studentIdentity,
+      classes,
+      records,
+      period,
+      startDate,
+      endDate,
+      trackId,
+      statusFilter,
+      searchQuery,
+      trustedNowMs,
+    ]
+  );
+
+  const hasActiveFilters =
+    period !== 'all' ||
+    Boolean(startDate) ||
+    Boolean(endDate) ||
+    trackId !== 'ALL' ||
+    statusFilter !== 'all' ||
+    Boolean(searchQuery);
+
+  const handleResetFilters = () => {
+    setPeriod('all');
+    setStartDate('');
+    setEndDate('');
+    setTrackId('ALL');
+    setStatusFilter('all');
+    setSearchQuery('');
+    setCurrentPage(1);
+  };
+
+  const handleExport = async (format: 'csv' | 'xlsx' | 'pdf') => {
+    setExportingFormat(format);
+    const participantLabel = studentIdentity.studentId
+      ? `${studentIdentity.fullName} (${studentIdentity.studentId})`
+      : studentIdentity.fullName;
+    const reportTitle = 'Personal Student Attendance Report';
+
+    try {
+      if (format === 'csv') {
+        exportAttendanceReportCsv({
+          report,
+          reportTitle,
+          viewerMode: 'student',
+          studentLabel: participantLabel,
+        });
+      } else if (format === 'xlsx') {
+        await exportAttendanceReportXlsx({
+          report,
+          reportTitle,
+          viewerMode: 'student',
+          studentLabel: participantLabel,
+        });
+      } else {
+        exportAttendanceReportPdf({
+          report,
+          reportTitle,
+          viewerMode: 'student',
+          studentLabel: participantLabel,
+        });
+      }
+
+      void logReportExportAudit({
+        format,
+        scope: 'student',
+        reportTitle,
+        studentUid: studentIdentity.uid,
+      });
+
+      showToast({
+        tone: 'success',
+        title: `Personal report exported (${format.toUpperCase()})`,
+        description: 'Only your own attendance records were included.',
+      });
+    } catch (error) {
+      showToast({
+        tone: 'error',
+        title: 'Export failed',
+        description:
+          error instanceof Error
+            ? error.message
+            : 'Unable to generate your export file.',
+      });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const totalPages = Math.max(1, Math.ceil(report.records.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
   const paginatedRecords = useMemo(() => {
     const start = (safePage - 1) * PAGE_SIZE;
-    return cleanRecords.slice(start, start + PAGE_SIZE);
-  }, [cleanRecords, safePage]);
+    return report.records.slice(start, start + PAGE_SIZE);
+  }, [report.records, safePage]);
 
-  const columns: Array<DataColumn<AttendanceRecord>> = [
+  const historyColumns: Array<DataColumn<ReportDetailRow>> = [
     {
       key: 'classTitle',
       header: 'Class',
-      render: (row) => {
-        const linkedClass = classMap.get(row.classId);
-        const isOnline =
-          row.attendanceType === 'online' ||
-          linkedClass?.attendanceType === 'online' ||
-          linkedClass?.deliveryMode === 'virtual';
-        return (
-          <div className="min-w-[180px]">
-            <p className="font-medium text-[#172033]">
-              {row.classTitle || linkedClass?.title || 'WEBDEV Class Session'}
-            </p>
-            <p className="text-xs text-[#64748B]">
-              {isOnline ? 'Online (WhatsApp)' : 'Physical Classroom'}
-            </p>
-          </div>
-        );
-      },
+      render: (row) => (
+        <div className="min-w-[180px]">
+          <p className="font-medium text-[#172033]">{row.classTitle}</p>
+          <p className="text-xs text-[#64748B]">
+            {row.trackTitle} ·{' '}
+            {row.attendanceType === 'online' ? 'Online' : 'Physical'}
+          </p>
+        </div>
+      ),
     },
     {
       key: 'classDate',
       header: 'Date',
-      render: (row) => {
-        const linkedClass = classMap.get(row.classId);
-        return (
-          <span className="text-xs text-[#64748B] whitespace-nowrap tabular-nums">
-            {formatLagosDateDisplay(
-              row.classDate || linkedClass?.scheduledDate
-            )}
-          </span>
-        );
-      },
+      render: (row) => (
+        <span className="text-xs text-[#64748B] whitespace-nowrap tabular-nums">
+          {formatLagosDateDisplay(row.classDate)}
+        </span>
+      ),
     },
     {
       key: 'verification',
@@ -151,10 +305,17 @@ export function StudentAttendanceSection({
               : row.verificationMethod === 'teacher_excused' ||
                   row.excusedCorrection
                 ? 'Instructor correction'
-                : row.verificationMethod === 'auto_absent'
-                  ? 'Window closed'
-                  : 'Recorded';
-        return <span className="text-xs text-[#64748B]">{label}</span>;
+                : 'Window closed';
+        return (
+          <div className="text-xs text-[#64748B]">
+            <p>{label}</p>
+            {row.correctionReason ? (
+              <p className="max-w-[220px] truncate text-[11px]">
+                {row.correctionReason}
+              </p>
+            ) : null}
+          </div>
+        );
       },
     },
     {
@@ -179,45 +340,192 @@ export function StudentAttendanceSection({
     },
   ];
 
+  const classColumns: Array<DataColumn<ClassAttendanceSummary>> = [
+    {
+      key: 'title',
+      header: 'Class Session',
+      render: (row) => (
+        <div className="min-w-[180px]">
+          <p className="font-medium text-[#172033]">{row.title}</p>
+          <p className="text-xs text-[#64748B]">
+            {row.trackTitle} ·{' '}
+            {row.attendanceType === 'online' ? 'Online' : 'Physical'}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'date',
+      header: 'Schedule',
+      render: (row) => (
+        <span className="text-xs text-[#64748B] whitespace-nowrap tabular-nums">
+          {formatLagosDateDisplay(row.scheduledDate)} · {row.startTime}–
+          {row.endTime} WAT
+        </span>
+      ),
+    },
+    {
+      key: 'instructor',
+      header: 'Instructor',
+      render: (row) => (
+        <span className="text-xs text-[#475569]">{row.instructorName}</span>
+      ),
+    },
+    {
+      key: 'result',
+      header: 'My Status',
+      align: 'right',
+      render: (row) => {
+        if (row.eligible === 0) {
+          return (
+            <StatusBadge
+              label={row.windowState === 'open' ? 'Open' : 'Upcoming'}
+              tone={row.windowState === 'open' ? 'info' : 'neutral'}
+            />
+          );
+        }
+        return (
+          <div className="inline-flex items-center gap-1.5">
+            <StatusBadge
+              label={row.present > 0 ? 'Present' : 'Absent'}
+              tone={row.present > 0 ? 'success' : 'danger'}
+            />
+            {row.excused > 0 ? (
+              <span className="rounded border border-[#DBEAFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#2563EB]">
+                Excused
+              </span>
+            ) : null}
+          </div>
+        );
+      },
+    },
+  ];
+
+  const subjectColumns: Array<DataColumn<SubjectAttendanceSummary>> = [
+    {
+      key: 'subject',
+      header: 'Subject / Track',
+      render: (row) => (
+        <span className="font-medium text-[#172033]">{row.trackTitle}</span>
+      ),
+    },
+    {
+      key: 'classes',
+      header: 'Classes',
+      align: 'right',
+      render: (row) => <span>{row.classCount}</span>,
+    },
+    {
+      key: 'present',
+      header: 'Attended',
+      align: 'right',
+      render: (row) => (
+        <span className="font-semibold text-[#16A34A]">{row.present}</span>
+      ),
+    },
+    {
+      key: 'absent',
+      header: 'Absences',
+      align: 'right',
+      render: (row) => (
+        <span className="font-medium text-[#DC2626]">{row.absent}</span>
+      ),
+    },
+    {
+      key: 'excused',
+      header: 'Excused',
+      align: 'right',
+      render: (row) => <span>{row.excused}</span>,
+    },
+    {
+      key: 'rate',
+      header: 'Rate',
+      align: 'right',
+      render: (row) => (
+        <span className="font-semibold text-[#102A43]">
+          {row.eligible > 0 ? `${row.rate}%` : '—'}
+        </span>
+      ),
+    },
+  ];
+
+  const monthlyColumns: Array<DataColumn<PeriodAttendanceTrend>> = [
+    {
+      key: 'month',
+      header: 'Month',
+      render: (row) => (
+        <span className="font-medium text-[#172033]">{row.label}</span>
+      ),
+    },
+    {
+      key: 'classes',
+      header: 'Scheduled Classes',
+      align: 'right',
+      render: (row) => <span>{row.classCount}</span>,
+    },
+    {
+      key: 'present',
+      header: 'Attended',
+      align: 'right',
+      render: (row) => (
+        <span className="font-semibold text-[#16A34A]">{row.present}</span>
+      ),
+    },
+    {
+      key: 'absent',
+      header: 'Absences',
+      align: 'right',
+      render: (row) => (
+        <span className="font-medium text-[#DC2626]">{row.absent}</span>
+      ),
+    },
+    {
+      key: 'excused',
+      header: 'Excused',
+      align: 'right',
+      render: (row) => <span>{row.excused}</span>,
+    },
+    {
+      key: 'rate',
+      header: 'Attendance %',
+      align: 'right',
+      render: (row) => (
+        <span className="font-semibold text-[#102A43]">
+          {row.eligible > 0 ? `${row.rate}%` : '—'}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-6">
       <StatGrid columns={4}>
         <StatCard
           label="Attendance Percentage"
           value={`${summary.percentage}%`}
-          helper="Present ÷ Total Eligible Classes × 100"
+          helper={`${summary.presentCount} of ${summary.heldClassesCount} eligible classes`}
           tone="primary"
           icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
         />
         <StatCard
-          label="Present Classes"
+          label="Classes Attended"
           value={summary.presentCount}
-          helper={
-            summary.excusedCorrectedCount > 0
-              ? `Includes ${summary.excusedCorrectedCount} excused correction${
-                  summary.excusedCorrectedCount === 1 ? '' : 's'
-                }`
-              : 'Verified Present records'
-          }
+          helper="Verified Present sessions"
           tone="success"
           icon={<CheckCircle2 className="h-5 w-5" aria-hidden="true" />}
         />
         <StatCard
-          label="Absent Classes"
+          label="Total Absences"
           value={summary.absentCount}
           helper="Missed attendance windows"
           tone="danger"
           icon={<XCircle className="h-5 w-5" aria-hidden="true" />}
         />
         <StatCard
-          label="Total Eligible Classes"
-          value={summary.heldClassesCount}
-          helper={
-            summary.excusedCorrectedCount > 0
-              ? `${summary.excusedCorrectedCount} Excused tag applied`
-              : 'Excludes cancelled classes'
-          }
-          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+          label="Excused Absences"
+          value={summary.excusedCorrectedCount}
+          helper="Counted as Present in totals"
+          icon={<ShieldCheck className="h-5 w-5" aria-hidden="true" />}
         />
       </StatGrid>
 
@@ -298,7 +606,10 @@ export function StudentAttendanceSection({
                           </>
                         ) : (
                           <>
-                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <CheckCircle2
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
                             <span>Mark Attendance</span>
                           </>
                         )}
@@ -321,26 +632,252 @@ export function StudentAttendanceSection({
         )}
       </SectionCard>
 
-      <DataTable
-        columns={columns}
-        data={paginatedRecords}
-        rowKey={(row) => row.id}
-        caption="Your official WEBDEV attendance history"
-        emptyState={
-          <EmptyState
-            icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
-            title="No attendance records yet"
-            description="Your attendance records will appear here after classes are held."
-          />
+      {/* Personal Report Filters & Exports */}
+      <SectionCard
+        title="My Attendance Report & Export"
+        description="Filter your personal attendance history by date, subject, or status and export your own report."
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              loading={exportingFormat === 'csv'}
+              onClick={() => void handleExport('csv')}
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>CSV</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              loading={exportingFormat === 'xlsx'}
+              onClick={() => void handleExport('xlsx')}
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Excel</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={exportingFormat === 'pdf'}
+              onClick={() => void handleExport('pdf')}
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>PDF</span>
+            </Button>
+          </div>
         }
-      />
+      >
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <FormSelect
+            label="Period"
+            value={period}
+            onChange={(e) => {
+              setPeriod(e.target.value as ReportPeriodPreset);
+              setCurrentPage(1);
+            }}
+            options={[
+              { value: 'all', label: 'All Dates' },
+              { value: 'daily', label: 'Today' },
+              { value: 'weekly', label: 'Last 7 Days' },
+              { value: 'monthly', label: 'This Month' },
+              { value: 'semester', label: 'Current Semester' },
+            ]}
+          />
+          <FormInput
+            label="Start Date"
+            type="date"
+            value={startDate}
+            onChange={(e) => {
+              setStartDate(e.target.value);
+              setCurrentPage(1);
+            }}
+          />
+          <FormInput
+            label="End Date"
+            type="date"
+            value={endDate}
+            onChange={(e) => {
+              setEndDate(e.target.value);
+              setCurrentPage(1);
+            }}
+          />
+          <FormSelect
+            label="Subject / Track"
+            value={trackId}
+            onChange={(e) => {
+              setTrackId(e.target.value);
+              setCurrentPage(1);
+            }}
+            options={[
+              { value: 'ALL', label: 'All Subjects' },
+              ...report.filterOptions.tracks.map((t) => ({
+                value: t.id,
+                label: t.label,
+              })),
+            ]}
+          />
+          <FormSelect
+            label="Status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as ReportAttendanceStatusFilter);
+              setCurrentPage(1);
+            }}
+            options={[
+              { value: 'all', label: 'All Statuses' },
+              { value: 'present', label: 'Present' },
+              { value: 'absent', label: 'Absent' },
+              { value: 'excused', label: 'Excused Only' },
+            ]}
+          />
+          <div className="flex flex-col justify-end">
+            <SearchInput
+              value={searchQuery}
+              onChange={(val) => {
+                setSearchQuery(val);
+                setCurrentPage(1);
+              }}
+              placeholder="Search class..."
+              label="Search personal attendance"
+            />
+          </div>
+        </div>
 
-      <Pagination
-        currentPage={safePage}
-        totalPages={totalPages}
-        totalItems={cleanRecords.length}
-        onPageChange={setCurrentPage}
-      />
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B] tabular-nums">
+          <span>
+            Filtered summary: {report.overview.presentCount} present ·{' '}
+            {report.overview.absentCount} absent · {report.overview.excusedCount}{' '}
+            excused ({report.overview.attendancePercentage}%)
+          </span>
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="inline-flex items-center gap-1 font-medium text-[#2563EB] hover:underline cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reset Filters</span>
+            </button>
+          ) : null}
+        </div>
+      </SectionCard>
+
+      {/* Personal Visual Analytics */}
+      <div className="grid gap-6 lg:grid-cols-3">
+        <AttendanceOverviewVisual
+          overview={report.overview}
+          title="My Attendance Breakdown"
+        />
+        <MonthlyAttendanceTrendChart trends={report.monthlyTrends} />
+        <SubjectComparisonChart subjects={report.bySubject} />
+      </div>
+
+      {/* Tabbed Personal Tables */}
+      <div className="space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <SegmentedFilter
+            ariaLabel="Student attendance report views"
+            value={activeTab}
+            onChange={(val) => {
+              setActiveTab(val as StudentReportTab);
+              setCurrentPage(1);
+            }}
+            options={[
+              {
+                value: 'history',
+                label: `Attendance History (${report.records.length})`,
+              },
+              {
+                value: 'classes',
+                label: `Class-by-Class (${report.byClass.length})`,
+              },
+              {
+                value: 'subjects',
+                label: `By Subject (${report.bySubject.length})`,
+              },
+              {
+                value: 'monthly',
+                label: `Monthly Summary (${report.monthlyTrends.length})`,
+              },
+            ]}
+          />
+          <span className="inline-flex items-center gap-1.5 text-xs text-[#64748B]">
+            <Calendar className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+            <span>Showing only your personal records</span>
+          </span>
+        </div>
+
+        {activeTab === 'history' ? (
+          <>
+            <DataTable
+              columns={historyColumns}
+              data={paginatedRecords}
+              rowKey={(row) => row.id}
+              caption="Your official WEBDEV attendance history"
+              emptyState={
+                <EmptyState
+                  icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
+                  title="No matching attendance records"
+                  description={
+                    hasActiveFilters
+                      ? 'Adjust your filters to view other attendance sessions.'
+                      : 'Your attendance records will appear here after classes are held.'
+                  }
+                />
+              }
+            />
+            <Pagination
+              currentPage={safePage}
+              totalPages={totalPages}
+              totalItems={report.records.length}
+              onPageChange={setCurrentPage}
+            />
+          </>
+        ) : activeTab === 'classes' ? (
+          <DataTable
+            columns={classColumns}
+            data={report.byClass}
+            rowKey={(row) => row.classId}
+            caption="Class-by-class attendance breakdown"
+            emptyState={
+              <EmptyState
+                icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+                title="No classes match your filters"
+                description="Scheduled classes matching your selected criteria will appear here."
+              />
+            }
+          />
+        ) : activeTab === 'subjects' ? (
+          <DataTable
+            columns={subjectColumns}
+            data={report.bySubject}
+            rowKey={(row) => row.trackId}
+            caption="Subject-by-subject attendance breakdown"
+            emptyState={
+              <EmptyState
+                icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
+                title="No subject summaries yet"
+                description="Subject summaries calculate once classes are scheduled."
+              />
+            }
+          />
+        ) : (
+          <DataTable
+            columns={monthlyColumns}
+            data={[...report.monthlyTrends].reverse()}
+            rowKey={(row) => row.key}
+            caption="Monthly attendance summaries"
+            emptyState={
+              <EmptyState
+                icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+                title="No monthly summaries yet"
+                description="Monthly attendance summaries populate as classes take place."
+              />
+            }
+          />
+        )}
+      </div>
 
       <StudentCheckInModal
         open={Boolean(checkInClass)}

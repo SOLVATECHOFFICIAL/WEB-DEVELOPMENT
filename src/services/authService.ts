@@ -25,6 +25,7 @@ export interface TeacherSignupStatus {
   teacherSignupEnabled: boolean;
   seatsFull: boolean;
   maxTeachers: number;
+  teacherCount?: number;
   adminConfigured: boolean;
 }
 

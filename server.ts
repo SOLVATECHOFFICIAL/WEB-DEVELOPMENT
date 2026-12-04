@@ -50,6 +50,11 @@ import {
   type NotificationPreferencesPayload,
   type PushSubscriptionPayload,
 } from './server/notificationHandlers';
+import {
+  handleGetStudentReport,
+  handleGetTeacherReport,
+  handleLogReportExportAudit,
+} from './server/reportHandlers';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -459,6 +464,60 @@ async function startServer() {
       const result = await handleMarkNotificationsRead(
         idToken,
         (req.body ?? {}) as MarkNotificationsReadPayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/reports/teacher', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleGetTeacherReport(
+        idToken,
+        (req.body ?? {}) as Record<string, unknown>
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/reports/student', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleGetStudentReport(
+        idToken,
+        (req.body ?? {}) as Record<string, unknown>
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/reports/audit-export', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleLogReportExportAudit(
+        idToken,
+        (req.body ?? {}) as Record<string, unknown>
       );
       res.status(200).json(result);
     } catch (error) {

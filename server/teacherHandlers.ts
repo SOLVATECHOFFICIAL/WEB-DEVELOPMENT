@@ -28,6 +28,7 @@ export interface TeacherSignupStatusResponse {
   teacherSignupEnabled: boolean;
   seatsFull: boolean;
   maxTeachers: number;
+  teacherCount?: number;
   adminConfigured: boolean;
 }
 
@@ -51,6 +52,7 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
         teacherSignupEnabled: false,
         seatsFull: true,
         maxTeachers: MAX_TEACHER_ACCOUNTS,
+        teacherCount: currentCount,
         adminConfigured: true,
       };
     }
@@ -70,6 +72,7 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
       teacherSignupEnabled: effectiveEnabled,
       seatsFull: false,
       maxTeachers: MAX_TEACHER_ACCOUNTS,
+      teacherCount: currentCount,
       adminConfigured: true,
     };
   }
@@ -96,6 +99,7 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
             : true,
         seatsFull,
         maxTeachers: MAX_TEACHER_ACCOUNTS,
+        teacherCount: seatsFull ? MAX_TEACHER_ACCOUNTS : undefined,
         adminConfigured: false,
       };
     }
