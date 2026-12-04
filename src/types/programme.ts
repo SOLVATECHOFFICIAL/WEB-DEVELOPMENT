@@ -116,6 +116,7 @@ export interface ClassRecord {
   trackId?: string;
   instructorUid: string;
   instructorName: string;
+  timezone?: string;
   scheduledDate: string;
   startTime: string;
   endTime: string;
@@ -123,12 +124,25 @@ export interface ClassRecord {
   deliveryMode?: 'in_person' | 'virtual' | 'hybrid';
   attendanceOpensAt?: string;
   attendanceClosesAt?: string;
+  attendanceRadiusMeters?: number;
   location?: string;
+  locationAddress?: string;
+  latitude?: number;
+  longitude?: number;
+  locationAccuracyMeters?: number;
+  locationConfirmedAt?: string;
+  meetingPlatform?: 'whatsapp';
   meetingLink?: string;
   whatsappInstructions?: string;
   locationOrLink?: string;
   status: ClassSessionStatus;
   held?: boolean;
+  cancelledAt?: string;
+  cancelledByUid?: string;
+  cancelledReason?: string;
+  rescheduledAt?: string;
+  rescheduleReason?: string;
+  absencesFinalizedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -141,13 +155,47 @@ export interface AttendanceRecord {
   sessionId?: string;
   studentUid: string;
   studentName: string;
+  studentId?: string;
   status: AttendanceStatus;
+  attendanceType?: 'physical' | 'online';
+  verificationMethod?: 'gps' | 'online_code' | 'auto_absent' | 'teacher_excused';
+  distanceMeters?: number;
+  accuracyMeters?: number;
+  permittedRadiusMeters?: number;
+  codeId?: string;
   excusedCorrection?: boolean;
   correctionReason?: string;
+  originalStatus?: AttendanceStatus;
   markedAt: string;
   markedBy: 'student_checkin' | 'teacher';
   teacherUid?: string;
+  correctedByUid?: string;
+  correctedByEmail?: string;
   correctedAt?: string;
+}
+
+export type OnlineCodeStatus = 'active' | 'revoked' | 'exhausted';
+
+export interface OnlineAttendanceCodeRecord {
+  id: string;
+  classId: string;
+  classTitle: string;
+  codeMask: string;
+  isUnlimited: boolean;
+  maxUses: number | null;
+  usedCount: number;
+  status: OnlineCodeStatus;
+  revoked: boolean;
+  revokedReason?: string;
+  revokedAt?: string;
+  revokedByUid?: string;
+  revokedByName?: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt: string;
+  expiresAt: string;
+  expiresAtMs: number;
+  lastUsedAt?: string;
 }
 
 export interface AnnouncementRecord {
@@ -173,6 +221,8 @@ export interface NotificationRecord {
   category: 'application' | 'attendance' | 'class' | 'announcement' | 'system';
   read: boolean;
   actionRoute?: string;
+  classId?: string;
+  eventType?: string;
   createdAt: string;
 }
 
@@ -185,6 +235,12 @@ export interface ApplicationSettings {
   defaultAttendanceType?: 'physical' | 'online';
   physicalLocationName?: string;
   physicalLocationAddress?: string;
+  physicalLatitude?: number;
+  physicalLongitude?: number;
+  physicalLocationAccuracyMeters?: number;
+  physicalLocationConfirmedAt?: string;
+  physicalLocationConfirmedByUid?: string;
+  defaultAttendanceRadiusMeters?: number;
   defaultAttendanceWindowMinutes?: number;
   supportContactEmail?: string;
   updatedAt: string;

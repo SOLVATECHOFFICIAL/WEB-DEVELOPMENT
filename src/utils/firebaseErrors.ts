@@ -17,10 +17,11 @@ export function getReadableAuthError(error: unknown): string {
   if (error instanceof AuthDomainError) {
     if (
       error.code === 'ADMIN_NOT_CONFIGURED' ||
+      error.code === 'API_UNAVAILABLE' ||
       error.code === 'firebase-not-ready' ||
       TECHNICAL_TERM_REGEX.test(error.message)
     ) {
-      console.error('[WEBDEV Service Error]', error.code, error.message);
+      console.warn('[WEBDEV Service Notice]', error.code, error.message);
       return 'This service is temporarily unavailable. Please try again later.';
     }
     return error.message;
@@ -66,7 +67,10 @@ export function getReadableAuthError(error: unknown): string {
     if (error.message.toLowerCase().includes('network')) {
       return 'Check your internet connection and try again.';
     }
-    if (TECHNICAL_TERM_REGEX.test(error.message)) {
+    if (
+      error instanceof SyntaxError ||
+      TECHNICAL_TERM_REGEX.test(error.message)
+    ) {
       return 'Something went wrong. Please try again.';
     }
     return error.message;

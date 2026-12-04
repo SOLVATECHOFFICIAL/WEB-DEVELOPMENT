@@ -5,6 +5,10 @@ import { AlertBanner, LoadingState } from '../../components/ui';
 import { useAuth } from '../../context/authContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import { fetchTeacherSignupStatus } from '../../services/authService';
+import {
+  subscribeToAllAttendanceCodes,
+  syncClosedClassAbsences,
+} from '../../services/attendanceService';
 import { subscribeToProgrammeClasses } from '../../services/studentService';
 import {
   subscribeToAllAnnouncements,
@@ -21,6 +25,7 @@ import type {
   AuditLogRecord,
   ClassRecord,
   NotificationRecord,
+  OnlineAttendanceCodeRecord,
   StudentProfile,
 } from '../../types/programme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
@@ -91,6 +96,9 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const [profiles, setProfiles] = useState<StudentProfile[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [attendanceCodes, setAttendanceCodes] = useState<
+    OnlineAttendanceCodeRecord[]
+  >([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
@@ -138,6 +146,13 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       handleSyncError
     );
 
+    const unsubAttendanceCodes = subscribeToAllAttendanceCodes(
+      (data) => {
+        if (active) setAttendanceCodes(data);
+      },
+      handleSyncError
+    );
+
     const unsubAnnouncements = subscribeToAllAnnouncements(
       (data) => {
         if (active) setAnnouncements(data);
@@ -173,11 +188,14 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       })
       .catch(() => undefined);
 
+    void syncClosedClassAbsences().catch(() => undefined);
+
     return () => {
       active = false;
       unsubProfiles();
       unsubClasses();
       unsubAttendance();
+      unsubAttendanceCodes();
       unsubAnnouncements();
       unsubAuditLogs();
       unsubSettings();
@@ -225,12 +243,14 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
         <TeacherClassesSection
           classes={classes}
           attendance={attendance}
+          attendanceCodes={attendanceCodes}
           settings={settings}
           loading={false}
         />
       ) : section === 'attendance' ? (
         <TeacherAttendanceSection
           attendance={attendance}
+          attendanceCodes={attendanceCodes}
           classes={classes}
           profiles={profiles}
           loading={false}

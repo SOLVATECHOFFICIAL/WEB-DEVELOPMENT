@@ -19,6 +19,7 @@ import type {
   AuditLogRecord,
   StudentProfile,
 } from '../types/programme';
+import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
 
 export interface StudentRegistrationInput {
@@ -46,11 +47,12 @@ export async function fetchRegistrationStatus(): Promise<{
 }> {
   try {
     const response = await fetch('/api/registration/status');
-    if (response.ok) {
-      return (await response.json()) as {
-        registrationOpen: boolean;
-        adminConfigured: boolean;
-      };
+    const parsed = await parseApiResponse<{
+      registrationOpen: boolean;
+      adminConfigured: boolean;
+    }>(response);
+    if (parsed.ok && parsed.data) {
+      return parsed.data;
     }
   } catch {
     // Fall back to Firestore direct read when available
@@ -131,11 +133,12 @@ export async function submitStudentRegistration(
       }),
     });
 
-    if (!response.ok) {
-      const errorBody = (await response.json().catch(() => ({}))) as {
-        error?: string;
-        code?: string;
-      };
+    const parsed = await parseApiResponse<{
+      uid: string;
+      accountStatus: string;
+    }>(response);
+
+    if (!parsed.ok || !parsed.data) {
       // Roll back newly created Firebase Auth user so orphaned unbacked accounts are not left behind
       try {
         await deleteUser(credential.user);
@@ -143,13 +146,13 @@ export async function submitStudentRegistration(
         // Best-effort cleanup
       }
       throw new AuthDomainError(
-        errorBody.code || 'registration-submit-failed',
-        errorBody.error ||
+        parsed.code || 'registration-submit-failed',
+        parsed.error ||
           'Unable to submit your registration right now. Please try again.'
       );
     }
 
-    return (await response.json()) as { uid: string; accountStatus: string };
+    return parsed.data;
   } catch (error) {
     if (error instanceof AuthDomainError) {
       throw error;
@@ -219,22 +222,20 @@ export async function submitTeacherDecision(params: {
     body: JSON.stringify(params),
   });
 
-  if (!response.ok) {
-    const errorBody = (await response.json().catch(() => ({}))) as {
-      error?: string;
-      code?: string;
-    };
-    throw new AuthDomainError(
-      errorBody.code || 'decision-failed',
-      errorBody.error || 'Failed to process administrative decision.'
-    );
-  }
-
-  return (await response.json()) as {
+  const parsed = await parseApiResponse<{
     studentUid: string;
     accountStatus: string;
     studentId?: string;
-  };
+  }>(response);
+
+  if (!parsed.ok || !parsed.data) {
+    throw new AuthDomainError(
+      parsed.code || 'decision-failed',
+      parsed.error || 'Failed to process administrative decision.'
+    );
+  }
+
+  return parsed.data;
 }
 
 export async function updateRegistrationSetting(
@@ -257,19 +258,17 @@ export async function updateRegistrationSetting(
     body: JSON.stringify({ registrationOpen }),
   });
 
-  if (!response.ok) {
-    const errorBody = (await response.json().catch(() => ({}))) as {
-      error?: string;
-      code?: string;
-    };
+  const parsed = await parseApiResponse<{
+    registrationOpen: boolean;
+    updatedAt: string;
+  }>(response);
+
+  if (!parsed.ok || !parsed.data) {
     throw new AuthDomainError(
-      errorBody.code || 'setting-update-failed',
-      errorBody.error || 'Failed to update registration availability setting.'
+      parsed.code || 'setting-update-failed',
+      parsed.error || 'Failed to update registration availability setting.'
     );
   }
 
-  return (await response.json()) as {
-    registrationOpen: boolean;
-    updatedAt: string;
-  };
+  return parsed.data;
 }

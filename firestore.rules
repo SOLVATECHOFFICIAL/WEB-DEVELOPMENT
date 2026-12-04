@@ -249,25 +249,52 @@ service cloud.firestore {
         && request.resource.data.title is string
         && request.resource.data.title.size() > 0
         && request.resource.data.title.size() <= 160
+        && request.resource.data.scheduledDate is string
+        && request.resource.data.startTime is string
+        && request.resource.data.endTime is string
         && request.resource.data.status in ['scheduled', 'live', 'rescheduled', 'completed', 'cancelled'];
-      allow delete: if isTeacher();
+      allow delete: if false;
     }
 
     match /attendance/{recordId} {
-      allow read: if isTeacher() || (
+      allow get: if isTeacher() || (
         isApprovedStudent(request.auth.uid)
         && resource.data.studentUid == request.auth.uid
       );
-      allow create: if isTeacher() || (
+      allow list: if isTeacher() || (
         isApprovedStudent(request.auth.uid)
-        && request.resource.data.studentUid == request.auth.uid
-        && request.resource.data.markedBy == 'student_checkin'
-        && request.resource.data.status in ['present', 'absent']
-        && !('excusedCorrection' in request.resource.data)
+        && resource.data.studentUid == request.auth.uid
       );
+      // Created exclusively by trusted backend after GPS / 12-char code / closed-window verification
+      allow create: if false;
+      // Only verified Teacher Admins may convert an Absent record to Present (Excused)
       allow update: if isTeacher()
-        && request.resource.data.status in ['present', 'absent'];
-      allow delete: if isTeacher();
+        && resource.data.status == 'absent'
+        && request.resource.data.status == 'present'
+        && request.resource.data.excusedCorrection == true
+        && request.resource.data.studentUid == resource.data.studentUid
+        && request.resource.data.classId == resource.data.classId
+        && request.resource.data.correctionReason is string
+        && request.resource.data.correctionReason.size() >= 3
+        && request.resource.data.correctionReason.size() <= 400
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'excusedCorrection',
+          'correctionReason',
+          'markedBy',
+          'teacherUid',
+          'correctedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /attendanceCodes/{codeId} {
+      allow read: if isTeacher();
+      allow write: if false;
+    }
+
+    match /attendanceCodeHashes/{hashId} {
+      allow read, write: if false;
     }
 
     match /announcements/{announcementId} {

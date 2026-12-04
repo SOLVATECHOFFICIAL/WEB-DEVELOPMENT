@@ -11,6 +11,10 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
+import {
+  DEFAULT_ATTENDANCE_RADIUS_METERS,
+  PROGRAMME_TIMEZONE,
+} from '../../shared/classSchedule';
 import { auth, db } from '../lib/firebase';
 import type {
   AnnouncementRecord,
@@ -20,6 +24,7 @@ import type {
   NotificationRecord,
   StudentProfile,
 } from '../types/programme';
+import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
 
 export type TeacherClassAction = 'CREATE' | 'EDIT' | 'RESCHEDULE' | 'CANCEL';
@@ -33,10 +38,22 @@ export interface TeacherClassMutationInput {
   scheduledDate?: string;
   startTime?: string;
   endTime?: string;
+  attendanceOpensAt?: string;
+  attendanceClosesAt?: string;
   attendanceType?: 'physical' | 'online';
+  attendanceRadiusMeters?: number;
   location?: string;
+  locationAddress?: string;
+  latitude?: number;
+  longitude?: number;
+  locationAccuracyMeters?: number;
+  locationConfirmedAt?: string;
+  saveAsDefaultLocation?: boolean;
+  meetingPlatform?: 'whatsapp';
   meetingLink?: string;
+  whatsappInstructions?: string;
   reason?: string;
+  notifyParticipants?: boolean;
 }
 
 export type TeacherAnnouncementAction =
@@ -61,6 +78,11 @@ export interface ProgrammePreferencesInput {
   defaultAttendanceType: 'physical' | 'online';
   physicalLocationName: string;
   physicalLocationAddress: string;
+  physicalLatitude?: number;
+  physicalLongitude?: number;
+  physicalLocationAccuracyMeters?: number;
+  physicalLocationConfirmedAt?: string;
+  defaultAttendanceRadiusMeters?: number;
   defaultAttendanceWindowMinutes: number;
   supportContactEmail: string;
 }
@@ -264,21 +286,18 @@ async function postAuthorizedTeacherAction<TResponse>(
     body: JSON.stringify(body),
   });
 
-  if (response.ok) {
+  const parsed = await parseApiResponse<TResponse>(response);
+  if (parsed.ok && parsed.data) {
     return {
       ok: true,
-      data: (await response.json()) as TResponse,
+      data: parsed.data,
     };
   }
 
-  const errorBody = (await response.json().catch(() => ({}))) as {
-    error?: string;
-    code?: string;
-  };
   return {
     ok: false,
-    code: errorBody.code || 'request-failed',
-    error: errorBody.error || 'Unable to complete the requested action.',
+    code: parsed.code || 'request-failed',
+    error: parsed.error || 'Unable to complete the requested action.',
   };
 }
 
@@ -299,19 +318,31 @@ export async function deleteStudentAccount(params: {
 
 export async function mutateTeacherClass(
   input: TeacherClassMutationInput
-): Promise<{ classId: string; status: string; updatedAt: string }> {
+): Promise<{
+  classId: string;
+  status: string;
+  updatedAt: string;
+  notificationsQueued?: number;
+}> {
   const result = await postAuthorizedTeacherAction<{
     classId: string;
     status: string;
     updatedAt: string;
+    notificationsQueued?: number;
   }>('/api/teacher/classes', input);
 
   if (result.ok) {
     return result.data;
   }
 
-  if (result.code === 'ADMIN_NOT_CONFIGURED' && db && auth?.currentUser) {
+  if ((result.code === 'ADMIN_NOT_CONFIGURED' || result.code === 'API_UNAVAILABLE') && db && auth?.currentUser) {
     const now = new Date().toISOString();
+    const isOnline = input.attendanceType === 'online';
+    const radius =
+      typeof input.attendanceRadiusMeters === 'number'
+        ? input.attendanceRadiusMeters
+        : DEFAULT_ATTENDANCE_RADIUS_METERS;
+
     if (input.action === 'CREATE') {
       const ref = doc(collection(db, 'classes'));
       await setDoc(ref, {
@@ -322,30 +353,88 @@ export async function mutateTeacherClass(
         instructorUid: auth.currentUser.uid,
         instructorName:
           auth.currentUser.displayName || auth.currentUser.email || 'Teacher Admin',
+        timezone: PROGRAMME_TIMEZONE,
         scheduledDate: input.scheduledDate || '',
         startTime: input.startTime || '',
         endTime: input.endTime || '',
-        attendanceType: input.attendanceType === 'online' ? 'online' : 'physical',
-        deliveryMode:
-          input.attendanceType === 'online' ? 'virtual' : 'in_person',
-        location: (input.location || '').trim(),
-        meetingLink: (input.meetingLink || '').trim(),
-        locationOrLink:
-          input.attendanceType === 'online'
-            ? (input.meetingLink || '').trim()
-            : (input.location || '').trim(),
+        attendanceOpensAt: input.attendanceOpensAt || input.startTime || '',
+        attendanceClosesAt: input.attendanceClosesAt || input.endTime || '',
+        attendanceType: isOnline ? 'online' : 'physical',
+        deliveryMode: isOnline ? 'virtual' : 'in_person',
+        ...(isOnline
+          ? {
+              meetingPlatform: 'whatsapp',
+              meetingLink: (input.meetingLink || '').trim(),
+              whatsappInstructions: (input.whatsappInstructions || '').trim(),
+              locationOrLink: (input.meetingLink || '').trim(),
+            }
+          : {
+              attendanceRadiusMeters: radius,
+              location: (input.location || '').trim(),
+              locationAddress: (input.locationAddress || '').trim(),
+              ...(typeof input.latitude === 'number' &&
+              typeof input.longitude === 'number'
+                ? {
+                    latitude: input.latitude,
+                    longitude: input.longitude,
+                    ...(typeof input.locationAccuracyMeters === 'number'
+                      ? { locationAccuracyMeters: input.locationAccuracyMeters }
+                      : {}),
+                    locationConfirmedAt: input.locationConfirmedAt || now,
+                  }
+                : {}),
+              locationOrLink: (input.location || '').trim(),
+            }),
         status: 'scheduled',
         held: false,
         createdAt: now,
         updatedAt: now,
       });
+
+      if (!isOnline && input.saveAsDefaultLocation !== false && input.location?.trim()) {
+        await setDoc(
+          doc(db, 'applicationSettings', 'programme'),
+          {
+            id: 'programme',
+            programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+            physicalLocationName: input.location.trim(),
+            ...(input.locationAddress
+              ? { physicalLocationAddress: input.locationAddress.trim() }
+              : {}),
+            defaultAttendanceRadiusMeters: radius,
+            ...(typeof input.latitude === 'number' &&
+            typeof input.longitude === 'number'
+              ? {
+                  physicalLatitude: input.latitude,
+                  physicalLongitude: input.longitude,
+                  ...(typeof input.locationAccuracyMeters === 'number'
+                    ? { physicalLocationAccuracyMeters: input.locationAccuracyMeters }
+                    : {}),
+                  physicalLocationConfirmedAt: input.locationConfirmedAt || now,
+                  physicalLocationConfirmedByUid: auth.currentUser.uid,
+                }
+              : {}),
+            updatedAt: now,
+            updatedByUid: auth.currentUser.uid,
+          },
+          { merge: true }
+        ).catch(() => undefined);
+      }
+
       return { classId: ref.id, status: 'scheduled', updatedAt: now };
     }
 
     if (input.classId) {
       const ref = doc(db, 'classes', input.classId);
       if (input.action === 'CANCEL') {
-        await updateDoc(ref, { status: 'cancelled', updatedAt: now });
+        await updateDoc(ref, {
+          status: 'cancelled',
+          held: false,
+          cancelledAt: now,
+          cancelledByUid: auth.currentUser.uid,
+          ...(input.reason ? { cancelledReason: input.reason.trim() } : {}),
+          updatedAt: now,
+        });
         return { classId: input.classId, status: 'cancelled', updatedAt: now };
       }
       if (input.action === 'RESCHEDULE') {
@@ -353,7 +442,15 @@ export async function mutateTeacherClass(
           scheduledDate: input.scheduledDate || '',
           startTime: input.startTime || '',
           endTime: input.endTime || '',
+          ...(input.attendanceOpensAt
+            ? { attendanceOpensAt: input.attendanceOpensAt }
+            : {}),
+          ...(input.attendanceClosesAt
+            ? { attendanceClosesAt: input.attendanceClosesAt }
+            : {}),
           status: 'rescheduled',
+          rescheduledAt: now,
+          ...(input.reason ? { rescheduleReason: input.reason.trim() } : {}),
           updatedAt: now,
         });
         return { classId: input.classId, status: 'rescheduled', updatedAt: now };
@@ -363,16 +460,41 @@ export async function mutateTeacherClass(
           title: (input.title || '').trim(),
           description: (input.description || '').trim(),
           trackId: input.trackId || '',
-          attendanceType:
-            input.attendanceType === 'online' ? 'online' : 'physical',
-          deliveryMode:
-            input.attendanceType === 'online' ? 'virtual' : 'in_person',
-          location: (input.location || '').trim(),
-          meetingLink: (input.meetingLink || '').trim(),
-          locationOrLink:
-            input.attendanceType === 'online'
-              ? (input.meetingLink || '').trim()
-              : (input.location || '').trim(),
+          ...(input.scheduledDate ? { scheduledDate: input.scheduledDate } : {}),
+          ...(input.startTime ? { startTime: input.startTime } : {}),
+          ...(input.endTime ? { endTime: input.endTime } : {}),
+          ...(input.attendanceOpensAt
+            ? { attendanceOpensAt: input.attendanceOpensAt }
+            : {}),
+          ...(input.attendanceClosesAt
+            ? { attendanceClosesAt: input.attendanceClosesAt }
+            : {}),
+          attendanceType: isOnline ? 'online' : 'physical',
+          deliveryMode: isOnline ? 'virtual' : 'in_person',
+          ...(isOnline
+            ? {
+                meetingPlatform: 'whatsapp',
+                meetingLink: (input.meetingLink || '').trim(),
+                whatsappInstructions: (input.whatsappInstructions || '').trim(),
+                locationOrLink: (input.meetingLink || '').trim(),
+              }
+            : {
+                attendanceRadiusMeters: radius,
+                location: (input.location || '').trim(),
+                locationAddress: (input.locationAddress || '').trim(),
+                ...(typeof input.latitude === 'number' &&
+                typeof input.longitude === 'number'
+                  ? {
+                      latitude: input.latitude,
+                      longitude: input.longitude,
+                      ...(typeof input.locationAccuracyMeters === 'number'
+                        ? { locationAccuracyMeters: input.locationAccuracyMeters }
+                        : {}),
+                      locationConfirmedAt: input.locationConfirmedAt || now,
+                    }
+                  : {}),
+                locationOrLink: (input.location || '').trim(),
+              }),
           updatedAt: now,
         });
         return { classId: input.classId, status: 'scheduled', updatedAt: now };
@@ -397,7 +519,7 @@ export async function correctAttendanceToExcused(params: {
     return result.data;
   }
 
-  if (result.code === 'ADMIN_NOT_CONFIGURED' && db && auth?.currentUser) {
+  if ((result.code === 'ADMIN_NOT_CONFIGURED' || result.code === 'API_UNAVAILABLE') && db && auth?.currentUser) {
     const now = new Date().toISOString();
     await updateDoc(doc(db, 'attendance', params.recordId), {
       status: 'present',
@@ -426,7 +548,7 @@ export async function mutateTeacherAnnouncement(
     return result.data;
   }
 
-  if (result.code === 'ADMIN_NOT_CONFIGURED' && db && auth?.currentUser) {
+  if ((result.code === 'ADMIN_NOT_CONFIGURED' || result.code === 'API_UNAVAILABLE') && db && auth?.currentUser) {
     const now = new Date().toISOString();
     if (input.action === 'CREATE') {
       const ref = doc(collection(db, 'announcements'));
@@ -504,7 +626,7 @@ export async function updateProgrammePreferences(
     return result.data;
   }
 
-  if (result.code === 'ADMIN_NOT_CONFIGURED' && db && auth?.currentUser) {
+  if ((result.code === 'ADMIN_NOT_CONFIGURED' || result.code === 'API_UNAVAILABLE') && db && auth?.currentUser) {
     const now = new Date().toISOString();
     await setDoc(
       doc(db, 'applicationSettings', 'programme'),
@@ -514,6 +636,24 @@ export async function updateProgrammePreferences(
         defaultAttendanceType: input.defaultAttendanceType,
         physicalLocationName: input.physicalLocationName.trim(),
         physicalLocationAddress: input.physicalLocationAddress.trim(),
+        defaultAttendanceRadiusMeters:
+          input.defaultAttendanceRadiusMeters ?? DEFAULT_ATTENDANCE_RADIUS_METERS,
+        ...(typeof input.physicalLatitude === 'number' &&
+        typeof input.physicalLongitude === 'number'
+          ? {
+              physicalLatitude: input.physicalLatitude,
+              physicalLongitude: input.physicalLongitude,
+              ...(typeof input.physicalLocationAccuracyMeters === 'number'
+                ? {
+                    physicalLocationAccuracyMeters:
+                      input.physicalLocationAccuracyMeters,
+                  }
+                : {}),
+              physicalLocationConfirmedAt:
+                input.physicalLocationConfirmedAt || now,
+              physicalLocationConfirmedByUid: auth.currentUser.uid,
+            }
+          : {}),
         defaultAttendanceWindowMinutes: input.defaultAttendanceWindowMinutes,
         supportContactEmail: input.supportContactEmail.trim().toLowerCase(),
         updatedAt: now,

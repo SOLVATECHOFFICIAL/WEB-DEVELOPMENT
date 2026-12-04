@@ -1,6 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Lock, LockOpen, MapPin, ShieldCheck } from 'lucide-react';
 import {
+  ALLOWED_ATTENDANCE_RADII,
+  DEFAULT_ATTENDANCE_RADIUS_METERS,
+} from '../../../shared/classSchedule';
+import {
+  PhysicalLocationPicker,
+  type ConfirmedClassroomCoordinates,
+} from '../../components/maps/PhysicalLocationPicker';
+import {
   AlertBanner,
   Button,
   ConfirmDialog,
@@ -45,13 +53,15 @@ export function TeacherSettingsPanel({
   const [confirmTeacherOpen, setConfirmTeacherOpen] = useState(false);
   const [updatingTeacher, setUpdatingTeacher] = useState(false);
 
-  // Permitted programme preferences (attendance type & physical location)
+  // Permitted programme preferences (attendance type, physical location & radius)
   const [prefsDraft, setPrefsDraft] = useState<{
     defaultAttendanceType?: 'physical' | 'online';
     physicalLocationName?: string;
     physicalLocationAddress?: string;
+    defaultAttendanceRadiusMeters?: string;
     defaultAttendanceWindowMinutes?: string;
     supportContactEmail?: string;
+    pinnedCoords?: ConfirmedClassroomCoordinates;
   }>({});
   const [savingPrefs, setSavingPrefs] = useState(false);
 
@@ -64,12 +74,43 @@ export function TeacherSettingsPanel({
   const physicalLocationAddress =
     prefsDraft.physicalLocationAddress ??
     (sharedSettings?.physicalLocationAddress ?? '');
+  const defaultAttendanceRadiusMeters =
+    prefsDraft.defaultAttendanceRadiusMeters ??
+    String(
+      sharedSettings?.defaultAttendanceRadiusMeters ||
+        DEFAULT_ATTENDANCE_RADIUS_METERS
+    );
   const defaultAttendanceWindowMinutes =
     prefsDraft.defaultAttendanceWindowMinutes ??
     String(sharedSettings?.defaultAttendanceWindowMinutes || 30);
   const supportContactEmail =
     prefsDraft.supportContactEmail ??
     (sharedSettings?.supportContactEmail ?? '');
+
+  const activeCoords = prefsDraft.pinnedCoords
+    ? {
+        latitude: prefsDraft.pinnedCoords.latitude,
+        longitude: prefsDraft.pinnedCoords.longitude,
+        accuracyMeters: prefsDraft.pinnedCoords.accuracyMeters,
+        confirmedAt: prefsDraft.pinnedCoords.confirmedAt,
+        name: physicalLocationName || 'Classroom Location',
+        address: physicalLocationAddress,
+      }
+    : typeof sharedSettings?.physicalLatitude === 'number' &&
+        typeof sharedSettings?.physicalLongitude === 'number'
+      ? {
+          latitude: sharedSettings.physicalLatitude,
+          longitude: sharedSettings.physicalLongitude,
+          accuracyMeters: sharedSettings.physicalLocationAccuracyMeters,
+          confirmedAt: sharedSettings.physicalLocationConfirmedAt,
+          name:
+            sharedSettings.physicalLocationName ||
+            physicalLocationName ||
+            'Saved Classroom Location',
+          address:
+            sharedSettings.physicalLocationAddress || physicalLocationAddress,
+        }
+      : null;
 
   useEffect(() => {
     let active = true;
@@ -114,6 +155,17 @@ export function TeacherSettingsPanel({
         defaultAttendanceType,
         physicalLocationName,
         physicalLocationAddress,
+        defaultAttendanceRadiusMeters:
+          Number(defaultAttendanceRadiusMeters) ||
+          DEFAULT_ATTENDANCE_RADIUS_METERS,
+        ...(activeCoords
+          ? {
+              physicalLatitude: activeCoords.latitude,
+              physicalLongitude: activeCoords.longitude,
+              physicalLocationAccuracyMeters: activeCoords.accuracyMeters,
+              physicalLocationConfirmedAt: activeCoords.confirmedAt,
+            }
+          : {}),
         defaultAttendanceWindowMinutes:
           Number(defaultAttendanceWindowMinutes) || 30,
         supportContactEmail,
@@ -122,7 +174,9 @@ export function TeacherSettingsPanel({
       showToast({
         tone: 'success',
         title: 'Programme preferences saved',
-        description: `Default attendance mode set to ${defaultAttendanceType === 'online' ? 'Online' : 'Physical'}.`,
+        description: activeCoords
+          ? 'Default attendance mode and confirmed classroom location updated.'
+          : `Default attendance mode set to ${defaultAttendanceType === 'online' ? 'Online' : 'Physical'}.`,
       });
     } catch (err) {
       setError(getReadableAuthError(err));
@@ -322,7 +376,7 @@ export function TeacherSettingsPanel({
           onSubmit={(e) => void handleSavePreferences(e)}
           className="space-y-4"
         >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <FormSelect
               label="Default Attendance Type"
               value={defaultAttendanceType}
@@ -354,6 +408,25 @@ export function TeacherSettingsPanel({
                 { value: '60', label: '60 minutes' },
                 { value: '90', label: '90 minutes' },
               ]}
+            />
+            <FormSelect
+              label="Default Attendance Radius"
+              value={defaultAttendanceRadiusMeters}
+              onChange={(e) =>
+                setPrefsDraft((prev) => ({
+                  ...prev,
+                  defaultAttendanceRadiusMeters: e.target.value,
+                }))
+              }
+              options={ALLOWED_ATTENDANCE_RADII.map((radius) => ({
+                value: String(radius),
+                label:
+                  radius === 30
+                    ? '30 metres (Strict)'
+                    : radius === 50
+                      ? '50 metres (Recommended)'
+                      : `${radius} metres`,
+              }))}
             />
           </div>
 
@@ -393,6 +466,18 @@ export function TeacherSettingsPanel({
               }))
             }
             placeholder="Building, room number, or campus landmark"
+          />
+
+          <PhysicalLocationPicker
+            title="Default Physical Classroom Pin"
+            description="Pin and confirm your classroom GPS coordinates so they can be reused in future physical classes."
+            savedCoordinates={activeCoords}
+            onConfirmLocation={(coords) =>
+              setPrefsDraft((prev) => ({
+                ...prev,
+                pinnedCoords: coords,
+              }))
+            }
           />
 
           <div className="flex justify-end">

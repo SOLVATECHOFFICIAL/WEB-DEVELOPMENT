@@ -8,6 +8,15 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import {
+  deduplicateAttendanceRecords,
+  getAttendanceWindowState,
+  isStudentEligibleForClass,
+} from '../../shared/attendance';
+import {
+  getLagosNow,
+  resolveEffectiveClassStatus,
+} from '../../shared/classSchedule';
 import { auth, db } from '../lib/firebase';
 import type {
   AnnouncementRecord,
@@ -16,6 +25,7 @@ import type {
   NotificationRecord,
   StudentProfile,
 } from '../types/programme';
+import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
 
 export interface StudentPersonalProfileUpdate {
@@ -229,23 +239,24 @@ export async function updateStudentPersonalProfile(
     }),
   });
 
-  if (response.ok) {
-    return (await response.json()) as {
-      firstName: string;
-      middleName: string;
-      surname: string;
-      fullName: string;
-      whatsappNumber: string;
-      updatedAt: string;
-    };
+  const parsed = await parseApiResponse<{
+    firstName: string;
+    middleName: string;
+    surname: string;
+    fullName: string;
+    whatsappNumber: string;
+    updatedAt: string;
+  }>(response);
+
+  if (parsed.ok && parsed.data) {
+    return parsed.data;
   }
 
-  const errorBody = (await response.json().catch(() => ({}))) as {
-    error?: string;
-    code?: string;
-  };
-
-  if (errorBody.code === 'ADMIN_NOT_CONFIGURED' && db) {
+  if (
+    (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+      parsed.code === 'API_UNAVAILABLE') &&
+    db
+  ) {
     const firstName = input.firstName.trim();
     const middleName = input.middleName?.trim() || '';
     const surname = input.surname.trim();
@@ -278,24 +289,63 @@ export async function updateStudentPersonalProfile(
   }
 
   throw new AuthDomainError(
-    errorBody.code || 'profile-update-failed',
-    errorBody.error || 'Failed to update personal profile information.'
+    parsed.code || 'profile-update-failed',
+    parsed.error || 'Failed to update personal profile information.'
   );
 }
 
 export function calculateAttendanceSummary(
   records: AttendanceRecord[],
-  classes: ClassRecord[]
+  classes: ClassRecord[],
+  studentProfile?: StudentProfile | null,
+  nowMs: number = Date.now()
 ): AttendanceSummaryStats {
-  const presentCount = records.filter((r) => r.status === 'present').length;
-  const absentCount = records.filter((r) => r.status === 'absent').length;
-  const excusedCorrectedCount = records.filter(
-    (r) => r.status === 'present' && r.excusedCorrection === true
+  const cancelledClassIds = new Set(
+    classes.filter((c) => c.status === 'cancelled').map((c) => c.id)
+  );
+
+  const dedupedRecords = deduplicateAttendanceRecords(records).filter(
+    (r) => !cancelledClassIds.has(r.classId)
+  );
+
+  const presentRecords = dedupedRecords.filter((r) => r.status === 'present');
+  const presentClassIds = new Set(presentRecords.map((r) => r.classId));
+  const absentRecords = dedupedRecords.filter((r) => r.status === 'absent');
+  const recordedClassIds = new Set(dedupedRecords.map((r) => r.classId));
+
+  const presentCount = presentRecords.length;
+  const excusedCorrectedCount = presentRecords.filter(
+    (r) => r.excusedCorrection === true
   ).length;
 
-  const heldClassesCount = classes.filter(
-    (c) => c.status === 'completed' || c.held === true
+  const eligibilityProfile = studentProfile ?? { accountStatus: 'APPROVED' };
+  const eligibleClosedClasses = classes.filter((c) => {
+    if (c.status === 'cancelled') return false;
+    const windowInfo = getAttendanceWindowState(c, nowMs);
+    const isClosedOrHeld =
+      windowInfo.state === 'closed' ||
+      c.status === 'completed' ||
+      c.held === true;
+    if (!isClosedOrHeld) return false;
+    return (
+      recordedClassIds.has(c.id) ||
+      isStudentEligibleForClass(eligibilityProfile, c, nowMs)
+    );
+  });
+
+  const eligibleClassIds = new Set(eligibleClosedClasses.map((c) => c.id));
+  for (const cid of presentClassIds) {
+    eligibleClassIds.add(cid);
+  }
+  for (const r of absentRecords) {
+    eligibleClassIds.add(r.classId);
+  }
+
+  const heldClassesCount = eligibleClassIds.size;
+  const pendingAutoAbsentCount = eligibleClosedClasses.filter(
+    (c) => !recordedClassIds.has(c.id)
   ).length;
+  const absentCount = absentRecords.length + pendingAutoAbsentCount;
 
   const percentage =
     heldClassesCount > 0
@@ -311,50 +361,72 @@ export function calculateAttendanceSummary(
   };
 }
 
-export function getLocalTodayIsoDate(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+export function getLocalTodayIsoDate(nowMs?: number): string {
+  return getLagosNow(nowMs).date;
 }
 
-export function classifyClasses(classes: ClassRecord[]): {
+export function classifyClasses(
+  classes: ClassRecord[],
+  nowMs?: number
+): {
   upcoming: ClassRecord[];
   previous: ClassRecord[];
+  pastHeld: ClassRecord[];
+  cancelled: ClassRecord[];
   todayClasses: ClassRecord[];
   nextClass: ClassRecord | null;
 } {
-  const today = getLocalTodayIsoDate();
+  const today = getLagosNow(nowMs).date;
 
-  const upcoming = classes
-    .filter(
-      (item) =>
-        item.status === 'scheduled' ||
-        item.status === 'live' ||
-        item.status === 'rescheduled'
-    )
-    .sort((a, b) =>
-      `${a.scheduledDate}T${a.startTime}`.localeCompare(
-        `${b.scheduledDate}T${b.startTime}`
-      )
-    );
+  const upcoming: ClassRecord[] = [];
+  const previous: ClassRecord[] = [];
+  const pastHeld: ClassRecord[] = [];
+  const cancelled: ClassRecord[] = [];
 
-  const previous = classes
-    .filter(
-      (item) => item.status === 'completed' || item.status === 'cancelled'
+  for (const item of classes) {
+    const effective = resolveEffectiveClassStatus(item, nowMs);
+    if (effective === 'cancelled') {
+      cancelled.push(item);
+      previous.push(item);
+    } else if (effective === 'completed') {
+      pastHeld.push(item);
+      previous.push(item);
+    } else {
+      upcoming.push(item);
+    }
+  }
+
+  upcoming.sort((a, b) =>
+    `${a.scheduledDate}T${a.startTime}`.localeCompare(
+      `${b.scheduledDate}T${b.startTime}`
     )
-    .sort((a, b) =>
-      `${b.scheduledDate}T${b.startTime}`.localeCompare(
-        `${a.scheduledDate}T${a.startTime}`
-      )
-    );
+  );
+
+  previous.sort((a, b) =>
+    `${b.scheduledDate}T${b.startTime}`.localeCompare(
+      `${a.scheduledDate}T${a.startTime}`
+    )
+  );
+
+  pastHeld.sort((a, b) =>
+    `${b.scheduledDate}T${b.startTime}`.localeCompare(
+      `${a.scheduledDate}T${a.startTime}`
+    )
+  );
+
+  cancelled.sort((a, b) =>
+    `${b.scheduledDate}T${b.startTime}`.localeCompare(
+      `${a.scheduledDate}T${a.startTime}`
+    )
+  );
 
   const todayClasses = upcoming.filter((item) => item.scheduledDate === today);
 
   return {
     upcoming,
     previous,
+    pastHeld,
+    cancelled,
     todayClasses,
     nextClass: upcoming[0] ?? null,
   };

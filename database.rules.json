@@ -15,6 +15,14 @@
       "currentClass": {
         ".read": "auth != null && auth.token.email_verified == true",
         ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
+      },
+      "classesUpdatedAt": {
+        ".read": "auth != null && auth.token.email_verified == true",
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
+      },
+      "attendanceUpdatedAt": {
+        ".read": "auth != null && auth.token.email_verified == true",
+        ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)"
       }
     },
 
@@ -30,7 +38,7 @@
         ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'solvatechofficial@gmail.com' || root.child('authorizedTeachers').child(auth.uid).val() === true)",
         "$uid": {
           ".read": "auth != null && auth.uid === $uid",
-          ".write": "auth != null && auth.uid === $uid && auth.token.email_verified == true && root.child('activeAttendanceSessions').child($sessionId).child('isOpen').val() === true"
+          ".write": false
         }
       }
     },

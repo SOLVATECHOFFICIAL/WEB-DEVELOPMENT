@@ -20,6 +20,11 @@ import {
   calculateAttendanceSummary,
   classifyClasses,
 } from '../../services/studentService';
+import { useTrustedNow } from '../../hooks/useTrustedNow';
+import {
+  formatLagosDateDisplay,
+  resolveEffectiveClassStatus,
+} from '../../../shared/classSchedule';
 import type {
   AnnouncementRecord,
   AttendanceRecord,
@@ -66,10 +71,19 @@ export function StudentHomeSection({
   notifications,
   liveClass,
 }: StudentHomeSectionProps) {
+  const trustedNowMs = useTrustedNow();
   const firstName = profile?.firstName?.trim() || 'Student';
   const assignedId = profile?.studentId || studentId || 'Assigned on approval';
-  const { nextClass, todayClasses } = classifyClasses(classes);
-  const attendanceSummary = calculateAttendanceSummary(attendance, classes);
+  const { nextClass, todayClasses } = classifyClasses(classes, trustedNowMs);
+  const nextClassStatus = nextClass
+    ? resolveEffectiveClassStatus(nextClass, trustedNowMs)
+    : null;
+  const attendanceSummary = calculateAttendanceSummary(
+    attendance,
+    classes,
+    profile,
+    trustedNowMs
+  );
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   return (
@@ -186,16 +200,16 @@ export function StudentHomeSection({
                 </div>
                 <StatusBadge
                   label={
-                    nextClass.status === 'live'
-                      ? 'Live'
-                      : nextClass.status === 'rescheduled'
+                    nextClassStatus === 'in_progress'
+                      ? 'In Progress'
+                      : nextClassStatus === 'rescheduled'
                         ? 'Rescheduled'
-                        : 'Scheduled'
+                        : 'Upcoming'
                   }
                   tone={
-                    nextClass.status === 'live'
+                    nextClassStatus === 'in_progress'
                       ? 'success'
-                      : nextClass.status === 'rescheduled'
+                      : nextClassStatus === 'rescheduled'
                         ? 'warning'
                         : 'info'
                   }
@@ -205,12 +219,12 @@ export function StudentHomeSection({
               <div className="grid gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs sm:grid-cols-2">
                 <div className="flex items-center gap-2 text-[#172033]">
                   <Calendar className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
-                  <span>{formatShortDate(nextClass.scheduledDate)}</span>
+                  <span>{formatLagosDateDisplay(nextClass.scheduledDate)}</span>
                 </div>
                 <div className="flex items-center gap-2 text-[#172033] tabular-nums">
                   <Clock className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
                   <span>
-                    {nextClass.startTime} – {nextClass.endTime}
+                    {nextClass.startTime} – {nextClass.endTime} WAT
                   </span>
                 </div>
                 <div className="text-[#64748B]">

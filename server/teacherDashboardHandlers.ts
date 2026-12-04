@@ -1,3 +1,12 @@
+import {
+  ALLOWED_ATTENDANCE_RADII,
+  DEFAULT_ATTENDANCE_RADIUS_METERS,
+  PROGRAMME_TIMEZONE,
+  sanitizeSafeHttpUrl,
+  suggestAttendanceWindow,
+  validateClassSchedule,
+} from '../shared/classSchedule';
+import type { Firestore } from 'firebase-admin/firestore';
 import { getAdminServices } from './firebaseAdmin';
 import { HttpRouteError } from './registrationHandlers';
 import { verifyTeacherFromIdToken } from './teacherAuth';
@@ -169,7 +178,7 @@ export async function handleDeleteStudentAccount(
 }
 
 // =============================================================================
-// 2. Class Management (Integration point for Prompt 8 scheduling workflow)
+// 2. Class Management (Scheduling, Physical Location, Online Setup & Notifications)
 // =============================================================================
 export type TeacherClassAction = 'CREATE' | 'EDIT' | 'RESCHEDULE' | 'CANCEL';
 
@@ -182,47 +191,213 @@ export interface TeacherClassPayload {
   scheduledDate?: string;
   startTime?: string;
   endTime?: string;
+  attendanceOpensAt?: string;
+  attendanceClosesAt?: string;
   attendanceType?: 'physical' | 'online';
+  attendanceRadiusMeters?: number;
   location?: string;
+  locationAddress?: string;
+  latitude?: number;
+  longitude?: number;
+  locationAccuracyMeters?: number;
+  locationConfirmedAt?: string;
+  saveAsDefaultLocation?: boolean;
+  meetingPlatform?: 'whatsapp';
   meetingLink?: string;
+  whatsappInstructions?: string;
   reason?: string;
+  notifyParticipants?: boolean;
+}
+
+function parseOptionalCoordinate(
+  value: unknown,
+  min: number,
+  max: number
+): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < min || num > max) {
+    throw new HttpRouteError(
+      400,
+      'VALIDATION_ERROR',
+      'Classroom GPS coordinates are invalid.'
+    );
+  }
+  return Number(num.toFixed(6));
+}
+
+function normalizeRadiusMeters(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_ATTENDANCE_RADIUS_METERS;
+  const rounded = Math.round(num);
+  if (
+    (ALLOWED_ATTENDANCE_RADII as readonly number[]).includes(rounded) ||
+    (rounded >= 10 && rounded <= 500)
+  ) {
+    return rounded;
+  }
+  throw new HttpRouteError(
+    400,
+    'VALIDATION_ERROR',
+    'Select a valid attendance radius between 10 and 500 metres.'
+  );
+}
+
+async function queueClassNotificationsForApprovedStudents(params: {
+  db: Firestore;
+  classId: string;
+  eventType:
+    | 'class_scheduled'
+    | 'class_rescheduled'
+    | 'class_cancelled'
+    | 'class_updated';
+  title: string;
+  body: string;
+  now: string;
+}): Promise<number> {
+  try {
+    const approvedSnap = await params.db
+      .collection('studentProfiles')
+      .where('accountStatus', '==', 'APPROVED')
+      .get();
+
+    if (approvedSnap.empty) {
+      return 0;
+    }
+
+    const docs = approvedSnap.docs;
+    const chunkSize = 400;
+    let createdCount = 0;
+
+    for (let i = 0; i < docs.length; i += chunkSize) {
+      const slice = docs.slice(i, i + chunkSize);
+      const batch = params.db.batch();
+      for (const studentDoc of slice) {
+        const notifRef = params.db.collection('notifications').doc();
+        batch.set(notifRef, {
+          id: notifRef.id,
+          userId: studentDoc.id,
+          title: params.title,
+          body: params.body,
+          category: 'class',
+          actionRoute: '/student/classes',
+          classId: params.classId,
+          eventType: params.eventType,
+          read: false,
+          createdAt: params.now,
+        });
+        createdCount += 1;
+      }
+      await batch.commit();
+    }
+
+    return createdCount;
+  } catch {
+    return 0;
+  }
+}
+
+async function pulseRealtimeScheduleState(
+  rtdb: import('firebase-admin/database').Database,
+  nowMs: number
+) {
+  try {
+    await rtdb.ref('liveState/classesUpdatedAt').set(nowMs);
+  } catch {
+    // Non-fatal if RTDB is temporarily unreachable
+  }
 }
 
 export async function handleTeacherClassMutation(
   idToken: string,
   payload: TeacherClassPayload
-): Promise<{ classId: string; status: string; updatedAt: string }> {
+): Promise<{
+  classId: string;
+  status: string;
+  updatedAt: string;
+  notificationsQueued: number;
+}> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db } = requireAdmin();
+  const { db, rtdb } = requireAdmin();
 
   const action = payload.action;
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
 
   if (action === 'CREATE') {
     const title = sanitizeText(payload.title, 160);
+    const description = sanitizeText(payload.description, 1200);
+    const trackId = sanitizeText(payload.trackId, 60);
     const scheduledDate = sanitizeText(payload.scheduledDate, 20);
     const startTime = sanitizeText(payload.startTime, 12);
     const endTime = sanitizeText(payload.endTime, 12);
+    const suggested = suggestAttendanceWindow(startTime, endTime);
+    const attendanceOpensAt =
+      sanitizeText(payload.attendanceOpensAt, 12) || suggested.attendanceOpensAt;
+    const attendanceClosesAt =
+      sanitizeText(payload.attendanceClosesAt, 12) || suggested.attendanceClosesAt;
     const attendanceType =
       payload.attendanceType === 'online' ? 'online' : 'physical';
-    const description = sanitizeText(payload.description, 1200);
-    const trackId = sanitizeText(payload.trackId, 60);
-    const location = sanitizeText(payload.location, 240);
-    const meetingLink = sanitizeText(payload.meetingLink, 400);
 
-    if (!title || !scheduledDate || !startTime || !endTime) {
+    if (!title) {
       throw new HttpRouteError(
         400,
         'VALIDATION_ERROR',
-        'Title, date, start time, and end time are required.'
+        'Class title is required.'
       );
     }
 
-    if (endTime <= startTime) {
+    const scheduleError = validateClassSchedule({
+      scheduledDate,
+      startTime,
+      endTime,
+      attendanceOpensAt,
+      attendanceClosesAt,
+      allowPastDate: false,
+      nowMs,
+    });
+    if (scheduleError) {
+      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleError);
+    }
+
+    const location = sanitizeText(payload.location, 240);
+    const locationAddress = sanitizeText(payload.locationAddress, 300);
+    const latitude = parseOptionalCoordinate(payload.latitude, -90, 90);
+    const longitude = parseOptionalCoordinate(payload.longitude, -180, 180);
+    const locationAccuracyMeters =
+      typeof payload.locationAccuracyMeters === 'number' &&
+      Number.isFinite(payload.locationAccuracyMeters)
+        ? Math.max(0, Math.round(payload.locationAccuracyMeters))
+        : undefined;
+    const locationConfirmedAt = sanitizeText(payload.locationConfirmedAt, 40);
+    const attendanceRadiusMeters = normalizeRadiusMeters(
+      payload.attendanceRadiusMeters
+    );
+
+    const rawMeetingLink = sanitizeText(payload.meetingLink, 400);
+    const meetingLink = rawMeetingLink ? sanitizeSafeHttpUrl(rawMeetingLink) : null;
+    if (rawMeetingLink && !meetingLink) {
       throw new HttpRouteError(
         400,
         'VALIDATION_ERROR',
-        'End time must be later than start time.'
+        'Enter a valid http:// or https:// WhatsApp joining link.'
+      );
+    }
+    const whatsappInstructions = sanitizeText(payload.whatsappInstructions, 600);
+
+    if (attendanceType === 'physical' && !location) {
+      throw new HttpRouteError(
+        400,
+        'VALIDATION_ERROR',
+        'Enter the physical classroom location name.'
+      );
+    }
+
+    if (attendanceType === 'online' && !meetingLink) {
+      throw new HttpRouteError(
+        400,
+        'VALIDATION_ERROR',
+        'Provide a valid WhatsApp meeting or joining link for online classes.'
       );
     }
 
@@ -234,14 +409,39 @@ export async function handleTeacherClassMutation(
       ...(trackId ? { trackId } : {}),
       instructorUid: teacher.uid,
       instructorName: teacher.displayName,
+      timezone: PROGRAMME_TIMEZONE,
       scheduledDate,
       startTime,
       endTime,
+      attendanceOpensAt,
+      attendanceClosesAt,
       attendanceType,
       deliveryMode: attendanceType === 'online' ? 'virtual' : 'in_person',
-      location,
-      meetingLink,
-      locationOrLink: attendanceType === 'online' ? meetingLink : location,
+      ...(attendanceType === 'physical'
+        ? {
+            attendanceRadiusMeters,
+            location,
+            locationAddress,
+            ...(typeof latitude === 'number' && typeof longitude === 'number'
+              ? {
+                  latitude,
+                  longitude,
+                  ...(typeof locationAccuracyMeters === 'number'
+                    ? { locationAccuracyMeters }
+                    : {}),
+                  locationConfirmedAt: locationConfirmedAt || now,
+                }
+              : {}),
+            locationOrLink: locationAddress
+              ? `${location} — ${locationAddress}`
+              : location,
+          }
+        : {
+            meetingPlatform: 'whatsapp' as const,
+            meetingLink: meetingLink ?? '',
+            whatsappInstructions,
+            locationOrLink: meetingLink ?? '',
+          }),
       status: 'scheduled',
       held: false,
       createdAt: now,
@@ -251,6 +451,38 @@ export async function handleTeacherClassMutation(
     const batch = db.batch();
     batch.set(classRef, record);
 
+    if (
+      attendanceType === 'physical' &&
+      payload.saveAsDefaultLocation !== false &&
+      location
+    ) {
+      const settingsRef = db.collection('applicationSettings').doc('programme');
+      batch.set(
+        settingsRef,
+        {
+          id: 'programme',
+          programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+          physicalLocationName: location,
+          ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
+          defaultAttendanceRadiusMeters: attendanceRadiusMeters,
+          ...(typeof latitude === 'number' && typeof longitude === 'number'
+            ? {
+                physicalLatitude: latitude,
+                physicalLongitude: longitude,
+                ...(typeof locationAccuracyMeters === 'number'
+                  ? { physicalLocationAccuracyMeters: locationAccuracyMeters }
+                  : {}),
+                physicalLocationConfirmedAt: locationConfirmedAt || now,
+                physicalLocationConfirmedByUid: teacher.uid,
+              }
+            : {}),
+          updatedAt: now,
+          updatedByUid: teacher.uid,
+        },
+        { merge: true }
+      );
+    }
+
     const auditRef = db.collection('auditLogs').doc();
     batch.set(auditRef, {
       id: auditRef.id,
@@ -259,12 +491,33 @@ export async function handleTeacherClassMutation(
       actorEmail: teacher.email,
       targetLabel: title,
       newStatus: 'scheduled',
-      reason: `${scheduledDate} · ${startTime}–${endTime}`,
+      reason: `${scheduledDate} · ${startTime}–${endTime} (${attendanceType})`,
       timestamp: now,
     });
     await batch.commit();
 
-    return { classId: classRef.id, status: 'scheduled', updatedAt: now };
+    const shouldNotify = payload.notifyParticipants !== false;
+    const notificationsQueued = shouldNotify
+      ? await queueClassNotificationsForApprovedStudents({
+          db,
+          classId: classRef.id,
+          eventType: 'class_scheduled',
+          title: `New Class Scheduled: ${title}`,
+          body: `${scheduledDate} · ${startTime}–${endTime} WAT (${
+            attendanceType === 'online' ? 'Online via WhatsApp' : location
+          }).`,
+          now,
+        })
+      : 0;
+
+    await pulseRealtimeScheduleState(rtdb, nowMs);
+
+    return {
+      classId: classRef.id,
+      status: 'scheduled',
+      updatedAt: now,
+      notificationsQueued,
+    };
   }
 
   const classId = sanitizeText(payload.classId, 128);
@@ -280,12 +533,24 @@ export async function handleTeacherClassMutation(
   const existing = classSnap.data()!;
 
   if (action === 'CANCEL') {
+    if (existing.status === 'cancelled') {
+      throw new HttpRouteError(
+        409,
+        'ALREADY_CANCELLED',
+        'This class is already marked as cancelled.'
+      );
+    }
+
     const reason = sanitizeText(payload.reason, 400);
     const batch = db.batch();
     batch.set(
       classRef,
       {
         status: 'cancelled',
+        held: false,
+        cancelledAt: now,
+        cancelledByUid: teacher.uid,
+        ...(reason ? { cancelledReason: reason } : {}),
         updatedAt: now,
       },
       { merge: true }
@@ -303,21 +568,62 @@ export async function handleTeacherClassMutation(
       timestamp: now,
     });
     await batch.commit();
-    return { classId, status: 'cancelled', updatedAt: now };
+
+    const notificationsQueued = await queueClassNotificationsForApprovedStudents({
+      db,
+      classId,
+      eventType: 'class_cancelled',
+      title: `Class Cancelled: ${existing.title || 'WEBDEV Session'}`,
+      body: reason
+        ? `Scheduled for ${existing.scheduledDate} · ${existing.startTime}–${existing.endTime} WAT. Reason: ${reason}`
+        : `The class scheduled for ${existing.scheduledDate} · ${existing.startTime}–${existing.endTime} WAT has been cancelled.`,
+      now,
+    });
+
+    await pulseRealtimeScheduleState(rtdb, nowMs);
+
+    return {
+      classId,
+      status: 'cancelled',
+      updatedAt: now,
+      notificationsQueued,
+    };
   }
 
   if (action === 'RESCHEDULE') {
+    if (existing.status === 'cancelled') {
+      throw new HttpRouteError(
+        409,
+        'CLASS_CANCELLED',
+        'Cancelled classes cannot be rescheduled. Create a new class instead.'
+      );
+    }
+
     const scheduledDate = sanitizeText(payload.scheduledDate, 20);
     const startTime = sanitizeText(payload.startTime, 12);
     const endTime = sanitizeText(payload.endTime, 12);
+    const suggested = suggestAttendanceWindow(startTime, endTime);
+    const attendanceOpensAt =
+      sanitizeText(payload.attendanceOpensAt, 12) ||
+      (existing.attendanceOpensAt as string) ||
+      suggested.attendanceOpensAt;
+    const attendanceClosesAt =
+      sanitizeText(payload.attendanceClosesAt, 12) ||
+      (existing.attendanceClosesAt as string) ||
+      suggested.attendanceClosesAt;
     const reason = sanitizeText(payload.reason, 400);
 
-    if (!scheduledDate || !startTime || !endTime || endTime <= startTime) {
-      throw new HttpRouteError(
-        400,
-        'VALIDATION_ERROR',
-        'Provide a valid new date and time window.'
-      );
+    const scheduleError = validateClassSchedule({
+      scheduledDate,
+      startTime,
+      endTime,
+      attendanceOpensAt,
+      attendanceClosesAt,
+      allowPastDate: false,
+      nowMs,
+    });
+    if (scheduleError) {
+      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleError);
     }
 
     const batch = db.batch();
@@ -327,7 +633,11 @@ export async function handleTeacherClassMutation(
         scheduledDate,
         startTime,
         endTime,
+        attendanceOpensAt,
+        attendanceClosesAt,
         status: 'rescheduled',
+        rescheduledAt: now,
+        ...(reason ? { rescheduleReason: reason } : {}),
         updatedAt: now,
       },
       { merge: true }
@@ -345,13 +655,73 @@ export async function handleTeacherClassMutation(
       timestamp: now,
     });
     await batch.commit();
-    return { classId, status: 'rescheduled', updatedAt: now };
+
+    const notificationsQueued = await queueClassNotificationsForApprovedStudents({
+      db,
+      classId,
+      eventType: 'class_rescheduled',
+      title: `Class Rescheduled: ${existing.title || 'WEBDEV Session'}`,
+      body: reason
+        ? `New schedule: ${scheduledDate} · ${startTime}–${endTime} WAT. Note: ${reason}`
+        : `New schedule: ${scheduledDate} · ${startTime}–${endTime} WAT.`,
+      now,
+    });
+
+    await pulseRealtimeScheduleState(rtdb, nowMs);
+
+    return {
+      classId,
+      status: 'rescheduled',
+      updatedAt: now,
+      notificationsQueued,
+    };
   }
 
   if (action === 'EDIT') {
-    const title = sanitizeText(payload.title, 160) || existing.title;
-    const description = sanitizeText(payload.description, 1200);
-    const trackId = sanitizeText(payload.trackId, 60);
+    const title = sanitizeText(payload.title, 160) || (existing.title as string);
+    const description =
+      typeof payload.description === 'string'
+        ? sanitizeText(payload.description, 1200)
+        : (existing.description as string) || '';
+    const trackId =
+      typeof payload.trackId === 'string'
+        ? sanitizeText(payload.trackId, 60)
+        : (existing.trackId as string) || '';
+
+    const scheduledDate =
+      sanitizeText(payload.scheduledDate, 20) || (existing.scheduledDate as string);
+    const startTime =
+      sanitizeText(payload.startTime, 12) || (existing.startTime as string);
+    const endTime =
+      sanitizeText(payload.endTime, 12) || (existing.endTime as string);
+    const suggested = suggestAttendanceWindow(startTime, endTime);
+    const attendanceOpensAt =
+      sanitizeText(payload.attendanceOpensAt, 12) ||
+      (existing.attendanceOpensAt as string) ||
+      suggested.attendanceOpensAt;
+    const attendanceClosesAt =
+      sanitizeText(payload.attendanceClosesAt, 12) ||
+      (existing.attendanceClosesAt as string) ||
+      suggested.attendanceClosesAt;
+
+    const scheduleChanged =
+      scheduledDate !== existing.scheduledDate ||
+      startTime !== existing.startTime ||
+      endTime !== existing.endTime;
+
+    const scheduleError = validateClassSchedule({
+      scheduledDate,
+      startTime,
+      endTime,
+      attendanceOpensAt,
+      attendanceClosesAt,
+      allowPastDate: !scheduleChanged,
+      nowMs,
+    });
+    if (scheduleError) {
+      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleError);
+    }
+
     const attendanceType =
       payload.attendanceType === 'online'
         ? 'online'
@@ -360,8 +730,70 @@ export async function handleTeacherClassMutation(
           : existing.attendanceType === 'online'
             ? 'online'
             : 'physical';
-    const location = sanitizeText(payload.location, 240);
-    const meetingLink = sanitizeText(payload.meetingLink, 400);
+
+    const location =
+      typeof payload.location === 'string'
+        ? sanitizeText(payload.location, 240)
+        : (existing.location as string) || '';
+    const locationAddress =
+      typeof payload.locationAddress === 'string'
+        ? sanitizeText(payload.locationAddress, 300)
+        : (existing.locationAddress as string) || '';
+    const latitude =
+      payload.latitude !== undefined
+        ? parseOptionalCoordinate(payload.latitude, -90, 90)
+        : (existing.latitude as number | undefined);
+    const longitude =
+      payload.longitude !== undefined
+        ? parseOptionalCoordinate(payload.longitude, -180, 180)
+        : (existing.longitude as number | undefined);
+    const locationAccuracyMeters =
+      typeof payload.locationAccuracyMeters === 'number' &&
+      Number.isFinite(payload.locationAccuracyMeters)
+        ? Math.max(0, Math.round(payload.locationAccuracyMeters))
+        : (existing.locationAccuracyMeters as number | undefined);
+    const locationConfirmedAt =
+      sanitizeText(payload.locationConfirmedAt, 40) ||
+      (existing.locationConfirmedAt as string | undefined);
+    const attendanceRadiusMeters =
+      payload.attendanceRadiusMeters !== undefined
+        ? normalizeRadiusMeters(payload.attendanceRadiusMeters)
+        : typeof existing.attendanceRadiusMeters === 'number'
+          ? existing.attendanceRadiusMeters
+          : DEFAULT_ATTENDANCE_RADIUS_METERS;
+
+    const rawMeetingLink =
+      typeof payload.meetingLink === 'string'
+        ? sanitizeText(payload.meetingLink, 400)
+        : (existing.meetingLink as string) || '';
+    const meetingLink = rawMeetingLink ? sanitizeSafeHttpUrl(rawMeetingLink) : null;
+    if (rawMeetingLink && !meetingLink) {
+      throw new HttpRouteError(
+        400,
+        'VALIDATION_ERROR',
+        'Enter a valid http:// or https:// WhatsApp joining link.'
+      );
+    }
+    const whatsappInstructions =
+      typeof payload.whatsappInstructions === 'string'
+        ? sanitizeText(payload.whatsappInstructions, 600)
+        : (existing.whatsappInstructions as string) || '';
+
+    if (attendanceType === 'physical' && !location) {
+      throw new HttpRouteError(
+        400,
+        'VALIDATION_ERROR',
+        'Enter the physical classroom location name.'
+      );
+    }
+
+    if (attendanceType === 'online' && !meetingLink) {
+      throw new HttpRouteError(
+        400,
+        'VALIDATION_ERROR',
+        'Provide a valid WhatsApp meeting or joining link for online classes.'
+      );
+    }
 
     const batch = db.batch();
     batch.set(
@@ -370,15 +802,76 @@ export async function handleTeacherClassMutation(
         title,
         description,
         trackId,
+        timezone: PROGRAMME_TIMEZONE,
+        scheduledDate,
+        startTime,
+        endTime,
+        attendanceOpensAt,
+        attendanceClosesAt,
         attendanceType,
         deliveryMode: attendanceType === 'online' ? 'virtual' : 'in_person',
-        location,
-        meetingLink,
-        locationOrLink: attendanceType === 'online' ? meetingLink : location,
+        ...(attendanceType === 'physical'
+          ? {
+              attendanceRadiusMeters,
+              location,
+              locationAddress,
+              ...(typeof latitude === 'number' && typeof longitude === 'number'
+                ? {
+                    latitude,
+                    longitude,
+                    ...(typeof locationAccuracyMeters === 'number'
+                      ? { locationAccuracyMeters }
+                      : {}),
+                    locationConfirmedAt: locationConfirmedAt || now,
+                  }
+                : {}),
+              locationOrLink: locationAddress
+                ? `${location} — ${locationAddress}`
+                : location,
+            }
+          : {
+              meetingPlatform: 'whatsapp' as const,
+              meetingLink: meetingLink ?? '',
+              whatsappInstructions,
+              locationOrLink: meetingLink ?? '',
+            }),
         updatedAt: now,
       },
       { merge: true }
     );
+
+    if (
+      attendanceType === 'physical' &&
+      payload.saveAsDefaultLocation === true &&
+      location
+    ) {
+      const settingsRef = db.collection('applicationSettings').doc('programme');
+      batch.set(
+        settingsRef,
+        {
+          id: 'programme',
+          programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+          physicalLocationName: location,
+          ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
+          defaultAttendanceRadiusMeters: attendanceRadiusMeters,
+          ...(typeof latitude === 'number' && typeof longitude === 'number'
+            ? {
+                physicalLatitude: latitude,
+                physicalLongitude: longitude,
+                ...(typeof locationAccuracyMeters === 'number'
+                  ? { physicalLocationAccuracyMeters: locationAccuracyMeters }
+                  : {}),
+                physicalLocationConfirmedAt: locationConfirmedAt || now,
+                physicalLocationConfirmedByUid: teacher.uid,
+              }
+            : {}),
+          updatedAt: now,
+          updatedByUid: teacher.uid,
+        },
+        { merge: true }
+      );
+    }
+
     const auditRef = db.collection('auditLogs').doc();
     batch.set(auditRef, {
       id: auditRef.id,
@@ -389,10 +882,36 @@ export async function handleTeacherClassMutation(
       timestamp: now,
     });
     await batch.commit();
+
+    const importantDetailsChanged =
+      scheduleChanged ||
+      attendanceOpensAt !== existing.attendanceOpensAt ||
+      attendanceClosesAt !== existing.attendanceClosesAt ||
+      attendanceType !== existing.attendanceType ||
+      location !== (existing.location || '') ||
+      (meetingLink ?? '') !== (existing.meetingLink || '');
+
+    const notificationsQueued =
+      importantDetailsChanged && existing.status !== 'cancelled'
+        ? await queueClassNotificationsForApprovedStudents({
+            db,
+            classId,
+            eventType: 'class_updated',
+            title: `Class Details Updated: ${title}`,
+            body: `${scheduledDate} · ${startTime}–${endTime} WAT (${
+              attendanceType === 'online' ? 'Online via WhatsApp' : location
+            }).`,
+            now,
+          })
+        : 0;
+
+    await pulseRealtimeScheduleState(rtdb, nowMs);
+
     return {
       classId,
       status: (existing.status as string) || 'scheduled',
       updatedAt: now,
+      notificationsQueued,
     };
   }
 
@@ -407,7 +926,7 @@ export async function handleCorrectAttendanceRecord(
   payload: { recordId?: unknown; reason?: unknown }
 ): Promise<{ recordId: string; status: 'present'; correctedAt: string }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db } = requireAdmin();
+  const { db, rtdb } = requireAdmin();
 
   const recordId = sanitizeText(payload.recordId, 128);
   const reason = sanitizeText(payload.reason, 400);
@@ -427,7 +946,8 @@ export async function handleCorrectAttendanceRecord(
     );
   }
 
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
 
   await db.runTransaction(async (tx) => {
     const recordRef = db.collection('attendance').doc(recordId);
@@ -446,7 +966,14 @@ export async function handleCorrectAttendanceRecord(
       throw new HttpRouteError(
         409,
         'ALREADY_EXCUSED',
-        'This attendance record is already marked Present (Excused).'
+        'This attendance record is already marked Present with an Excused tag.'
+      );
+    }
+    if (recordData.status !== 'absent') {
+      throw new HttpRouteError(
+        409,
+        'ALREADY_PRESENT',
+        'Only Absent attendance records can be corrected to Present (Excused).'
       );
     }
 
@@ -456,8 +983,12 @@ export async function handleCorrectAttendanceRecord(
         status: 'present',
         excusedCorrection: true,
         correctionReason: reason,
+        originalStatus: recordData.originalStatus || recordData.status || 'absent',
+        verificationMethod: 'teacher_excused',
         markedBy: 'teacher',
         teacherUid: teacher.uid,
+        correctedByUid: teacher.uid,
+        correctedByEmail: teacher.email,
         correctedAt: now,
       },
       { merge: true }
@@ -480,6 +1011,12 @@ export async function handleCorrectAttendanceRecord(
       timestamp: now,
     });
   });
+
+  try {
+    await rtdb.ref('liveState/attendanceUpdatedAt').set(nowMs);
+  } catch {
+    // Non-fatal RTDB update
+  }
 
   return { recordId, status: 'present', correctedAt: now };
 }
@@ -700,6 +1237,11 @@ export interface ProgrammePreferencesPayload {
   defaultAttendanceType?: 'physical' | 'online';
   physicalLocationName?: string;
   physicalLocationAddress?: string;
+  physicalLatitude?: number;
+  physicalLongitude?: number;
+  physicalLocationAccuracyMeters?: number;
+  physicalLocationConfirmedAt?: string;
+  defaultAttendanceRadiusMeters?: number;
   defaultAttendanceWindowMinutes?: number;
   supportContactEmail?: string;
 }
@@ -711,6 +1253,11 @@ export async function handleUpdateProgrammePreferences(
   defaultAttendanceType: 'physical' | 'online';
   physicalLocationName: string;
   physicalLocationAddress: string;
+  physicalLatitude?: number;
+  physicalLongitude?: number;
+  physicalLocationAccuracyMeters?: number;
+  physicalLocationConfirmedAt?: string;
+  defaultAttendanceRadiusMeters: number;
   defaultAttendanceWindowMinutes: number;
   supportContactEmail: string;
   updatedAt: string;
@@ -724,6 +1271,28 @@ export async function handleUpdateProgrammePreferences(
   const physicalLocationAddress = sanitizeText(
     payload.physicalLocationAddress,
     300
+  );
+  const physicalLatitude = parseOptionalCoordinate(
+    payload.physicalLatitude,
+    -90,
+    90
+  );
+  const physicalLongitude = parseOptionalCoordinate(
+    payload.physicalLongitude,
+    -180,
+    180
+  );
+  const physicalLocationAccuracyMeters =
+    typeof payload.physicalLocationAccuracyMeters === 'number' &&
+    Number.isFinite(payload.physicalLocationAccuracyMeters)
+      ? Math.max(0, Math.round(payload.physicalLocationAccuracyMeters))
+      : undefined;
+  const physicalLocationConfirmedAt = sanitizeText(
+    payload.physicalLocationConfirmedAt,
+    40
+  );
+  const defaultAttendanceRadiusMeters = normalizeRadiusMeters(
+    payload.defaultAttendanceRadiusMeters
   );
   const rawMinutes = Number(payload.defaultAttendanceWindowMinutes);
   const defaultAttendanceWindowMinutes = Number.isFinite(rawMinutes)
@@ -754,6 +1323,19 @@ export async function handleUpdateProgrammePreferences(
         defaultAttendanceType,
         physicalLocationName,
         physicalLocationAddress,
+        defaultAttendanceRadiusMeters,
+        ...(typeof physicalLatitude === 'number' &&
+        typeof physicalLongitude === 'number'
+          ? {
+              physicalLatitude,
+              physicalLongitude,
+              ...(typeof physicalLocationAccuracyMeters === 'number'
+                ? { physicalLocationAccuracyMeters }
+                : {}),
+              physicalLocationConfirmedAt: physicalLocationConfirmedAt || now,
+              physicalLocationConfirmedByUid: teacher.uid,
+            }
+          : {}),
         defaultAttendanceWindowMinutes,
         supportContactEmail,
         updatedAt: now,
@@ -768,7 +1350,7 @@ export async function handleUpdateProgrammePreferences(
       action: 'PROGRAMME_PREFERENCES_UPDATED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
-      targetLabel: `Default ${defaultAttendanceType} · ${defaultAttendanceWindowMinutes} min window`,
+      targetLabel: `Default ${defaultAttendanceType} · ${defaultAttendanceRadiusMeters}m radius · ${defaultAttendanceWindowMinutes} min window`,
       timestamp: now,
     });
   });
@@ -777,6 +1359,16 @@ export async function handleUpdateProgrammePreferences(
     defaultAttendanceType,
     physicalLocationName,
     physicalLocationAddress,
+    ...(typeof physicalLatitude === 'number' &&
+    typeof physicalLongitude === 'number'
+      ? {
+          physicalLatitude,
+          physicalLongitude,
+          physicalLocationAccuracyMeters,
+          physicalLocationConfirmedAt: physicalLocationConfirmedAt || now,
+        }
+      : {}),
+    defaultAttendanceRadiusMeters,
     defaultAttendanceWindowMinutes,
     supportContactEmail,
     updatedAt: now,

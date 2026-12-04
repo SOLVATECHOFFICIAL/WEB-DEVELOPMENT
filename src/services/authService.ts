@@ -11,6 +11,7 @@ import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
 import { normalizeEmail } from '../config/accessControl';
 import type { StudentAccountStatus, UserRole } from '../types/programme';
+import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
 
 export interface ResolvedAccountState {
@@ -40,8 +41,9 @@ function assertFirebaseInitialized() {
 export async function fetchTeacherSignupStatus(): Promise<TeacherSignupStatus> {
   try {
     const response = await fetch('/api/teacher/signup-status');
-    if (response.ok) {
-      return (await response.json()) as TeacherSignupStatus;
+    const parsed = await parseApiResponse<TeacherSignupStatus>(response);
+    if (parsed.ok && parsed.data) {
+      return parsed.data;
     }
   } catch {
     // Fallback to public Firestore visibility doc when backend route is unreachable
@@ -98,18 +100,18 @@ export async function updateTeacherSignupSetting(
     body: JSON.stringify({ teacherSignupEnabled }),
   });
 
-  if (!response.ok) {
-    const errorBody = (await response.json().catch(() => ({}))) as {
-      error?: string;
-      code?: string;
-    };
+  const parsed = await parseApiResponse<
+    TeacherSignupStatus & { updatedAt: string }
+  >(response);
+
+  if (!parsed.ok || !parsed.data) {
     throw new AuthDomainError(
-      errorBody.code || 'teacher-setting-update-failed',
-      errorBody.error || 'Failed to update teacher sign-up visibility.'
+      parsed.code || 'teacher-setting-update-failed',
+      parsed.error || 'Failed to update teacher sign-up visibility.'
     );
   }
 
-  return (await response.json()) as TeacherSignupStatus & { updatedAt: string };
+  return parsed.data;
 }
 
 export async function verifyTeacherAuthorization(
@@ -129,16 +131,17 @@ export async function verifyTeacherAuthorization(
       },
     });
 
-    if (response.ok) {
-      const payload = (await response.json()) as {
-        authorized?: boolean;
-        provisioned?: boolean;
-        role?: string;
-      };
+    const parsed = await parseApiResponse<{
+      authorized?: boolean;
+      provisioned?: boolean;
+      role?: string;
+    }>(response);
+
+    if (parsed.ok && parsed.data) {
       return (
-        payload.authorized === true &&
-        payload.provisioned === true &&
-        payload.role === 'TEACHER_ADMIN'
+        parsed.data.authorized === true &&
+        parsed.data.provisioned === true &&
+        parsed.data.role === 'TEACHER_ADMIN'
       );
     }
   } catch {
@@ -361,15 +364,12 @@ export async function signupTeacherWithGoogle(): Promise<ResolvedAccountState> {
       },
     });
 
-    if (!response.ok) {
-      const errorBody = (await response.json().catch(() => ({}))) as {
-        error?: string;
-        code?: string;
-      };
+    const parsed = await parseApiResponse<unknown>(response);
+    if (!parsed.ok) {
       await signOut(firebaseAuth);
       throw new AuthDomainError(
-        errorBody.code || 'teacher-provision-failed',
-        errorBody.error || 'Teacher Admin registration could not be completed.'
+        parsed.code || 'teacher-provision-failed',
+        parsed.error || 'Teacher Admin registration could not be completed.'
       );
     }
 

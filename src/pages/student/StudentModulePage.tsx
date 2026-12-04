@@ -4,6 +4,7 @@ import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNoti
 import { AlertBanner, LoadingState } from '../../components/ui';
 import { useAuth } from '../../context/authContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
+import { syncClosedClassAbsences } from '../../services/attendanceService';
 import { subscribeToLiveClassState } from '../../services/realtimeService';
 import {
   subscribeToProgrammeClasses,
@@ -120,6 +121,8 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     );
     const unsubLiveClass = subscribeToLiveClassState(setLiveClass);
 
+    void syncClosedClassAbsences().catch(() => undefined);
+
     return () => {
       unsubProfile();
       unsubClasses();
@@ -160,9 +163,13 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
           liveClass={liveClass}
         />
       ) : section === 'classes' ? (
-        <StudentClassesSection classes={classes} />
+        <StudentClassesSection classes={classes} attendance={attendance} />
       ) : section === 'attendance' ? (
-        <StudentAttendanceSection records={attendance} classes={classes} />
+        <StudentAttendanceSection
+          records={attendance}
+          classes={classes}
+          profile={profile}
+        />
       ) : section === 'announcements' ? (
         <StudentAnnouncementsSection announcements={announcements} />
       ) : section === 'notifications' ? (

@@ -9,6 +9,12 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  deduplicateAttendanceRecords,
+  getAttendanceWindowState,
+  isStudentEligibleForClass,
+} from '../../../shared/attendance';
+import { useTrustedNow } from '../../hooks/useTrustedNow';
+import {
   Button,
   DataTable,
   EmptyState,
@@ -48,6 +54,7 @@ export function TeacherReportsSection({
   attendance,
   loading,
 }: TeacherReportsSectionProps) {
+  const trustedNowMs = useTrustedNow();
   const [searchTerm, setSearchTerm] = useState('');
 
   const approvedStudents = useMemo(
@@ -55,32 +62,56 @@ export function TeacherReportsSection({
     [profiles]
   );
 
-  const heldClassesCount = useMemo(
+  const cancelledClassIds = useMemo(
     () =>
-      classes.filter((c) => c.status === 'completed' || c.held === true).length,
+      new Set(classes.filter((c) => c.status === 'cancelled').map((c) => c.id)),
     [classes]
   );
 
+  const cleanAttendance = useMemo(
+    () =>
+      deduplicateAttendanceRecords(attendance).filter(
+        (r) => !cancelledClassIds.has(r.classId)
+      ),
+    [attendance, cancelledClassIds]
+  );
+
+  const closedOrHeldClasses = useMemo(
+    () =>
+      classes.filter(
+        (c) =>
+          c.status !== 'cancelled' &&
+          (getAttendanceWindowState(c, trustedNowMs).state === 'closed' ||
+            c.status === 'completed' ||
+            c.held === true)
+      ),
+    [classes, trustedNowMs]
+  );
+
+  const heldClassesCount = closedOrHeldClasses.length;
+
   const overallStats = useMemo(() => {
-    const present = attendance.filter((r) => r.status === 'present').length;
-    const absent = attendance.filter((r) => r.status === 'absent').length;
+    const present = cleanAttendance.filter((r) => r.status === 'present').length;
+    const absent = cleanAttendance.filter((r) => r.status === 'absent').length;
     const total = present + absent;
     const rate = total > 0 ? Math.round((present / total) * 100) : 0;
     return { total, present, absent, rate };
-  }, [attendance]);
+  }, [cleanAttendance]);
 
   const studentRows = useMemo<StudentAttendanceSummaryRow[]>(() => {
     const countsByUid = new Map<
       string,
-      { present: number; absent: number; excused: number }
+      { present: number; absent: number; excused: number; classIds: Set<string> }
     >();
 
-    for (const record of attendance) {
+    for (const record of cleanAttendance) {
       const entry = countsByUid.get(record.studentUid) ?? {
         present: 0,
         absent: 0,
         excused: 0,
+        classIds: new Set<string>(),
       };
+      entry.classIds.add(record.classId);
       if (record.status === 'present') {
         entry.present += 1;
         if (record.excusedCorrection) entry.excused += 1;
@@ -95,8 +126,16 @@ export function TeacherReportsSection({
         present: 0,
         absent: 0,
         excused: 0,
+        classIds: new Set<string>(),
       };
-      const denom = Math.max(heldClassesCount, counts.present + counts.absent);
+
+      const eligibleIds = new Set<string>(counts.classIds);
+      for (const cls of closedOrHeldClasses) {
+        if (isStudentEligibleForClass(student, cls, trustedNowMs)) {
+          eligibleIds.add(cls.id);
+        }
+      }
+      const denom = eligibleIds.size;
       const rate =
         denom > 0 ? Math.min(100, Math.round((counts.present / denom) * 100)) : 0;
       return {
@@ -110,7 +149,7 @@ export function TeacherReportsSection({
         rate,
       };
     });
-  }, [approvedStudents, attendance, heldClassesCount]);
+  }, [approvedStudents, cleanAttendance, closedOrHeldClasses, trustedNowMs]);
 
   const filteredRows = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();

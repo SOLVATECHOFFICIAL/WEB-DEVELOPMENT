@@ -53,6 +53,12 @@ export function formatAuditActionLabel(action: string): string {
       return 'Class Cancelled';
     case 'ATTENDANCE_EXCUSED_CORRECTION':
       return 'Attendance Marked Excused';
+    case 'ONLINE_ATTENDANCE_CODE_GENERATED':
+      return 'Online Attendance Code Generated';
+    case 'ONLINE_ATTENDANCE_CODE_REVOKED':
+      return 'Online Attendance Code Revoked';
+    case 'AUTO_ABSENT_FINALIZED':
+      return 'Class Absences Finalized';
     case 'ANNOUNCEMENT_CREATED':
       return 'Announcement Drafted';
     case 'ANNOUNCEMENT_UPDATED':

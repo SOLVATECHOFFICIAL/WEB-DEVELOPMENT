@@ -15,7 +15,13 @@ import {
   StatGrid,
   StatusBadge,
 } from '../../components/ui';
+import { deduplicateAttendanceRecords } from '../../../shared/attendance';
 import { classifyClasses } from '../../services/studentService';
+import { useTrustedNow } from '../../hooks/useTrustedNow';
+import {
+  formatLagosDateDisplay,
+  resolveEffectiveClassStatus,
+} from '../../../shared/classSchedule';
 import type {
   AnnouncementRecord,
   ApplicationSettings,
@@ -61,9 +67,11 @@ export function TeacherOverviewSection({
     [profiles]
   );
 
+  const trustedNowMs = useTrustedNow();
+
   const { upcoming, todayClasses } = useMemo(
-    () => classifyClasses(classes),
-    [classes]
+    () => classifyClasses(classes, trustedNowMs),
+    [classes, trustedNowMs]
   );
 
   const upcomingAfterToday = useMemo(() => {
@@ -72,12 +80,18 @@ export function TeacherOverviewSection({
   }, [upcoming, todayClasses]);
 
   const attendanceStats = useMemo(() => {
-    const present = attendance.filter((r) => r.status === 'present').length;
-    const absent = attendance.filter((r) => r.status === 'absent').length;
+    const cancelledIds = new Set(
+      classes.filter((c) => c.status === 'cancelled').map((c) => c.id)
+    );
+    const valid = deduplicateAttendanceRecords(attendance).filter(
+      (r) => !cancelledIds.has(r.classId)
+    );
+    const present = valid.filter((r) => r.status === 'present').length;
+    const absent = valid.filter((r) => r.status === 'absent').length;
     const total = present + absent;
     const rate = total > 0 ? Math.round((present / total) * 100) : 0;
     return { present, absent, total, rate };
-  }, [attendance]);
+  }, [attendance, classes]);
 
   const profileLookup = useMemo(() => {
     const map = new Map<string, StudentProfile>();
@@ -190,6 +204,11 @@ export function TeacherOverviewSection({
                       ? 'Online'
                       : 'Physical';
 
+                  const effectiveStatus = resolveEffectiveClassStatus(
+                    item,
+                    trustedNowMs
+                  );
+
                   return (
                     <div
                       key={item.id}
@@ -200,17 +219,19 @@ export function TeacherOverviewSection({
                           {item.title}
                         </p>
                         <p className="mt-0.5 text-xs text-[#64748B] tabular-nums">
-                          {item.scheduledDate} · {item.startTime}–{item.endTime} ·{' '}
-                          {modeLabel}
+                          {formatLagosDateDisplay(item.scheduledDate)} · {item.startTime}–
+                          {item.endTime} WAT · {modeLabel}
                         </p>
                       </div>
                       <div className="flex items-center gap-2.5 shrink-0">
-                        {isToday ? (
+                        {effectiveStatus === 'in_progress' ? (
+                          <StatusBadge label="In Progress" tone="success" />
+                        ) : isToday ? (
                           <StatusBadge label="Today" tone="info" />
-                        ) : item.status === 'rescheduled' ? (
+                        ) : effectiveStatus === 'rescheduled' ? (
                           <StatusBadge label="Rescheduled" tone="warning" />
                         ) : (
-                          <StatusBadge label="Scheduled" tone="neutral" />
+                          <StatusBadge label="Upcoming" tone="neutral" />
                         )}
                       </div>
                     </div>

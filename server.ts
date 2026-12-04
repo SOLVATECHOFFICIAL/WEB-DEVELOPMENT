@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { getLagosNow, PROGRAMME_TIMEZONE } from './shared/classSchedule';
 import { verifyTeacherFromIdToken } from './server/teacherAuth';
 import {
   HttpRouteError,
@@ -31,6 +32,16 @@ import {
   type TeacherAnnouncementPayload,
   type TeacherClassPayload,
 } from './server/teacherDashboardHandlers';
+import {
+  finalizeClosedClassAbsences,
+  handleStudentOnlineAttendance,
+  handleStudentPhysicalAttendance,
+  handleSyncAttendanceEndpoint,
+  handleTeacherAttendanceCodeMutation,
+  type OnlineAttendancePayload,
+  type PhysicalAttendancePayload,
+  type TeacherAttendanceCodePayload,
+} from './server/attendanceHandlers';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -82,6 +93,17 @@ async function startServer() {
             : 'Teacher verification failed.',
       });
     }
+  });
+
+  app.get('/api/time', (_req, res) => {
+    const serverTimeMs = Date.now();
+    const lagos = getLagosNow(serverTimeMs);
+    res.status(200).json({
+      serverTimeMs,
+      timezone: PROGRAMME_TIMEZONE,
+      lagosDate: lagos.date,
+      lagosTime: lagos.time,
+    });
   });
 
   app.get('/api/registration/status', async (_req, res) => {
@@ -277,6 +299,75 @@ async function startServer() {
     }
   });
 
+  app.post('/api/teacher/attendance-codes', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleTeacherAttendanceCodeMutation(
+        idToken,
+        (req.body ?? {}) as TeacherAttendanceCodePayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/student/attendance/physical', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleStudentPhysicalAttendance(
+        idToken,
+        (req.body ?? {}) as PhysicalAttendancePayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/student/attendance/online', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleStudentOnlineAttendance(
+        idToken,
+        (req.body ?? {}) as OnlineAttendancePayload
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/attendance/sync', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleSyncAttendanceEndpoint(idToken);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
   app.post('/api/teacher/announcements', async (req, res) => {
     const idToken = extractBearerToken(req.headers.authorization);
     if (!idToken) {
@@ -313,6 +404,35 @@ async function startServer() {
     }
   });
 
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (req.path.startsWith('/api/')) {
+        if (err instanceof SyntaxError && 'body' in err) {
+          res.status(400).json({
+            error: 'Invalid JSON request payload.',
+            code: 'INVALID_JSON',
+          });
+          return;
+        }
+        sendRouteError(res, err);
+        return;
+      }
+      next(err);
+    }
+  );
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({
+      error: 'API route not found or method not supported.',
+      code: 'API_ROUTE_NOT_FOUND',
+    });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -330,6 +450,12 @@ async function startServer() {
   app.listen(PORT, HOST, () => {
     console.log(`WEBDEV server listening on http://${HOST}:${PORT}`);
   });
+
+  // Trusted background processor for automatic Absent generation & live session state
+  void finalizeClosedClassAbsences().catch(() => undefined);
+  setInterval(() => {
+    void finalizeClosedClassAbsences().catch(() => undefined);
+  }, 30_000);
 }
 
 startServer();
