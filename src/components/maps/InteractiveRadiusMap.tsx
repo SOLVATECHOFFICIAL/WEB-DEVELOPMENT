@@ -20,6 +20,7 @@ interface InteractiveRadiusMapProps {
   secondaryPoint?: MapSecondaryPoint | null;
   showRadiusLine?: boolean;
   interactive?: boolean;
+  defaultBaseLayer?: BaseMapLayer;
   onChangeLocation?: (latitude: number, longitude: number) => void;
   heightClassName?: string;
 }
@@ -110,13 +111,13 @@ function createPillLabelIcon(text: string, tone: 'blue' | 'green' | 'red'): L.Di
     tone === 'green' ? '#16A34A' : tone === 'red' ? '#DC2626' : '#102A43';
   return L.divIcon({
     className: 'webdev-map-distance-pill',
-    iconSize: [86, 22],
-    iconAnchor: [43, 11],
+    iconSize: [112, 22],
+    iconAnchor: [56, 11],
     html: `<div style="
       display:inline-flex;
       align-items:center;
       justify-content:center;
-      min-width:54px;
+      min-width:60px;
       height:22px;
       padding:0 8px;
       border-radius:6px;
@@ -149,6 +150,22 @@ function createEdgeDotIcon(): L.DivIcon {
   });
 }
 
+function createEntryEdgeDotIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'webdev-map-entry-dot',
+    iconSize: [14, 14],
+    iconAnchor: [7, 7],
+    html: `<div style="
+      width:14px;
+      height:14px;
+      border-radius:9999px;
+      background:#DC2626;
+      border:2.5px solid #FFFFFF;
+      box-shadow:0 1px 5px rgba(16,42,67,0.4);
+    "></div>`,
+  });
+}
+
 export function InteractiveRadiusMap({
   latitude,
   longitude,
@@ -157,6 +174,7 @@ export function InteractiveRadiusMap({
   secondaryPoint = null,
   showRadiusLine = true,
   interactive = false,
+  defaultBaseLayer = 'street',
   onChangeLocation,
   heightClassName = 'h-56 sm:h-64',
 }: InteractiveRadiusMapProps) {
@@ -173,6 +191,8 @@ export function InteractiveRadiusMap({
   const secondaryMarkerRef = useRef<L.Marker | null>(null);
   const secondaryAccuracyRef = useRef<L.Circle | null>(null);
   const distanceLineRef = useRef<L.Polyline | null>(null);
+  const innerGuideLineRef = useRef<L.Polyline | null>(null);
+  const entryEdgeMarkerRef = useRef<L.Marker | null>(null);
   const distanceLabelRef = useRef<L.Marker | null>(null);
 
   const streetLayerRef = useRef<L.TileLayer | null>(null);
@@ -183,7 +203,7 @@ export function InteractiveRadiusMap({
   const showRadiusLineRef = useRef(showRadiusLine);
   const radiusRef = useRef(radiusMeters);
 
-  const [baseLayer, setBaseLayer] = useState<BaseMapLayer>('street');
+  const [baseLayer, setBaseLayer] = useState<BaseMapLayer>(defaultBaseLayer);
 
   useEffect(() => {
     onChangeRef.current = onChangeLocation;
@@ -234,23 +254,25 @@ export function InteractiveRadiusMap({
     const secMarker = secondaryMarkerRef.current;
     const secAcc = secondaryAccuracyRef.current;
     const distLine = distanceLineRef.current;
+    const innerGuide = innerGuideLineRef.current;
+    const entryEdgeDot = entryEdgeMarkerRef.current;
     const distLabel = distanceLabelRef.current;
 
-    if (secMarker && secAcc && distLine && distLabel) {
+    if (secMarker && secAcc && distLine && innerGuide && entryEdgeDot && distLabel) {
       if (
         secPoint &&
         Number.isFinite(secPoint.latitude) &&
         Number.isFinite(secPoint.longitude)
       ) {
-        const dist = Math.round(
-          calculateDistanceMeters(
-            centerLat,
-            centerLng,
-            secPoint.latitude,
-            secPoint.longitude
-          )
+        const rawDist = calculateDistanceMeters(
+          centerLat,
+          centerLng,
+          secPoint.latitude,
+          secPoint.longitude
         );
+        const dist = Math.round(rawDist);
         const isInside = dist <= currentRadius;
+        const metersOutside = Math.max(0, dist - currentRadius);
         const lineColor = isInside ? '#16A34A' : '#DC2626';
 
         secMarker.setLatLng([secPoint.latitude, secPoint.longitude]);
@@ -270,26 +292,66 @@ export function InteractiveRadiusMap({
           map.removeLayer(secAcc);
         }
 
-        distLine.setLatLngs([
-          [centerLat, centerLng],
-          [secPoint.latitude, secPoint.longitude],
-        ]);
-        distLine.setStyle({ color: lineColor });
-        if (!map.hasLayer(distLine)) distLine.addTo(map);
+        if (!isInside && rawDist > 0) {
+          const fractionToCircleEdge = Math.min(1, currentRadius / rawDist);
+          const edgeLat =
+            centerLat + (secPoint.latitude - centerLat) * fractionToCircleEdge;
+          const edgeLng =
+            centerLng + (secPoint.longitude - centerLng) * fractionToCircleEdge;
 
-        const lineMid: [number, number] = [
-          (centerLat + secPoint.latitude) / 2,
-          (centerLng + secPoint.longitude) / 2,
-        ];
-        distLabel.setLatLng(lineMid);
-        distLabel.setIcon(
-          createPillLabelIcon(`${dist} m away`, isInside ? 'green' : 'red')
-        );
-        if (!map.hasLayer(distLabel)) distLabel.addTo(map);
+          // Highlight the exact path from the student's spot straight to the circle edge
+          distLine.setLatLngs([
+            [secPoint.latitude, secPoint.longitude],
+            [edgeLat, edgeLng],
+          ]);
+          distLine.setStyle({ color: '#DC2626', weight: 3.5 });
+          if (!map.hasLayer(distLine)) distLine.addTo(map);
+
+          innerGuide.setLatLngs([
+            [edgeLat, edgeLng],
+            [centerLat, centerLng],
+          ]);
+          if (!map.hasLayer(innerGuide)) innerGuide.addTo(map);
+
+          entryEdgeDot.setLatLng([edgeLat, edgeLng]);
+          if (!map.hasLayer(entryEdgeDot)) entryEdgeDot.addTo(map);
+
+          const outsideMid: [number, number] = [
+            (edgeLat + secPoint.latitude) / 2,
+            (edgeLng + secPoint.longitude) / 2,
+          ];
+          distLabel.setLatLng(outsideMid);
+          distLabel.setIcon(
+            createPillLabelIcon(`${metersOutside} m outside`, 'red')
+          );
+          if (!map.hasLayer(distLabel)) distLabel.addTo(map);
+        } else {
+          if (map.hasLayer(innerGuide)) map.removeLayer(innerGuide);
+          if (map.hasLayer(entryEdgeDot)) map.removeLayer(entryEdgeDot);
+
+          distLine.setLatLngs([
+            [centerLat, centerLng],
+            [secPoint.latitude, secPoint.longitude],
+          ]);
+          distLine.setStyle({ color: '#16A34A', weight: 3 });
+          if (!map.hasLayer(distLine)) distLine.addTo(map);
+
+          const lineMid: [number, number] = [
+            (centerLat + secPoint.latitude) / 2,
+            (centerLng + secPoint.longitude) / 2,
+          ];
+          distLabel.setLatLng(lineMid);
+          distLabel.setIcon(
+            createPillLabelIcon(`Inside (${dist} m)`, 'green')
+          );
+          if (!map.hasLayer(distLabel)) distLabel.addTo(map);
+        }
       } else {
         if (map.hasLayer(secMarker)) map.removeLayer(secMarker);
         if (map.hasLayer(secAcc)) map.removeLayer(secAcc);
         if (map.hasLayer(distLine)) map.removeLayer(distLine);
+        if (map.hasLayer(innerGuide)) map.removeLayer(innerGuide);
+        if (map.hasLayer(entryEdgeDot)) map.removeLayer(entryEdgeDot);
         if (map.hasLayer(distLabel)) map.removeLayer(distLabel);
       }
     }
@@ -327,7 +389,11 @@ export function InteractiveRadiusMap({
       }
     );
 
-    streetLayer.addTo(map);
+    if (baseLayer === 'satellite') {
+      satelliteLayer.addTo(map);
+    } else {
+      streetLayer.addTo(map);
+    }
     L.control.scale({ metric: true, imperial: false, position: 'bottomleft' }).addTo(map);
 
     const circle = L.circle([latitude, longitude], {
@@ -387,8 +453,18 @@ export function InteractiveRadiusMap({
       weight: 3,
       interactive: false,
     });
+    const innerGuideLine = L.polyline([], {
+      color: '#94A3B8',
+      weight: 1.8,
+      dashArray: '4 4',
+      interactive: false,
+    });
+    const entryEdgeMarker = L.marker([latitude, longitude], {
+      icon: createEntryEdgeDotIcon(),
+      interactive: false,
+    });
     const distanceLabel = L.marker([latitude, longitude], {
-      icon: createPillLabelIcon('0 m away', 'green'),
+      icon: createPillLabelIcon('0 m outside', 'green'),
       interactive: false,
     });
 
@@ -407,6 +483,8 @@ export function InteractiveRadiusMap({
     secondaryMarkerRef.current = secondaryMarker;
     secondaryAccuracyRef.current = secondaryAccuracy;
     distanceLineRef.current = distanceLine;
+    innerGuideLineRef.current = innerGuideLine;
+    entryEdgeMarkerRef.current = entryEdgeMarker;
     distanceLabelRef.current = distanceLabel;
     streetLayerRef.current = streetLayer;
     satelliteLayerRef.current = satelliteLayer;
@@ -504,6 +582,8 @@ export function InteractiveRadiusMap({
       secondaryMarkerRef.current = null;
       secondaryAccuracyRef.current = null;
       distanceLineRef.current = null;
+      innerGuideLineRef.current = null;
+      entryEdgeMarkerRef.current = null;
       distanceLabelRef.current = null;
       streetLayerRef.current = null;
       satelliteLayerRef.current = null;
@@ -627,7 +707,9 @@ export function InteractiveRadiusMap({
                 : 'bg-[#DC2626]'
             }`}
           >
-            {measuredDistanceMeters} m / {radiusMeters} m max
+            {measuredDistanceMeters <= radiusMeters
+              ? `Inside circle (${measuredDistanceMeters} / ${radiusMeters} m)`
+              : `${measuredDistanceMeters - radiusMeters} m outside (${measuredDistanceMeters} / ${radiusMeters} m)`}
           </span>
         ) : null}
       </div>

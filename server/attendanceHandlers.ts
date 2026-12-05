@@ -197,6 +197,7 @@ export interface PhysicalAttendancePayload {
   longitude?: unknown;
   accuracyMeters?: unknown;
   sampledAtMs?: unknown;
+  sampleCount?: unknown;
 }
 
 export async function handleStudentPhysicalAttendance(
@@ -239,11 +240,17 @@ export async function handleStudentPhysicalAttendance(
     );
   }
 
-  if (!Number.isFinite(accuracyMeters) || accuracyMeters < 0) {
+  const sampleCountRaw = Number(payload.sampleCount);
+  const gpsSampleCount =
+    Number.isInteger(sampleCountRaw) && sampleCountRaw >= 1 && sampleCountRaw <= 50
+      ? sampleCountRaw
+      : 1;
+
+  if (!Number.isFinite(accuracyMeters) || accuracyMeters <= 0) {
     throw new HttpRouteError(
       400,
       'INVALID_GPS_ACCURACY',
-      'Location accuracy reading is unavailable. Please retry in an area with better GPS reception.'
+      'Valid GPS accuracy reading is required. Enable device GPS and retry.'
     );
   }
 
@@ -255,7 +262,7 @@ export async function handleStudentPhysicalAttendance(
     throw new HttpRouteError(
       400,
       'STALE_LOCATION',
-      'Your GPS reading expired before submission. Tap "Mark Attendance" to capture a fresh location reading.'
+      'Your GPS reading expired before submission. Tap "Mark Attendance" to capture a fresh GPS reading.'
     );
   }
 
@@ -263,7 +270,7 @@ export async function handleStudentPhysicalAttendance(
     throw new HttpRouteError(
       400,
       'INSUFFICIENT_GPS_ACCURACY',
-      `Location accuracy (${Math.round(accuracyMeters)}m) is not precise enough. Move to an area with better GPS reception and try again.`
+      `Location accuracy (±${Math.round(accuracyMeters)}m) is too coarse (likely Wi-Fi/IP rather than real GPS). Turn on phone GPS outdoors or near a window and retry.`
     );
   }
 
@@ -391,14 +398,11 @@ export async function handleStudentPhysicalAttendance(
     const roundedDistance = Math.round(measuredDistance);
 
     if (measuredDistance > permittedRadius) {
-      const accuracyHint =
-        accuracyMeters > 150
-          ? ` Your device location spread is currently ±${Math.round(accuracyMeters)}m — move closer inside the ${permittedRadius}m zone or retry outdoors with GPS enabled.`
-          : '';
+      const metersOutside = Math.max(1, roundedDistance - permittedRadius);
       throw new HttpRouteError(
         403,
         'OUTSIDE_CLASSROOM_RADIUS',
-        `You appear to be ${roundedDistance}m away from the classroom, outside the ${permittedRadius}m attendance radius.${accuracyHint}`
+        `You are ${metersOutside}m outside the circle (${roundedDistance}m from center pin, max ${permittedRadius}m). Move inside the circle in Preview first.`
       );
     }
 
@@ -415,6 +419,7 @@ export async function handleStudentPhysicalAttendance(
       verificationMethod: 'gps',
       distanceMeters: roundedDistance,
       accuracyMeters: Math.round(accuracyMeters),
+      gpsSampleCount,
       permittedRadiusMeters: permittedRadius,
       markedAt: nowIso,
       markedBy: 'student_checkin',

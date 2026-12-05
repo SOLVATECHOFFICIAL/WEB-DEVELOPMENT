@@ -568,9 +568,8 @@ export function StudentClassesSection({
                 <span className="font-semibold text-[#102A43]">
                   Checking your classroom distance:
                 </span>{' '}
-                Tap <span className="font-semibold">Preview Location</span> to see the circle and tap{' '}
-                <span className="font-semibold">Refresh GPS</span> as you walk closer (Preview never marks attendance). Once inside the circle, tap{' '}
-                <span className="font-semibold">Cancel Preview</span> and then{' '}
+                Tap <span className="font-semibold">Preview Location</span> to see the blue circle and how many metres outside you are, then tap{' '}
+                <span className="font-semibold">Refresh Location</span> as you move closer (Preview never marks attendance). Once inside the circle, close Preview and tap{' '}
                 <span className="font-semibold">Mark Attendance</span>.
               </p>
             </div>

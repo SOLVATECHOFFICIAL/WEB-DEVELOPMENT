@@ -5,8 +5,68 @@ import {
 } from './classSchedule.js';
 
 export const DEFAULT_PHYSICAL_RADIUS_METERS = DEFAULT_ATTENDANCE_RADIUS_METERS;
-export const MAX_STUDENT_GPS_ACCURACY_METERS = 3000;
-export const MAX_GPS_READING_AGE_MS = 45_000;
+export const MAX_STUDENT_GPS_ACCURACY_METERS = 65;
+export const IDEAL_GPS_ACCURACY_METERS = 30;
+export const MAX_GPS_READING_AGE_MS = 20_000;
+
+export interface GpsReadingSample {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  timestamp: number;
+}
+
+export interface AggregatedGpsSample extends GpsReadingSample {
+  sampleCount: number;
+}
+
+export function aggregateGpsSamples(
+  samples: GpsReadingSample[]
+): AggregatedGpsSample | null {
+  const valid = samples.filter(
+    (s) =>
+      Number.isFinite(s.latitude) &&
+      Number.isFinite(s.longitude) &&
+      Number.isFinite(s.accuracy) &&
+      s.accuracy > 0 &&
+      s.latitude >= -90 &&
+      s.latitude <= 90 &&
+      s.longitude >= -180 &&
+      s.longitude <= 180 &&
+      !(s.latitude === 0 && s.longitude === 0)
+  );
+  if (valid.length === 0) return null;
+
+  let minAccuracy = Infinity;
+  let latestTimestamp = 0;
+  for (const s of valid) {
+    if (s.accuracy < minAccuracy) minAccuracy = s.accuracy;
+    if (s.timestamp > latestTimestamp) latestTimestamp = s.timestamp;
+  }
+
+  // Keep only the sharpest cluster of readings so coarse network fixes never pull down true GPS.
+  const clusterLimit = Math.max(minAccuracy * 2.2, minAccuracy + 15);
+  const sharpest = valid.filter((s) => s.accuracy <= clusterLimit);
+
+  let weightSum = 0;
+  let latSum = 0;
+  let lngSum = 0;
+  for (const s of sharpest) {
+    const clampedAcc = Math.max(3, s.accuracy);
+    const weight = 1 / (clampedAcc * clampedAcc);
+    weightSum += weight;
+    latSum += s.latitude * weight;
+    lngSum += s.longitude * weight;
+  }
+
+  return {
+    latitude: latSum / weightSum,
+    longitude: lngSum / weightSum,
+    accuracy: Math.max(1, Math.round(minAccuracy)),
+    timestamp: latestTimestamp || Date.now(),
+    sampleCount: sharpest.length,
+  };
+}
 
 export const ONLINE_CODE_LENGTH = 12;
 export const ONLINE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

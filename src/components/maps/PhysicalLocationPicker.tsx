@@ -7,6 +7,10 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
+import {
+  aggregateGpsSamples,
+  type GpsReadingSample,
+} from '../../../shared/attendance';
 import { DEFAULT_ATTENDANCE_RADIUS_METERS } from '../../../shared/classSchedule';
 import { AlertBanner, Button, Modal, StatusBadge, WebdevMarkLoader } from '../ui';
 import {
@@ -43,9 +47,8 @@ interface PlaceSearchResult {
   longitude: number;
 }
 
-const SAMPLE_DURATION_MS = 4000;
-const HIGH_PRECISION_THRESHOLD_METERS = 25;
-const SUFFICIENT_ACCURACY_METERS = 50;
+const SAMPLE_DURATION_MS = 4500;
+const SUFFICIENT_ACCURACY_METERS = 25;
 const FALLBACK_LAT = 9.0765;
 const FALLBACK_LNG = 7.3986;
 
@@ -188,11 +191,7 @@ export function PhysicalLocationPicker({
     setSampling(true);
     setSamplingProgress(6);
 
-    const readings: Array<{
-      latitude: number;
-      longitude: number;
-      accuracy: number;
-    }> = [];
+    const readings: GpsReadingSample[] = [];
     let lastGeoError: GeolocationPositionError | null = null;
     const startedAt = performance.now();
 
@@ -211,59 +210,27 @@ export function PhysicalLocationPicker({
       setSampling(false);
       setSamplingProgress(100);
 
-      if (readings.length === 0) {
+      const aggregated = aggregateGpsSamples(readings);
+      if (!aggregated) {
         setGeoError(
           lastGeoError
             ? mapGeolocationError(lastGeoError)
-            : 'No GPS readings received within 4 seconds. Move near a window, search your venue above, or tap the map directly.'
+            : 'No GPS readings received. Move outdoors or near a window, search your venue above, or place the pin in Satellite view.'
         );
         return;
       }
 
-      const highPrecision = readings.filter(
-        (r) => r.accuracy <= HIGH_PRECISION_THRESHOLD_METERS
-      );
-
-      let chosenLat: number;
-      let chosenLng: number;
-      let chosenAccuracy: number;
-
-      if (highPrecision.length >= 2) {
-        let weightSum = 0;
-        let latSum = 0;
-        let lngSum = 0;
-        let minAcc = Infinity;
-        for (const r of highPrecision) {
-          const safeAcc = Math.max(3, r.accuracy);
-          const weight = 1 / (safeAcc * safeAcc);
-          weightSum += weight;
-          latSum += r.latitude * weight;
-          lngSum += r.longitude * weight;
-          if (r.accuracy < minAcc) minAcc = r.accuracy;
-        }
-        chosenLat = latSum / weightSum;
-        chosenLng = lngSum / weightSum;
-        chosenAccuracy = Math.round(minAcc);
-      } else {
-        const best = readings.reduce((prev, curr) =>
-          curr.accuracy < prev.accuracy ? curr : prev
-        );
-        chosenLat = best.latitude;
-        chosenLng = best.longitude;
-        chosenAccuracy = Math.round(best.accuracy);
-      }
-
-      setDraftLat(chosenLat);
-      setDraftLng(chosenLng);
+      setDraftLat(aggregated.latitude);
+      setDraftLng(aggregated.longitude);
       setDraftHasPin(true);
-      setDraftAccuracy(chosenAccuracy);
+      setDraftAccuracy(aggregated.accuracy);
       setMeasuredGpsPoint({
-        latitude: chosenLat,
-        longitude: chosenLng,
-        accuracyMeters: chosenAccuracy,
+        latitude: aggregated.latitude,
+        longitude: aggregated.longitude,
+        accuracyMeters: aggregated.accuracy,
         label: 'Your GPS position',
       });
-      setSampleCount(readings.length);
+      setSampleCount(aggregated.sampleCount);
       setManualAdjusted(false);
     };
 
@@ -271,14 +238,20 @@ export function PhysicalLocationPicker({
       (position) => {
         const accuracy =
           typeof position.coords.accuracy === 'number' &&
-          Number.isFinite(position.coords.accuracy)
+          Number.isFinite(position.coords.accuracy) &&
+          position.coords.accuracy > 0
             ? position.coords.accuracy
-            : 100;
+            : 150;
         readings.push({
           latitude: position.coords.latitude,
           longitude: position.coords.longitude,
           accuracy,
+          timestamp: Date.now(),
         });
+        const sharpCount = readings.filter((r) => r.accuracy <= 15).length;
+        if (sharpCount >= 3) {
+          finalizeSampling();
+        }
       },
       (err) => {
         lastGeoError = err;
@@ -617,7 +590,8 @@ export function PhysicalLocationPicker({
           {accuracyInsufficient ? (
             <AlertBanner
               tone="warning"
-              message={`GPS spread is ±${Math.round(draftAccuracy!)} m. Switch to Satellite and drag the blue pin directly onto your room or courtyard spot.`}
+              title="Coarse Wi-Fi / Network Location Detected"
+              message={`Your browser reported ±${Math.round(draftAccuracy!)} m spread (often 50–300 m off on laptops or indoors). Drag the blue pin directly onto your exact classroom roof in Satellite view so all students and browsers match the same spot.`}
             />
           ) : null}
 
@@ -630,6 +604,7 @@ export function PhysicalLocationPicker({
               secondaryPoint={showOffsetLine ? measuredGpsPoint : null}
               showRadiusLine
               interactive
+              defaultBaseLayer="satellite"
               onChangeLocation={(lat, lng) => {
                 setDraftLat(lat);
                 setDraftLng(lng);
@@ -641,7 +616,7 @@ export function PhysicalLocationPicker({
           </div>
 
           <p className="text-[11px] leading-relaxed text-[#64748B]">
-            Switch to <strong>Satellite</strong> in the top-right corner of the map to clearly see buildings and walkways, then drag the pin to the exact door or spot.
+            <strong>Best accuracy tip:</strong> Satellite view shows actual buildings and doors. Drag the pin onto the exact classroom spot (or paste coordinates from Google Maps on your phone) rather than trusting a laptop Wi-Fi guess.
           </p>
         </div>
       </Modal>

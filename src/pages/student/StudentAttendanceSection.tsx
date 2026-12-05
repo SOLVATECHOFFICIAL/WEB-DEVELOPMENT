@@ -538,7 +538,7 @@ export function StudentAttendanceSection({
 
       <SectionCard
         title="Today's Attendance"
-        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Preview Location only lets you check your distance (never marks attendance)—cancel preview and tap Mark Attendance once inside the circle.`}
+        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Preview Location shows the circle and your live distance (never marks attendance)—close preview and tap Mark Attendance once inside the circle.`}
       >
         {todaysClasses.length === 0 ? (
           <p className="text-xs text-[#64748B]">

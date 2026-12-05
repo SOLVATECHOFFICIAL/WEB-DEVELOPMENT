@@ -48,6 +48,7 @@ export async function submitPhysicalAttendance(params: {
   longitude: number;
   accuracyMeters: number;
   sampledAtMs: number;
+  sampleCount?: number;
 }): Promise<{
   recordId: string;
   classId: string;
