@@ -21,8 +21,6 @@ export class HttpRouteError extends Error {
   }
 }
 
-const FIREBASE_PROJECT_ID = getResolvedServerProjectId();
-
 function requireAdmin() {
   const admin = getAdminServices();
   if (!admin) {
@@ -64,11 +62,13 @@ export async function handleGetRegistrationStatus(): Promise<{
     return { registrationOpen, adminConfigured: true };
   }
 
-  try {
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID
-    )}/databases/(default)/documents/applicationSettings/programme`;
-    const res = await fetch(url);
+  const projectId = getResolvedServerProjectId();
+  if (projectId) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/(default)/documents/applicationSettings/programme`;
+      const res = await fetch(url);
     if (res.ok) {
       const data = (await res.json()) as {
         fields?: { registrationOpen?: { booleanValue?: boolean } };
@@ -79,8 +79,9 @@ export async function handleGetRegistrationStatus(): Promise<{
         adminConfigured: false,
       };
     }
-  } catch {
-    // Default open indicator when document is absent before setup
+    } catch {
+      // Default open indicator when document is absent before setup
+    }
   }
 
   return { registrationOpen: true, adminConfigured: false };

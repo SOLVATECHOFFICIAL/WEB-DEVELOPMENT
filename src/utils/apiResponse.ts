@@ -47,17 +47,38 @@ export async function parseApiResponse<T>(
   }
 
   if (isJson && parsed && typeof parsed === 'object') {
-    const body = parsed as { error?: unknown; code?: unknown };
+    const body = parsed as {
+      error?: unknown;
+      message?: unknown;
+      errorMessage?: unknown;
+      code?: unknown;
+    };
+    if (typeof body.errorMessage === 'string' && !body.error) {
+      console.warn('[WEBDEV API Error]', response.status, body.errorMessage);
+      return {
+        ok: false,
+        status: response.status,
+        isJson: true,
+        data: null,
+        code: 'API_UNAVAILABLE',
+        error: 'This service is temporarily unavailable. Please try again later.',
+      };
+    }
+
+    const message =
+      typeof body.error === 'string' && body.error.trim().length > 0
+        ? body.error
+        : typeof body.message === 'string' && body.message.trim().length > 0
+          ? body.message
+          : 'Unable to complete the requested action.';
+
     return {
       ok: false,
       status: response.status,
       isJson: true,
       data: null,
       code: typeof body.code === 'string' ? body.code : 'request-failed',
-      error:
-        typeof body.error === 'string'
-          ? body.error
-          : 'Unable to complete the requested action.',
+      error: message,
     };
   }
 

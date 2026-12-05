@@ -53,14 +53,14 @@ export function resolveAuthorizedTeacherEmails(
   maxAccounts = 3
 ): string[] {
   const envEmails = normalizeConfigString(envRaw)
-    .split(',')
+    .split(/[\s,;]+/)
     .map((entry) => entry.trim().toLowerCase())
     .filter((entry) => entry.length > 0 && entry.includes('@'));
 
   const repoEmails = normalizeConfigString(
     GITHUB_REPO_SERVER_CONFIG.AUTHORIZED_TEACHER_EMAILS
   )
-    .split(',')
+    .split(/[\s,;]+/)
     .map((entry) => entry.trim().toLowerCase())
     .filter((entry) => entry.length > 0 && entry.includes('@'));
 

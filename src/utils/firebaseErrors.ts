@@ -55,10 +55,32 @@ export function getReadableAuthError(error: unknown): string {
         return 'Sign-in is not enabled for this domain yet. Add this domain to Authorized domains in Firebase Authentication.';
       case 'auth/operation-not-allowed':
         return 'This sign-in method is not enabled in Firebase Authentication.';
+      case 'auth/internal-error':
+        return 'Google sign-in could not complete in this browser. Allow popups and try again.';
+      case 'auth/invalid-api-key':
+        return 'Authentication setup is invalid. Contact the site administrator.';
+      case 'auth/app-not-authorized':
+        return 'This web app is not authorized for sign-in yet. Check Authorized domains in Firebase Authentication.';
+      case 'auth/web-storage-unsupported':
+        return 'Browser storage or cookies are blocked. Enable site storage and try again.';
+      case 'auth/account-exists-with-different-credential':
+        return 'This Gmail account is already registered with email and password. Use Student Sign In instead.';
+      case 'auth/credential-already-in-use':
+        return 'This Google account is already linked to another account.';
+      case 'auth/admin-restricted-operation':
+        return 'This account operation is restricted.';
+      case 'auth/operation-not-supported-in-this-environment':
+        return 'Sign-in is not supported in this browser window. Open the site directly and try again.';
       case 'auth/requires-recent-login':
         return 'Please sign in again to continue.';
       case 'permission-denied':
         return 'You do not have permission to perform this action.';
+      case 'failed-precondition':
+        return 'This action cannot be completed right now. Refresh the page and try again.';
+      case 'not-found':
+        return 'The requested record was not found.';
+      case 'already-exists':
+        return 'This record already exists.';
       case 'unavailable':
         return 'Unable to connect right now. Check your connection and try again.';
       default:

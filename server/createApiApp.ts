@@ -12,6 +12,8 @@ import {
 } from './registrationHandlers.js';
 import {
   handleGetTeacherSignupStatus,
+  handleListTeacherAdmins,
+  handleMutateTeacherAdmin,
   handleProvisionTeacher,
   handleUpdateTeacherSignupSetting,
 } from './teacherHandlers.js';
@@ -75,6 +77,50 @@ export function createApiApp(): express.Express {
   const jsonParser = express.json();
 
   app.use((req, res, next) => {
+    if (Buffer.isBuffer(req.body)) {
+      const contentType = (req.headers['content-type'] || '').toLowerCase();
+      const raw = req.body.toString('utf8').trim();
+      if (
+        raw.length > 0 &&
+        (contentType.includes('application/json') ||
+          raw.startsWith('{') ||
+          raw.startsWith('['))
+      ) {
+        try {
+          req.body = JSON.parse(raw);
+        } catch {
+          res.status(400).json({
+            error: 'Invalid JSON request payload.',
+            code: 'INVALID_JSON',
+          });
+          return;
+        }
+      } else if (raw.length === 0) {
+        req.body = {};
+      }
+      next();
+      return;
+    }
+
+    if (typeof req.body === 'string') {
+      const raw = req.body.trim();
+      if (raw.startsWith('{') || raw.startsWith('[')) {
+        try {
+          req.body = JSON.parse(raw);
+        } catch {
+          res.status(400).json({
+            error: 'Invalid JSON request payload.',
+            code: 'INVALID_JSON',
+          });
+          return;
+        }
+      } else if (raw.length === 0) {
+        req.body = {};
+      }
+      next();
+      return;
+    }
+
     if (req.body !== undefined) {
       next();
       return;
@@ -251,6 +297,39 @@ export function createApiApp(): express.Express {
       const result = await handleUpdateTeacherSignupSetting(
         idToken,
         teacherSignupEnabled
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.get('/api/teacher/admins', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleListTeacherAdmins(idToken);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/admins', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleMutateTeacherAdmin(
+        idToken,
+        (req.body ?? {}) as { action?: unknown; email?: unknown }
       );
       res.status(200).json(result);
     } catch (error) {

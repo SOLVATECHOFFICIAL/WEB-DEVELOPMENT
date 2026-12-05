@@ -6,12 +6,11 @@ import { HttpRouteError } from './registrationHandlers.js';
 import { getResolvedServerProjectId } from './repoServerConfig.js';
 import {
   MAX_TEACHER_ACCOUNTS,
+  getConfiguredTeacherEmails,
   isEmailAllowlisted,
   verifyFirebaseUserFromIdToken,
   verifyTeacherFromIdToken,
 } from './teacherAuth.js';
-
-const FIREBASE_PROJECT_ID = getResolvedServerProjectId();
 
 function requireAdmin() {
   const admin = getAdminServices();
@@ -36,16 +35,15 @@ export interface TeacherSignupStatusResponse {
 export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatusResponse> {
   const admin = getAdminServices();
   if (admin) {
-    const [settingsSnap, teacherProfilesSnap, counterSnap] = await Promise.all([
+    const [settingsSnap, teacherProfilesSnap] = await Promise.all([
       admin.db.collection('applicationSettings').doc('programme').get(),
       admin.db.collection('teacherProfiles').get(),
-      admin.db.collection('systemCounters').doc('teacherAccounts').get(),
     ]);
 
-    const currentCount = Math.max(
-      teacherProfilesSnap.size,
-      counterSnap.exists ? Number(counterSnap.data()?.count || 0) : 0
-    );
+    const activeTeachersCount = teacherProfilesSnap.docs.filter(
+      (docSnap) => docSnap.data()?.active === true
+    ).length;
+    const currentCount = activeTeachersCount;
     const seatsFull = currentCount >= MAX_TEACHER_ACCOUNTS;
 
     if (seatsFull) {
@@ -62,12 +60,13 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
       ? settingsSnap.data()?.teacherSignupEnabled
       : undefined;
 
-    // Default schema state is false once configured; initial first-time setup
-    // allows the first teacher (when 0 teachers exist and flag is unset) to register immediately.
+    // When 0 active teachers exist yet, keep first-admin onboarding open so the initial admin can sign in.
     const effectiveEnabled =
-      typeof storedSetting === 'boolean'
-        ? storedSetting
-        : currentCount === 0;
+      currentCount === 0
+        ? true
+        : typeof storedSetting === 'boolean'
+          ? storedSetting
+          : false;
 
     return {
       teacherSignupEnabled: effectiveEnabled,
@@ -78,34 +77,37 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
     };
   }
 
-  try {
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      FIREBASE_PROJECT_ID
-    )}/databases/(default)/documents/applicationSettings/programme`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = (await res.json()) as {
-        fields?: {
-          teacherSignupEnabled?: { booleanValue?: boolean };
-          teacherSeatsFull?: { booleanValue?: boolean };
+  const projectId = getResolvedServerProjectId();
+  if (projectId) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/(default)/documents/applicationSettings/programme`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          fields?: {
+            teacherSignupEnabled?: { booleanValue?: boolean };
+            teacherSeatsFull?: { booleanValue?: boolean };
+          };
         };
-      };
-      const seatsFull = data.fields?.teacherSeatsFull?.booleanValue === true;
-      const stored = data.fields?.teacherSignupEnabled?.booleanValue;
-      return {
-        teacherSignupEnabled: seatsFull
-          ? false
-          : typeof stored === 'boolean'
-            ? stored
-            : true,
-        seatsFull,
-        maxTeachers: MAX_TEACHER_ACCOUNTS,
-        teacherCount: seatsFull ? MAX_TEACHER_ACCOUNTS : undefined,
-        adminConfigured: false,
-      };
+        const seatsFull = data.fields?.teacherSeatsFull?.booleanValue === true;
+        const stored = data.fields?.teacherSignupEnabled?.booleanValue;
+        return {
+          teacherSignupEnabled: seatsFull
+            ? false
+            : typeof stored === 'boolean'
+              ? stored
+              : true,
+          seatsFull,
+          maxTeachers: MAX_TEACHER_ACCOUNTS,
+          teacherCount: seatsFull ? MAX_TEACHER_ACCOUNTS : undefined,
+          adminConfigured: false,
+        };
+      }
+    } catch {
+      // Initial deployment fallback when programme settings document is not yet created
     }
-  } catch {
-    // Initial deployment fallback when programme settings document is not yet created
   }
 
   return {
@@ -122,6 +124,7 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
   alreadyProvisioned: boolean;
   teacherCount: number;
 }> {
+  const { db, rtdb } = requireAdmin();
   const user = await verifyFirebaseUserFromIdToken(idToken);
 
   if (!user.emailVerified) {
@@ -136,7 +139,7 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
     throw new HttpRouteError(
       403,
       'GOOGLE_SIGNIN_REQUIRED',
-      'Teacher Admin registration requires Google Sign-In.'
+      'Teacher Admin access requires Google Sign-In.'
     );
   }
 
@@ -149,7 +152,6 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
     );
   }
 
-  const { db, rtdb } = requireAdmin();
   const now = new Date().toISOString();
 
   const txResult = await db.runTransaction(async (tx) => {
@@ -165,14 +167,12 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
       studentSnap,
       userSnap,
       settingsSnap,
-      counterSnap,
       allTeachersSnap,
     ] = await Promise.all([
       tx.get(teacherRef),
       tx.get(studentRef),
       tx.get(userRef),
       tx.get(settingsRef),
-      tx.get(counterRef),
       tx.get(db.collection('teacherProfiles')),
     ]);
 
@@ -183,14 +183,14 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
       throw new HttpRouteError(
         403,
         'STUDENT_CANNOT_BECOME_TEACHER',
-        'Student accounts cannot register as Teacher Admins.'
+        'This Gmail account belongs to a registered student, not a teacher account.'
       );
     }
 
-    const currentCount = Math.max(
-      allTeachersSnap.size,
-      counterSnap.exists ? Number(counterSnap.data()?.count || 0) : 0
+    const activeTeacherDocs = allTeachersSnap.docs.filter(
+      (docSnap) => docSnap.data()?.active === true
     );
+    const currentCount = activeTeacherDocs.length;
 
     if (teacherSnap.exists && teacherSnap.data()?.active === true) {
       return {
@@ -206,13 +206,17 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
       : undefined;
 
     const effectiveSignupEnabled =
-      typeof storedSetting === 'boolean' ? storedSetting : currentCount === 0;
+      currentCount === 0
+        ? true
+        : typeof storedSetting === 'boolean'
+          ? storedSetting
+          : false;
 
     if (!effectiveSignupEnabled) {
       throw new HttpRouteError(
         403,
         'TEACHER_SIGNUP_DISABLED',
-        'Teacher sign-up is currently disabled. Contact an existing Teacher Admin.'
+        'Teacher sign-up is currently turned off. Ask an active Teacher Admin to turn Allow Teacher Sign-up ON in Settings.'
       );
     }
 
@@ -220,15 +224,14 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
       throw new HttpRouteError(
         403,
         'TEACHER_LIMIT_REACHED',
-        'The maximum limit of 3 Teacher Admin accounts has already been reached.'
+        'All 3 Teacher Admin seats are already filled.'
       );
     }
 
-    const nextCount = currentCount + 1;
-    const existingUids: string[] = Array.isArray(counterSnap.data()?.uids)
-      ? (counterSnap.data()?.uids as string[])
-      : [];
-    const nextUids = Array.from(new Set([...existingUids, user.uid]));
+    const nextUids = Array.from(
+      new Set([...activeTeacherDocs.map((docSnap) => docSnap.id), user.uid])
+    );
+    const nextCount = nextUids.length;
 
     tx.set(teacherRef, {
       uid: user.uid,
@@ -237,7 +240,9 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
       displayName: user.displayName,
       role: 'TEACHER_ADMIN',
       active: true,
-      createdAt: now,
+      createdAt: teacherSnap.exists
+        ? teacherSnap.data()?.createdAt || now
+        : now,
       updatedAt: now,
     });
 
@@ -333,6 +338,7 @@ export async function handleUpdateTeacherSignupSetting(
   idToken: string,
   teacherSignupEnabled: boolean
 ): Promise<TeacherSignupStatusResponse & { updatedAt: string }> {
+  const { db } = requireAdmin();
   const teacher = await verifyTeacherFromIdToken(idToken);
   if (!teacher.authorized || teacher.role !== 'TEACHER_ADMIN') {
     throw new HttpRouteError(
@@ -341,24 +347,21 @@ export async function handleUpdateTeacherSignupSetting(
       'Only an authorized Teacher Admin can change teacher sign-up visibility.'
     );
   }
-
-  const { db } = requireAdmin();
   const now = new Date().toISOString();
 
   const result = await db.runTransaction(async (tx) => {
     const settingsRef = db.collection('applicationSettings').doc('programme');
     const counterRef = db.collection('systemCounters').doc('teacherAccounts');
 
-    const [settingsSnap, counterSnap, allTeachersSnap] = await Promise.all([
+    const [settingsSnap, allTeachersSnap] = await Promise.all([
       tx.get(settingsRef),
-      tx.get(counterRef),
       tx.get(db.collection('teacherProfiles')),
     ]);
 
-    const currentCount = Math.max(
-      allTeachersSnap.size,
-      counterSnap.exists ? Number(counterSnap.data()?.count || 0) : 0
+    const activeTeacherDocs = allTeachersSnap.docs.filter(
+      (docSnap) => docSnap.data()?.active === true
     );
+    const currentCount = activeTeacherDocs.length;
     const seatsFull = currentCount >= MAX_TEACHER_ACCOUNTS;
 
     if (seatsFull && teacherSignupEnabled) {
@@ -376,6 +379,17 @@ export async function handleUpdateTeacherSignupSetting(
         : currentCount === 0;
 
     const nextValue = seatsFull ? false : Boolean(teacherSignupEnabled);
+
+    tx.set(
+      counterRef,
+      {
+        count: currentCount,
+        maxTeachers: MAX_TEACHER_ACCOUNTS,
+        uids: activeTeacherDocs.map((docSnap) => docSnap.id),
+        updatedAt: now,
+      },
+      { merge: true }
+    );
 
     tx.set(
       settingsRef,
@@ -405,10 +419,441 @@ export async function handleUpdateTeacherSignupSetting(
       teacherSignupEnabled: nextValue,
       seatsFull,
       maxTeachers: MAX_TEACHER_ACCOUNTS,
+      teacherCount: currentCount,
       adminConfigured: true,
       updatedAt: now,
     };
   });
 
   return result;
+}
+
+export interface TeacherAdminEntry {
+  uid?: string;
+  email: string;
+  displayName?: string;
+  status: 'ACTIVE' | 'PENDING';
+  source: 'ENV' | 'DASHBOARD';
+  isSelf: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface TeacherAdminsResponse {
+  maxTeachers: number;
+  activeTeacherCount: number;
+  reservedSeatsCount: number;
+  remainingSeats: number;
+  teacherSignupEnabled: boolean;
+  envEmails: string[];
+  admins: TeacherAdminEntry[];
+}
+
+const ADMIN_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export async function handleListTeacherAdmins(
+  idToken: string
+): Promise<TeacherAdminsResponse> {
+  const { db } = requireAdmin();
+  const caller = await verifyTeacherFromIdToken(idToken);
+  if (!caller.authorized || caller.role !== 'TEACHER_ADMIN') {
+    throw new HttpRouteError(
+      403,
+      'UNAUTHORIZED_TEACHER',
+      'Only authorized Teacher Admins can view admin access settings.'
+    );
+  }
+
+  const [teacherProfilesSnap, authorizedSnap, settingsSnap] = await Promise.all([
+    db.collection('teacherProfiles').get(),
+    db.collection('authorizedTeachers').get(),
+    db.collection('applicationSettings').doc('programme').get(),
+  ]);
+
+  const envEmails = getConfiguredTeacherEmails();
+  const envSet = new Set(envEmails);
+  const entryMap = new Map<string, TeacherAdminEntry>();
+
+  let activeTeacherCount = 0;
+
+  for (const docSnap of teacherProfilesSnap.docs) {
+    const data = docSnap.data();
+    if (data?.active !== true) continue;
+    const rawEmail =
+      typeof data.normalizedEmail === 'string'
+        ? data.normalizedEmail
+        : typeof data.email === 'string'
+          ? data.email
+          : '';
+    const email = rawEmail.trim().toLowerCase();
+    if (!email) continue;
+
+    activeTeacherCount += 1;
+    entryMap.set(email, {
+      uid: docSnap.id,
+      email,
+      displayName:
+        typeof data.displayName === 'string' && data.displayName.trim()
+          ? data.displayName.trim()
+          : undefined,
+      status: 'ACTIVE',
+      source: envSet.has(email) ? 'ENV' : 'DASHBOARD',
+      isSelf: email === caller.email,
+      createdAt:
+        typeof data.createdAt === 'string' ? data.createdAt : undefined,
+      updatedAt:
+        typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+    });
+  }
+
+  for (const docSnap of authorizedSnap.docs) {
+    const data = docSnap.data();
+    if (data?.active !== true) continue;
+    const email = (
+      typeof data.email === 'string' ? data.email : docSnap.id
+    )
+      .trim()
+      .toLowerCase();
+    if (!email || entryMap.has(email)) continue;
+
+    entryMap.set(email, {
+      email,
+      status: 'PENDING',
+      source: envSet.has(email) ? 'ENV' : 'DASHBOARD',
+      isSelf: email === caller.email,
+      updatedAt:
+        typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+    });
+  }
+
+  for (const email of envEmails) {
+    if (!entryMap.has(email)) {
+      entryMap.set(email, {
+        email,
+        status: 'PENDING',
+        source: 'ENV',
+        isSelf: email === caller.email,
+      });
+    }
+  }
+
+  const admins = Array.from(entryMap.values()).sort((a, b) => {
+    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+    if (a.status !== b.status) return a.status === 'ACTIVE' ? -1 : 1;
+    return a.email.localeCompare(b.email);
+  });
+
+  const reservedSeatsCount = admins.length;
+  const remainingSeats = Math.max(0, MAX_TEACHER_ACCOUNTS - reservedSeatsCount);
+
+  const storedSetting = settingsSnap.exists
+    ? settingsSnap.data()?.teacherSignupEnabled
+    : undefined;
+  const teacherSignupEnabled =
+    activeTeacherCount >= MAX_TEACHER_ACCOUNTS
+      ? false
+      : activeTeacherCount === 0
+        ? true
+        : typeof storedSetting === 'boolean'
+          ? storedSetting
+          : false;
+
+  return {
+    maxTeachers: MAX_TEACHER_ACCOUNTS,
+    activeTeacherCount,
+    reservedSeatsCount,
+    remainingSeats,
+    teacherSignupEnabled,
+    envEmails,
+    admins,
+  };
+}
+
+export async function handleMutateTeacherAdmin(
+  idToken: string,
+  payload: { action?: unknown; email?: unknown }
+): Promise<TeacherAdminsResponse> {
+  const { db, rtdb } = requireAdmin();
+  const caller = await verifyTeacherFromIdToken(idToken);
+  if (!caller.authorized || caller.role !== 'TEACHER_ADMIN') {
+    throw new HttpRouteError(
+      403,
+      'UNAUTHORIZED_TEACHER',
+      'Only authorized Teacher Admins can manage admin emails.'
+    );
+  }
+
+  const action =
+    payload.action === 'ADD' || payload.action === 'REMOVE'
+      ? payload.action
+      : null;
+  const email =
+    typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+
+  if (!action) {
+    throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Invalid admin action.');
+  }
+
+  if (!email || !ADMIN_EMAIL_REGEX.test(email)) {
+    throw new HttpRouteError(
+      400,
+      'VALIDATION_ERROR',
+      'Enter a valid Google or Gmail email address.'
+    );
+  }
+
+  const envEmails = getConfiguredTeacherEmails();
+  const now = new Date().toISOString();
+
+  if (action === 'ADD') {
+    const studentMatches = await db
+      .collection('studentProfiles')
+      .where('normalizedEmail', '==', email)
+      .limit(1)
+      .get();
+
+    if (!studentMatches.empty) {
+      throw new HttpRouteError(
+        409,
+        'STUDENT_CANNOT_BECOME_TEACHER',
+        'This email is already registered as a student account and cannot be added as a Teacher Admin.'
+      );
+    }
+
+    await db.runTransaction(async (tx) => {
+      const [allTeachersSnap, allAuthorizedSnap, targetAllowSnap] =
+        await Promise.all([
+          tx.get(db.collection('teacherProfiles')),
+          tx.get(db.collection('authorizedTeachers')),
+          tx.get(db.collection('authorizedTeachers').doc(email)),
+        ]);
+
+      const activeTeacherEmails = new Set<string>();
+      for (const docSnap of allTeachersSnap.docs) {
+        const data = docSnap.data();
+        if (data?.active !== true) continue;
+        const docEmail = (
+          typeof data.normalizedEmail === 'string'
+            ? data.normalizedEmail
+            : typeof data.email === 'string'
+              ? data.email
+              : ''
+        )
+          .trim()
+          .toLowerCase();
+        if (docEmail) activeTeacherEmails.add(docEmail);
+      }
+
+      if (activeTeacherEmails.has(email)) {
+        throw new HttpRouteError(
+          409,
+          'ALREADY_ADMIN',
+          'This email is already an active Teacher Admin.'
+        );
+      }
+
+      const reservedEmails = new Set<string>(activeTeacherEmails);
+      for (const docSnap of allAuthorizedSnap.docs) {
+        const data = docSnap.data();
+        if (data?.active !== true) continue;
+        const docEmail = (
+          typeof data.email === 'string' ? data.email : docSnap.id
+        )
+          .trim()
+          .toLowerCase();
+        if (docEmail) reservedEmails.add(docEmail);
+      }
+      for (const envEmail of envEmails) {
+        reservedEmails.add(envEmail);
+      }
+
+      if (reservedEmails.has(email)) {
+        throw new HttpRouteError(
+          409,
+          'ALREADY_AUTHORIZED',
+          'This email is already in the authorized Teacher Admin list.'
+        );
+      }
+
+      if (reservedEmails.size >= MAX_TEACHER_ACCOUNTS) {
+        throw new HttpRouteError(
+          409,
+          'TEACHER_LIMIT_REACHED',
+          'All 3 Teacher Admin seats are currently allocated. Remove an existing admin or pending email first.'
+        );
+      }
+
+      tx.set(
+        db.collection('authorizedTeachers').doc(email),
+        {
+          email,
+          active: true,
+          addedByUid: caller.uid,
+          addedByEmail: caller.email,
+          createdAt: targetAllowSnap.exists
+            ? targetAllowSnap.data()?.createdAt || now
+            : now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      const auditRef = db.collection('auditLogs').doc();
+      tx.set(auditRef, {
+        id: auditRef.id,
+        action: 'TEACHER_ADMIN_EMAIL_ADDED',
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        targetEmail: email,
+        timestamp: now,
+      });
+    });
+
+    return handleListTeacherAdmins(idToken);
+  }
+
+  // action === 'REMOVE'
+  if (email === caller.email) {
+    throw new HttpRouteError(
+      400,
+      'CANNOT_REMOVE_SELF',
+      'You cannot remove your own Teacher Admin access.'
+    );
+  }
+
+  if (envEmails.includes(email)) {
+    throw new HttpRouteError(
+      400,
+      'ENV_ALLOWLIST_LOCKED',
+      'This email is configured in server environment settings (AUTHORIZED_TEACHER_EMAILS). Remove it there to revoke access.'
+    );
+  }
+
+  const removedUid = await db.runTransaction(async (tx) => {
+    const allowRef = db.collection('authorizedTeachers').doc(email);
+    const counterRef = db.collection('systemCounters').doc('teacherAccounts');
+    const settingsRef = db.collection('applicationSettings').doc('programme');
+
+    const [allowSnap, allTeachersSnap] = await Promise.all([
+      tx.get(allowRef),
+      tx.get(db.collection('teacherProfiles')),
+    ]);
+
+    const activeTeachers = allTeachersSnap.docs.filter(
+      (docSnap) => docSnap.data()?.active === true
+    );
+    const matchingTeacherDoc = activeTeachers.find((docSnap) => {
+      const data = docSnap.data();
+      const docEmail = (
+        typeof data.normalizedEmail === 'string'
+          ? data.normalizedEmail
+          : typeof data.email === 'string'
+            ? data.email
+            : ''
+      )
+        .trim()
+        .toLowerCase();
+      return docEmail === email;
+    });
+
+    const isPendingAllowlisted =
+      allowSnap.exists && allowSnap.data()?.active === true;
+
+    if (!matchingTeacherDoc && !isPendingAllowlisted) {
+      throw new HttpRouteError(
+        404,
+        'ADMIN_NOT_FOUND',
+        'That Teacher Admin email was not found in the active list.'
+      );
+    }
+
+    if (matchingTeacherDoc && activeTeachers.length <= 1) {
+      throw new HttpRouteError(
+        409,
+        'LAST_ADMIN_PROTECTED',
+        'At least one active Teacher Admin account must remain.'
+      );
+    }
+
+    tx.set(
+      allowRef,
+      {
+        email,
+        active: false,
+        removedByUid: caller.uid,
+        removedByEmail: caller.email,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    if (matchingTeacherDoc) {
+      const targetUid = matchingTeacherDoc.id;
+      const remainingUids = activeTeachers
+        .filter((docSnap) => docSnap.id !== targetUid)
+        .map((docSnap) => docSnap.id);
+
+      tx.set(
+        db.collection('teacherProfiles').doc(targetUid),
+        {
+          active: false,
+          removedByUid: caller.uid,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      tx.set(
+        db.collection('users').doc(targetUid),
+        {
+          role: 'REMOVED_TEACHER',
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      tx.set(
+        counterRef,
+        {
+          count: remainingUids.length,
+          maxTeachers: MAX_TEACHER_ACCOUNTS,
+          uids: remainingUids,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      tx.set(
+        settingsRef,
+        {
+          teacherSeatsFull: remainingUids.length >= MAX_TEACHER_ACCOUNTS,
+          updatedAt: now,
+          updatedByUid: caller.uid,
+        },
+        { merge: true }
+      );
+    }
+
+    const auditRef = db.collection('auditLogs').doc();
+    tx.set(auditRef, {
+      id: auditRef.id,
+      action: 'TEACHER_ADMIN_EMAIL_REMOVED',
+      actorUid: caller.uid,
+      actorEmail: caller.email,
+      targetEmail: email,
+      timestamp: now,
+    });
+
+    return matchingTeacherDoc ? matchingTeacherDoc.id : null;
+  });
+
+  if (removedUid) {
+    try {
+      await rtdb.ref(`authorizedTeachers/${removedUid}`).remove();
+    } catch {
+      // Non-fatal if RTDB is temporarily unreachable
+    }
+  }
+
+  return handleListTeacherAdmins(idToken);
 }

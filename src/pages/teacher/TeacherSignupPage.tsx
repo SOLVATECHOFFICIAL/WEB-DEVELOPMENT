@@ -122,18 +122,21 @@ export function TeacherSignupPage() {
   return (
     <PublicLayout>
       <SeoHead
-        title="Instructor Setup — WEBDEV"
-        description="Authorized instructor onboarding portal."
+        title="Create Teacher Account — WEBDEV"
+        description="Authorized instructor account creation portal."
         noIndex
       />
       <section className="mx-auto max-w-md px-4 py-10 sm:px-6 sm:py-16">
         <div className="mb-6 flex flex-col items-center text-center">
           <BrandLogo to="" size="lg" showWordmark={false} />
-          <h1 className="font-display mt-4 text-2xl font-bold tracking-tight text-[#102A43] sm:text-3xl">
-            Teacher Admin Setup
+          <p className="mt-4 text-xs font-semibold uppercase tracking-[0.08em] text-[#2563EB]">
+            Instructor Onboarding
+          </p>
+          <h1 className="font-display mt-1.5 text-2xl font-bold tracking-tight text-[#102A43] sm:text-3xl">
+            Create Teacher Account
           </h1>
           <p className="mt-2 text-sm text-[#64748B]">
-            Authorized instructor onboarding for the WEBDEV Skill Acquisition Programme.
+            Activate an authorized Teacher Admin account for the WEBDEV Skill Acquisition Programme.
           </p>
         </div>
 
@@ -223,14 +226,25 @@ export function TeacherSignupPage() {
               </span>
             </Button>
 
-            <div className="border-t border-[#E2E8F0] pt-4 text-center text-xs text-[#64748B]">
-              <span>Already registered as an instructor? </span>
-              <Link
-                to="/teacher/login"
-                className="font-medium text-[#2563EB] hover:underline"
-              >
-                Teacher Login
-              </Link>
+            <div className="space-y-2 border-t border-[#E2E8F0] pt-4 text-center text-xs text-[#64748B]">
+              <div>
+                <span>Already have a teacher account? </span>
+                <Link
+                  to="/teacher/login"
+                  className="font-medium text-[#2563EB] hover:underline"
+                >
+                  Instructor Sign In
+                </Link>
+              </div>
+              <div>
+                <span>Registering as a student? </span>
+                <Link
+                  to="/register"
+                  className="font-medium text-[#102A43] hover:text-[#2563EB] hover:underline"
+                >
+                  Student Registration
+                </Link>
+              </div>
             </div>
           </Card>
         )}

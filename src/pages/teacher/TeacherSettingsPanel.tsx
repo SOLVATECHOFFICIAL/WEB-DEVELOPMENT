@@ -1,5 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Lock, LockOpen, MapPin, ShieldCheck } from 'lucide-react';
+import {
+  Lock,
+  LockOpen,
+  MapPin,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
 import {
   ALLOWED_ATTENDANCE_RADII,
   DEFAULT_ATTENDANCE_RADIUS_METERS,
@@ -22,8 +29,12 @@ import { PROGRAMME_BRAND } from '../../constants/programme';
 import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import {
+  fetchTeacherAdmins,
   fetchTeacherSignupStatus,
+  mutateTeacherAdminEmail,
   updateTeacherSignupSetting,
+  type TeacherAdminEntry,
+  type TeacherAdminsResponse,
 } from '../../services/authService';
 import {
   fetchRegistrationStatus,
@@ -59,6 +70,14 @@ export function TeacherSettingsPanel({
 
   const [confirmTeacherOpen, setConfirmTeacherOpen] = useState(false);
   const [updatingTeacher, setUpdatingTeacher] = useState(false);
+
+  const [teacherAdmins, setTeacherAdmins] =
+    useState<TeacherAdminsResponse | null>(null);
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [mutatingAdmin, setMutatingAdmin] = useState(false);
+  const [adminToRemove, setAdminToRemove] = useState<TeacherAdminEntry | null>(
+    null
+  );
 
   // Permitted programme preferences (attendance type, physical location & radius)
   const [prefsDraft, setPrefsDraft] = useState<{
@@ -123,14 +142,18 @@ export function TeacherSettingsPanel({
     let active = true;
     const init = async () => {
       try {
-        const [regStatus, teacherStatus] = await Promise.all([
+        const [regStatus, teacherStatus, adminsData] = await Promise.all([
           fetchRegistrationStatus(),
           fetchTeacherSignupStatus(),
+          fetchTeacherAdmins().catch(() => null),
         ]);
         if (!active) return;
         setRegistrationOpen(regStatus.registrationOpen);
         setTeacherSignupEnabled(teacherStatus.teacherSignupEnabled);
         setTeacherSeatsFull(teacherStatus.seatsFull);
+        if (adminsData) {
+          setTeacherAdmins(adminsData);
+        }
       } catch (err) {
         if (active) {
           setError(getReadableAuthError(err));
@@ -235,6 +258,58 @@ export function TeacherSettingsPanel({
       setConfirmTeacherOpen(false);
     } finally {
       setUpdatingTeacher(false);
+    }
+  };
+
+  const handleAddAdminEmail = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = adminEmailInput.trim().toLowerCase();
+    if (!trimmed || mutatingAdmin) return;
+    setMutatingAdmin(true);
+    setError(null);
+    try {
+      const updated = await mutateTeacherAdminEmail({
+        action: 'ADD',
+        email: trimmed,
+      });
+      setTeacherAdmins(updated);
+      setAdminEmailInput('');
+      showToast({
+        tone: 'success',
+        title: 'Admin email authorized',
+        description: `${trimmed} can now sign in with Google to activate their Teacher Admin badge.`,
+      });
+    } catch (err) {
+      setError(getReadableAuthError(err));
+    } finally {
+      setMutatingAdmin(false);
+    }
+  };
+
+  const handleConfirmRemoveAdmin = async () => {
+    if (!adminToRemove || mutatingAdmin) return;
+    setMutatingAdmin(true);
+    setError(null);
+    try {
+      const updated = await mutateTeacherAdminEmail({
+        action: 'REMOVE',
+        email: adminToRemove.email,
+      });
+      setTeacherAdmins(updated);
+      setTeacherSeatsFull(
+        updated.activeTeacherCount >= updated.maxTeachers
+      );
+      showToast({
+        tone: 'warning',
+        title: 'Admin email removed',
+        description: `${adminToRemove.email} no longer has Teacher Admin access.`,
+      });
+      setAdminToRemove(null);
+    } catch (err) {
+      setError(getReadableAuthError(err));
+      setAdminToRemove(null);
+    } finally {
+      setMutatingAdmin(false);
     }
   };
 
@@ -483,21 +558,131 @@ export function TeacherSettingsPanel({
       </SectionCard>
 
       <SectionCard
-        title="Teacher Admin Access"
-        description="Restricted to authorized instructor accounts."
+        title="Teacher Admin Access & Emails"
+        description={`Authorize up to ${PROGRAMME_BRAND.maxTeacherAccounts} Google accounts as equal Teacher Admins.`}
+        action={
+          teacherAdmins ? (
+            <StatusBadge
+              label={`${teacherAdmins.reservedSeatsCount} of ${teacherAdmins.maxTeachers} Seats Allocated`}
+              tone={
+                teacherAdmins.remainingSeats === 0 ? 'neutral' : 'info'
+              }
+            />
+          ) : (
+            <ShieldCheck className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+          )
+        }
       >
-        <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
-            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+        <div className="space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1 text-sm">
+              <p className="font-medium text-[#172033]">
+                Up to {PROGRAMME_BRAND.maxTeacherAccounts} equal Teacher Admin seats
+              </p>
+              <p className="text-xs leading-relaxed text-[#64748B]">
+                Add an instructor&apos;s Gmail below so they can enter as a Teacher Admin using Google on Teacher Sign In or Teacher Create Account.
+              </p>
+            </div>
           </div>
-          <div className="space-y-1 text-sm">
-            <p className="font-medium text-[#172033]">
-              Up to {PROGRAMME_BRAND.maxTeacherAccounts} equal Teacher Admin seats
-            </p>
-            <p className="text-xs leading-relaxed text-[#64748B]">
-              All Teacher Admins share equal permissions and are excluded from student records.
-            </p>
-          </div>
+
+          <form
+            onSubmit={(e) => void handleAddAdminEmail(e)}
+            className="flex flex-col gap-2.5 sm:flex-row sm:items-end"
+          >
+            <div className="flex-1">
+              <FormInput
+                label="Add Teacher Admin Email"
+                name="adminEmail"
+                type="email"
+                placeholder="colleague@gmail.com"
+                value={adminEmailInput}
+                onChange={(e) => setAdminEmailInput(e.target.value)}
+                disabled={
+                  mutatingAdmin ||
+                  (teacherAdmins !== null && teacherAdmins.remainingSeats === 0)
+                }
+              />
+            </div>
+            <Button
+              type="submit"
+              loading={mutatingAdmin}
+              disabled={
+                !adminEmailInput.trim() ||
+                (teacherAdmins !== null && teacherAdmins.remainingSeats === 0)
+              }
+              className="shrink-0"
+            >
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+              <span>Add Admin Email</span>
+            </Button>
+          </form>
+
+          {teacherAdmins &&
+          teacherAdmins.admins.some((entry) => entry.status === 'PENDING') &&
+          !teacherSignupEnabled &&
+          !teacherSeatsFull ? (
+            <AlertBanner
+              tone="info"
+              message="Pending admin emails need Allow Teacher Sign-up turned ON above to complete their first Google sign-in."
+            />
+          ) : null}
+
+          {teacherAdmins && teacherAdmins.admins.length > 0 ? (
+            <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]">
+              {teacherAdmins.admins.map((entry) => (
+                <div
+                  key={entry.email}
+                  className="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-medium text-[#172033]">
+                        {entry.displayName || entry.email}
+                      </span>
+                      <StatusBadge
+                        label={
+                          entry.status === 'ACTIVE'
+                            ? 'Active'
+                            : 'Pending Sign-In'
+                        }
+                        tone={
+                          entry.status === 'ACTIVE' ? 'success' : 'warning'
+                        }
+                      />
+                      {entry.isSelf ? (
+                        <StatusBadge label="You" tone="info" />
+                      ) : null}
+                      {entry.source === 'ENV' ? (
+                        <StatusBadge label="Primary Config" tone="neutral" />
+                      ) : null}
+                    </div>
+                    {entry.displayName ? (
+                      <p className="mt-0.5 truncate text-xs text-[#64748B]">
+                        {entry.email}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  {!entry.isSelf && entry.source !== 'ENV' ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={mutatingAdmin}
+                      onClick={() => setAdminToRemove(entry)}
+                      className="shrink-0 text-red-600 hover:bg-red-50 hover:text-red-700"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Remove</span>
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       </SectionCard>
 
@@ -547,6 +732,23 @@ export function TeacherSettingsPanel({
           registrationOpen ? 'Close Registration' : 'Open Registration'
         }
         loading={updatingReg}
+      />
+
+      <ConfirmDialog
+        open={adminToRemove !== null}
+        onClose={() => {
+          if (!mutatingAdmin) setAdminToRemove(null);
+        }}
+        onConfirm={() => void handleConfirmRemoveAdmin()}
+        tone="danger"
+        title="Remove Teacher Admin Email?"
+        message={
+          adminToRemove
+            ? `Remove ${adminToRemove.email} from Teacher Admin access? They will immediately lose instructor privileges.`
+            : ''
+        }
+        confirmLabel="Remove Admin"
+        loading={mutatingAdmin}
       />
     </div>
   );

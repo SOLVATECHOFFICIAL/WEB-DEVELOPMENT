@@ -299,13 +299,13 @@ export function LoginPage() {
           {teacherSignupVisible ? (
             <div className="mt-5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] p-3.5 text-center">
               <p className="text-xs font-medium text-[#102A43]">
-                Teacher Setup Open
+                Teacher Account Creation Open
               </p>
               <Link
                 to="/teacher/signup"
                 className="mt-2 inline-flex min-h-[40px] items-center justify-center rounded-lg border border-[#2563EB] bg-white px-4 py-1.5 text-xs font-medium text-[#2563EB] transition-colors hover:bg-[#EFF6FF]"
               >
-                Continue Teacher Setup with Google
+                Create Teacher Account
               </Link>
             </div>
           ) : null}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { PublicLayout } from '../../components/layout/PublicLayout';
@@ -12,7 +12,10 @@ import {
   Card,
 } from '../../components/ui';
 import { useAuth } from '../../context/authContext';
-import { loginTeacherWithGoogle } from '../../services/authService';
+import {
+  fetchTeacherSignupStatus,
+  loginTeacherWithGoogle,
+} from '../../services/authService';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
 
 interface LocationState {
@@ -34,8 +37,31 @@ export function TeacherLoginPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [teacherSignupVisible, setTeacherSignupVisible] = useState(false);
 
   const requestedPath = (location.state as LocationState | null)?.from;
+
+  useEffect(() => {
+    let active = true;
+    const loadVisibility = async () => {
+      try {
+        const status = await fetchTeacherSignupStatus();
+        if (active) {
+          setTeacherSignupVisible(
+            status.teacherSignupEnabled && !status.seatsFull
+          );
+        }
+      } catch {
+        if (active) {
+          setTeacherSignupVisible(false);
+        }
+      }
+    };
+    void loadVisibility();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   if (loading) {
     return (
@@ -153,11 +179,24 @@ export function TeacherLoginPage() {
             </span>
           </Button>
 
-          <div className="border-t border-[#E2E8F0] pt-4 text-center text-xs text-[#64748B]">
-            <span>Student participant? </span>
-            <Link to="/login" className="font-medium text-[#2563EB] hover:underline">
-              Use Student Sign In
-            </Link>
+          <div className="space-y-2 border-t border-[#E2E8F0] pt-4 text-center text-xs text-[#64748B]">
+            {teacherSignupVisible ? (
+              <div>
+                <span>New authorized instructor? </span>
+                <Link
+                  to="/teacher/signup"
+                  className="font-medium text-[#2563EB] hover:underline"
+                >
+                  Create Teacher Account
+                </Link>
+              </div>
+            ) : null}
+            <div>
+              <span>Student participant? </span>
+              <Link to="/login" className="font-medium text-[#2563EB] hover:underline">
+                Use Student Sign In
+              </Link>
+            </div>
           </div>
         </Card>
       </section>
