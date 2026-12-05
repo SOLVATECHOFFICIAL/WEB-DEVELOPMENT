@@ -171,3 +171,32 @@ export function subscribeToUnreadNotificationCount(
     }
   );
 }
+
+export function subscribeToLiveStatePath(
+  path:
+    | 'liveState/classesUpdatedAt'
+    | 'liveState/announcementsUpdatedAt'
+    | 'liveState/attendanceUpdatedAt',
+  callback: (timestampMs: number | null) => void
+): Unsubscribe {
+  if (!rtdb) {
+    callback(null);
+    return () => {};
+  }
+
+  const targetRef = ref(rtdb, path);
+  return onValue(
+    targetRef,
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        callback(null);
+        return;
+      }
+      const val = snapshot.val();
+      callback(typeof val === 'number' && Number.isFinite(val) ? val : Date.now());
+    },
+    () => {
+      callback(null);
+    }
+  );
+}

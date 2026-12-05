@@ -1,7 +1,11 @@
 import {
   getAdminConfigurationMessage,
-  getAdminServices,
+  getGlobalStorageServices,
 } from './firebaseAdmin.js';
+import {
+  invalidateApprovedStudentsCache,
+  invalidateAuditLogsCache,
+} from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
@@ -33,14 +37,15 @@ export async function handleUpdateStudentPersonalProfile(
   whatsappNumber: string;
   updatedAt: string;
 }> {
-  const admin = getAdminServices();
-  if (!admin) {
+  const services = getGlobalStorageServices();
+  if (!services) {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
       getAdminConfigurationMessage()
     );
   }
+  const { primary: admin, globalDb } = services;
 
   const decoded = await admin.auth.verifyIdToken(idToken);
   if (!decoded.uid || !decoded.email || decoded.email_verified !== true) {
@@ -166,17 +171,21 @@ export async function handleUpdateStudentPersonalProfile(
         { merge: true }
       );
     }
+  });
 
-    const auditRef = admin.db.collection('auditLogs').doc();
-    tx.set(auditRef, {
+  const auditRef = globalDb.collection('auditLogs').doc();
+  await auditRef
+    .set({
       id: auditRef.id,
       action: 'STUDENT_PROFILE_UPDATED',
       actorUid: decoded.uid,
       actorEmail: decoded.email!.trim().toLowerCase(),
       targetStudentUid: decoded.uid,
       timestamp: now,
-    });
-  });
+    })
+    .catch(() => undefined);
+  invalidateAuditLogsCache();
+  invalidateApprovedStudentsCache();
 
   try {
     await admin.auth.updateUser(decoded.uid, { displayName: fullName });

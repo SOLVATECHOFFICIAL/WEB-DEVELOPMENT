@@ -14,7 +14,6 @@ import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import { resendVerificationEmail } from '../../services/authService';
-import { syncClosedClassAbsences } from '../../services/attendanceService';
 import { reportRuntimeIssue } from '../../services/diagnosticsService';
 import {
   subscribeForegroundPushMessages,
@@ -255,15 +254,6 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       handleSyncError
     );
     const unsubLiveClass = subscribeToLiveClassState(setLiveClass);
-
-    void syncClosedClassAbsences().catch((err) => {
-      reportRuntimeIssue(
-        'sync-closed-absences',
-        'runtime',
-        'syncClosedClassAbsences failed',
-        err
-      );
-    });
 
     return () => {
       active = false;

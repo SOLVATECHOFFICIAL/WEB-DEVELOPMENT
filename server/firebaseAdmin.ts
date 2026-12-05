@@ -1,5 +1,6 @@
 import {
   cert,
+  getApp,
   getApps,
   initializeApp,
   type App,
@@ -13,15 +14,32 @@ import { normalizeConfigString } from '../shared/repoConfig.js';
 import {
   getResolvedServerDatabaseUrl,
   getResolvedServerProjectId,
+  getResolvedSupporterDatabaseUrl,
+  getResolvedSupporterProjectId,
   getServerEnvDiagnostics,
 } from './repoServerConfig.js';
 
-interface AdminServices {
+export interface AdminServices {
   app: App;
   auth: Auth;
   db: Firestore;
   rtdb: Database;
   messaging: Messaging;
+}
+
+export interface SupporterAdminServices {
+  app: App;
+  db: Firestore;
+  rtdb: Database | null;
+  projectId: string;
+}
+
+export interface GlobalStorageServices {
+  primary: AdminServices;
+  globalDb: Firestore;
+  supporterRtdb: Database | null;
+  isSupporterActive: boolean;
+  supporterProjectId: string | null;
 }
 
 interface RawServiceAccountShape {
@@ -33,9 +51,15 @@ interface RawServiceAccountShape {
   privateKey?: string;
 }
 
+const SUPPORTER_APP_NAME = 'webdev-supporter';
+
 let cachedServices: AdminServices | null | undefined;
 let lastAdminConfigError: string | null = null;
 let warnedMissingOrInvalidAdmin = false;
+
+let cachedSupporterServices: SupporterAdminServices | null | undefined;
+let lastSupporterConfigError: string | null = null;
+let warnedInvalidSupporter = false;
 
 function escapeControlCharsInsideJsonStrings(input: string): string {
   let out = '';
@@ -122,13 +146,15 @@ function tryParseServiceAccountCandidate(
   return null;
 }
 
-function loadServiceAccountFromEnv(): ServiceAccount | null {
-  const resolvedProjectId = getResolvedServerProjectId();
-  const explicitProjectId = normalizeConfigString(
-    process.env.FIREBASE_PROJECT_ID
-  );
-
-  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+function parseServiceAccountCredentials(options: {
+  rawJson?: string;
+  rawClientEmail?: string;
+  rawPrivateKey?: string;
+  explicitProjectId?: string;
+  fallbackProjectId?: string;
+  jsonEnvName: string;
+}): { account: ServiceAccount | null; error: string | null } {
+  const rawJson = options.rawJson?.trim();
   if (rawJson && rawJson.length > 0) {
     const candidates: string[] = [rawJson];
     if (
@@ -157,9 +183,10 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
       if (!parsed) continue;
 
       const projectId =
-        explicitProjectId ||
+        options.explicitProjectId ||
         normalizeConfigString(parsed.project_id || parsed.projectId) ||
-        resolvedProjectId;
+        options.fallbackProjectId ||
+        '';
       const clientEmail = normalizeConfigString(
         parsed.client_email || parsed.clientEmail
       );
@@ -168,24 +195,60 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
       );
 
       if (projectId && clientEmail && privateKey) {
-        lastAdminConfigError = null;
-        return { projectId, clientEmail, privateKey };
+        return {
+          account: { projectId, clientEmail, privateKey },
+          error: null,
+        };
       }
     }
 
-    lastAdminConfigError =
-      'Server environment variable FIREBASE_SERVICE_ACCOUNT_JSON is invalid or incomplete.';
+    return {
+      account: null,
+      error: `Server environment variable ${options.jsonEnvName} is invalid or incomplete.`,
+    };
+  }
+
+  const clientEmail = normalizeConfigString(options.rawClientEmail);
+  const privateKey = normalizePrivateKey(options.rawPrivateKey);
+  const projectId =
+    options.explicitProjectId || options.fallbackProjectId || '';
+
+  if (clientEmail && privateKey && projectId) {
+    return {
+      account: { projectId, clientEmail, privateKey },
+      error: null,
+    };
+  }
+
+  return { account: null, error: null };
+}
+
+function loadServiceAccountFromEnv(): ServiceAccount | null {
+  const resolvedProjectId = getResolvedServerProjectId();
+  const explicitProjectId = normalizeConfigString(
+    process.env.FIREBASE_PROJECT_ID
+  );
+
+  const parsed = parseServiceAccountCredentials({
+    rawJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON,
+    rawClientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+    rawPrivateKey: process.env.FIREBASE_PRIVATE_KEY,
+    explicitProjectId,
+    fallbackProjectId: resolvedProjectId,
+    jsonEnvName: 'FIREBASE_SERVICE_ACCOUNT_JSON',
+  });
+
+  if (parsed.account) {
+    lastAdminConfigError = null;
+    return parsed.account;
+  }
+
+  if (parsed.error) {
+    lastAdminConfigError = parsed.error;
     if (!warnedMissingOrInvalidAdmin) {
       console.warn(`[WEBDEV] ${lastAdminConfigError}`);
     }
-  }
-
-  const clientEmail = normalizeConfigString(process.env.FIREBASE_CLIENT_EMAIL);
-  const privateKey = normalizePrivateKey(process.env.FIREBASE_PRIVATE_KEY);
-
-  if (clientEmail && privateKey && resolvedProjectId) {
-    lastAdminConfigError = null;
-    return { projectId: resolvedProjectId, clientEmail, privateKey };
+    return null;
   }
 
   if (!lastAdminConfigError) {
@@ -205,15 +268,14 @@ export function getAdminServices(): AdminServices | null {
     return cachedServices;
   }
 
-  const existingApps = getApps();
-  if (existingApps.length > 0) {
-    const app = existingApps[0];
+  const defaultExisting = getApps().find((app) => app.name === '[DEFAULT]');
+  if (defaultExisting) {
     cachedServices = {
-      app,
-      auth: getAuth(app),
-      db: getFirestore(app),
-      rtdb: getDatabase(app),
-      messaging: getMessaging(app),
+      app: defaultExisting,
+      auth: getAuth(defaultExisting),
+      db: getFirestore(defaultExisting),
+      rtdb: getDatabase(defaultExisting),
+      messaging: getMessaging(defaultExisting),
     };
     return cachedServices;
   }
@@ -234,13 +296,10 @@ export function getAdminServices(): AdminServices | null {
       : '');
 
   try {
-    const app =
-      getApps().length > 0
-        ? getApps()[0]
-        : initializeApp({
-            credential: cert(serviceAccount),
-            ...(databaseURL ? { databaseURL } : {}),
-          });
+    const app = initializeApp({
+      credential: cert(serviceAccount),
+      ...(databaseURL ? { databaseURL } : {}),
+    });
 
     lastAdminConfigError = null;
     cachedServices = {
@@ -264,6 +323,127 @@ export function getAdminServices(): AdminServices | null {
     cachedServices = null;
     return null;
   }
+}
+
+export function getSupporterAdminServices(): SupporterAdminServices | null {
+  if (cachedSupporterServices !== undefined) {
+    return cachedSupporterServices;
+  }
+
+  const existingSupporter = getApps().find(
+    (app) => app.name === SUPPORTER_APP_NAME
+  );
+  if (existingSupporter) {
+    const databaseUrl = getResolvedSupporterDatabaseUrl();
+    cachedSupporterServices = {
+      app: existingSupporter,
+      db: getFirestore(existingSupporter),
+      rtdb: databaseUrl ? getDatabase(existingSupporter) : null,
+      projectId: existingSupporter.options.projectId || '',
+    };
+    return cachedSupporterServices;
+  }
+
+  const explicitProjectId = getResolvedSupporterProjectId();
+  const parsed = parseServiceAccountCredentials({
+    rawJson: process.env.SUPPORTER_FIREBASE_SERVICE_ACCOUNT_JSON,
+    rawClientEmail: process.env.SUPPORTER_FIREBASE_CLIENT_EMAIL,
+    rawPrivateKey: process.env.SUPPORTER_FIREBASE_PRIVATE_KEY,
+    explicitProjectId,
+    jsonEnvName: 'SUPPORTER_FIREBASE_SERVICE_ACCOUNT_JSON',
+  });
+
+  if (!parsed.account) {
+    if (parsed.error) {
+      lastSupporterConfigError = parsed.error;
+      if (!warnedInvalidSupporter) {
+        warnedInvalidSupporter = true;
+        console.warn(`[WEBDEV] ${lastSupporterConfigError}`);
+      }
+    } else {
+      lastSupporterConfigError = null;
+    }
+    cachedSupporterServices = null;
+    return null;
+  }
+
+  const databaseURL = getResolvedSupporterDatabaseUrl();
+
+  try {
+    const app = initializeApp(
+      {
+        credential: cert(parsed.account),
+        ...(databaseURL ? { databaseURL } : {}),
+      },
+      SUPPORTER_APP_NAME
+    );
+
+    lastSupporterConfigError = null;
+    cachedSupporterServices = {
+      app,
+      db: getFirestore(app),
+      rtdb: databaseURL ? getDatabase(app) : null,
+      projectId: parsed.account.projectId || '',
+    };
+
+    return cachedSupporterServices;
+  } catch (error) {
+    try {
+      const fallbackExisting = getApp(SUPPORTER_APP_NAME);
+      cachedSupporterServices = {
+        app: fallbackExisting,
+        db: getFirestore(fallbackExisting),
+        rtdb: databaseURL ? getDatabase(fallbackExisting) : null,
+        projectId:
+          fallbackExisting.options.projectId || parsed.account.projectId || '',
+      };
+      return cachedSupporterServices;
+    } catch {
+      const errorCode =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      lastSupporterConfigError = errorCode
+        ? `Supporter Firebase Admin initialization failed (${errorCode}).`
+        : 'Supporter Firebase Admin initialization failed. Check SUPPORTER_FIREBASE_SERVICE_ACCOUNT_JSON.';
+      console.error(`[WEBDEV] ${lastSupporterConfigError}`);
+      cachedSupporterServices = null;
+      return null;
+    }
+  }
+}
+
+export function getGlobalStorageServices(): GlobalStorageServices | null {
+  const primary = getAdminServices();
+  if (!primary) return null;
+
+  const supporter = getSupporterAdminServices();
+  if (supporter) {
+    return {
+      primary,
+      globalDb: supporter.db,
+      supporterRtdb: supporter.rtdb,
+      isSupporterActive: true,
+      supporterProjectId: supporter.projectId || null,
+    };
+  }
+
+  return {
+    primary,
+    globalDb: primary.db,
+    supporterRtdb: null,
+    isSupporterActive: false,
+    supporterProjectId: null,
+  };
+}
+
+export function getSupporterConfigError(): string | null {
+  getSupporterAdminServices();
+  return lastSupporterConfigError;
+}
+
+export function isSupporterConfigured(): boolean {
+  return getSupporterAdminServices() !== null;
 }
 
 export function getAdminConfigurationMessage(): string {

@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 import { CheckCircle2, Users, XCircle } from 'lucide-react';
 import { deduplicateAttendanceRecords } from '../../../shared/attendance';
 import { formatLagosDateDisplay } from '../../../shared/classSchedule';
 import { useToast } from '../../context/toastContext';
+import { db } from '../../lib/firebase';
 import { correctAttendanceToExcused } from '../../services/teacherService';
 import type {
   AttendanceRecord,
@@ -57,6 +59,64 @@ export function ClassAttendanceQuickModal({
   const [excuseReason, setExcuseReason] = useState('');
   const [excuseError, setExcuseError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [fallbackState, setFallbackState] = useState<{
+    classId: string | null;
+    records: AttendanceRecord[];
+  }>({ classId: null, records: [] });
+
+  const liveClassAttendanceCount = useMemo(() => {
+    if (!classItem) return 0;
+    let count = 0;
+    for (const record of attendance) {
+      if (record.classId === classItem.id) count += 1;
+    }
+    return count;
+  }, [attendance, classItem]);
+
+  useEffect(() => {
+    if (!open || !classItem || !db || liveClassAttendanceCount > 0) {
+      return;
+    }
+
+    let cancelled = false;
+    const targetClassId = classItem.id;
+    void getDocs(
+      query(collection(db, 'attendance'), where('classId', '==', targetClassId))
+    )
+      .then((snap) => {
+        if (cancelled) return;
+        const loaded = snap.docs.map((docSnap) => ({
+          ...(docSnap.data() as AttendanceRecord),
+          id: docSnap.id,
+        }));
+        setFallbackState({ classId: targetClassId, records: loaded });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFallbackState({ classId: targetClassId, records: [] });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, classItem, liveClassAttendanceCount]);
+
+  const loadingFallback = Boolean(
+    open &&
+      classItem &&
+      db &&
+      liveClassAttendanceCount === 0 &&
+      fallbackState.classId !== classItem.id
+  );
+
+  const fallbackRecords = useMemo(
+    () =>
+      classItem && fallbackState.classId === classItem.id
+        ? fallbackState.records
+        : [],
+    [classItem, fallbackState]
+  );
 
   const profileLookup = useMemo(() => {
     const map = new Map<string, StudentProfile>();
@@ -68,7 +128,9 @@ export function ClassAttendanceQuickModal({
 
   const classRows = useMemo(() => {
     if (!classItem) return [];
-    const deduped = deduplicateAttendanceRecords(attendance).filter(
+    const sourceRecords =
+      liveClassAttendanceCount > 0 ? attendance : fallbackRecords;
+    const deduped = deduplicateAttendanceRecords(sourceRecords).filter(
       (record) => record.classId === classItem.id
     );
     return deduped
@@ -82,7 +144,13 @@ export function ClassAttendanceQuickModal({
         }
         return a.fullName.localeCompare(b.fullName);
       });
-  }, [attendance, classItem, profileLookup]);
+  }, [
+    attendance,
+    classItem,
+    fallbackRecords,
+    liveClassAttendanceCount,
+    profileLookup,
+  ]);
 
   const counts = useMemo(() => {
     let present = 0;
@@ -112,6 +180,7 @@ export function ClassAttendanceQuickModal({
     setExcuseTargetId(null);
     setExcuseReason('');
     setExcuseError(null);
+    setFallbackState({ classId: null, records: [] });
     onClose();
   };
 
@@ -131,10 +200,24 @@ export function ClassAttendanceQuickModal({
     setExcuseError(null);
     setSavingId(record.id);
     try {
-      await correctAttendanceToExcused({
+      const res = await correctAttendanceToExcused({
         recordId: record.id,
         reason: trimmed,
       });
+      setFallbackState((prev) => ({
+        ...prev,
+        records: prev.records.map((item) =>
+          item.id === record.id
+            ? {
+                ...item,
+                status: 'present',
+                excusedCorrection: true,
+                correctionReason: trimmed,
+                correctedAt: res.correctedAt,
+              }
+            : item
+        ),
+      }));
       showToast({
         tone: 'success',
         title: 'Absence excused',
@@ -194,14 +277,18 @@ export function ClassAttendanceQuickModal({
           <div className="flex flex-col items-center justify-center rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-10 text-center">
             <Users className="h-6 w-6 text-[#64748B]" aria-hidden="true" />
             <p className="mt-2 text-sm font-semibold text-[#102A43]">
-              {counts.total === 0
-                ? 'No attendance records yet'
-                : 'No students in this filter'}
+              {loadingFallback
+                ? 'Loading attendance records...'
+                : counts.total === 0
+                  ? 'No attendance records yet'
+                  : 'No students in this filter'}
             </p>
             <p className="mt-1 text-xs text-[#64748B]">
-              {counts.total === 0
-                ? 'Records appear here once students check in or absences are recorded.'
-                : 'Switch between All, Present, or Absent to view other students.'}
+              {loadingFallback
+                ? 'Fetching archived records for this class session.'
+                : counts.total === 0
+                  ? 'Records appear here once students check in or absences are recorded.'
+                  : 'Switch between All, Present, or Absent to view other students.'}
             </p>
           </div>
         ) : (

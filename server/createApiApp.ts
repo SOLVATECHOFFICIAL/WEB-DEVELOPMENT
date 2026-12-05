@@ -3,11 +3,14 @@ import { getLagosNow, PROGRAMME_TIMEZONE } from '../shared/classSchedule.js';
 import {
   getAdminConfigurationMessage,
   getAdminServices,
+  getSupporterAdminServices,
+  getSupporterConfigError,
 } from './firebaseAdmin.js';
 import {
   getResolvedServerDatabaseUrl,
   getResolvedServerProjectId,
   getResolvedServerWebApiKey,
+  getResolvedSupporterDatabaseUrl,
   getServerEnvDiagnostics,
 } from './repoServerConfig.js';
 import { getConfiguredTeacherEmails, verifyTeacherFromIdToken } from './teacherAuth.js';
@@ -55,6 +58,8 @@ import {
   type TeacherAttendanceCodePayload,
 } from './attendanceHandlers.js';
 import {
+  handleGetNotificationPreferences,
+  handleGetUserNotifications,
   handleMarkNotificationsRead,
   handlePushSubscriptionMutation,
   handleUpdateNotificationPreferences,
@@ -62,6 +67,11 @@ import {
   type NotificationPreferencesPayload,
   type PushSubscriptionPayload,
 } from './notificationHandlers.js';
+import {
+  handleGetAnnouncements,
+  handleGetClasses,
+  handleGetTeacherAuditLogs,
+} from './globalReadHandlers.js';
 import {
   handleGetStudentReport,
   handleGetTeacherReport,
@@ -242,8 +252,11 @@ export function createApiApp(): express.Express {
   app.get('/api/diagnostics', async (_req, res) => {
     const envDiag = getServerEnvDiagnostics();
     const admin = getAdminServices();
+    const supporter = getSupporterAdminServices();
+    const supporterError = getSupporterConfigError();
     const projectId = getResolvedServerProjectId() || null;
     const databaseUrl = getResolvedServerDatabaseUrl() || null;
+    const supporterDatabaseUrl = getResolvedSupporterDatabaseUrl() || null;
     const hasWebApiKey = getResolvedServerWebApiKey().length > 0;
     const configuredTeacherEmails = getConfiguredTeacherEmails();
 
@@ -284,8 +297,28 @@ export function createApiApp(): express.Express {
       error?: string;
     } = { ok: false, error: 'Skipped (Firebase Admin SDK not initialized).' };
 
+    let supporterFirestoreCheck: {
+      ok: boolean;
+      code?: string;
+      error?: string;
+    } = {
+      ok: false,
+      error: 'Not configured (using Primary Firestore fallback).',
+    };
+
+    let supporterRtdbCheck: {
+      ok: boolean;
+      code?: string;
+      error?: string;
+    } = {
+      ok: false,
+      error: 'Not configured (optional).',
+    };
+
+    const checks: Array<Promise<void>> = [];
+
     if (admin) {
-      await Promise.all([
+      checks.push(
         withTimeout(
           admin.db.collection('applicationSettings').doc('programme').get(),
           3500,
@@ -317,14 +350,62 @@ export function createApiApp(): express.Express {
           .catch((err) => {
             const info = extractErr(err);
             authCheck = { ok: false, code: info.code, error: info.message };
-          }),
-      ]);
+          })
+      );
     }
+
+    if (supporter) {
+      checks.push(
+        withTimeout(
+          supporter.db.collection('classes').limit(1).get(),
+          3500,
+          'Supporter Firestore check'
+        )
+          .then(() => {
+            supporterFirestoreCheck = { ok: true };
+          })
+          .catch((err) => {
+            const info = extractErr(err);
+            supporterFirestoreCheck = {
+              ok: false,
+              code: info.code,
+              error: info.message,
+            };
+          })
+      );
+      if (supporter.rtdb) {
+        checks.push(
+          withTimeout(
+            supporter.rtdb.ref('globalMirror').get(),
+            2500,
+            'Supporter RTDB check'
+          )
+            .then(() => {
+              supporterRtdbCheck = { ok: true };
+            })
+            .catch((err) => {
+              const info = extractErr(err);
+              supporterRtdbCheck = {
+                ok: false,
+                code: info.code,
+                error: info.message,
+              };
+            })
+        );
+      }
+    }
+
+    await Promise.all(checks);
 
     res.status(200).json({
       serverTimeIso: new Date().toISOString(),
       adminConfigured: Boolean(admin),
       adminError: admin ? null : getAdminConfigurationMessage(),
+      supporterConfigured: envDiag.supporterConfigured,
+      supporterActive: Boolean(supporter),
+      supporterProjectId: supporter?.projectId || null,
+      supporterDatabaseUrl,
+      supporterError,
       missingServerEnv: envDiag.missingRequired,
       configuredProjectId: projectId,
       configuredDatabaseUrl: databaseUrl,
@@ -335,6 +416,8 @@ export function createApiApp(): express.Express {
         firestore: firestoreCheck,
         rtdb: rtdbCheck,
         auth: authCheck,
+        supporterFirestore: supporterFirestoreCheck,
+        supporterRtdb: supporterRtdbCheck,
       },
     });
   });
@@ -724,6 +807,81 @@ export function createApiApp(): express.Express {
         idToken,
         (req.body ?? {}) as ProgrammePreferencesPayload
       );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.get('/api/classes', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleGetClasses(idToken);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.get('/api/announcements', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleGetAnnouncements(idToken);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.get('/api/teacher/audit-logs', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleGetTeacherAuditLogs(idToken);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.get('/api/notifications', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleGetUserNotifications(idToken);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.get('/api/notifications/preferences', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleGetNotificationPreferences(idToken);
       res.status(200).json(result);
     } catch (error) {
       sendRouteError(res, error);

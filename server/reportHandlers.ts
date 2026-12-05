@@ -13,23 +13,27 @@ import {
 } from '../shared/attendanceAnalytics.js';
 import {
   getAdminConfigurationMessage,
-  getAdminServices,
+  getGlobalStorageServices,
 } from './firebaseAdmin.js';
+import {
+  getCachedClasses,
+  invalidateAuditLogsCache,
+} from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 const REPORT_CACHE_TTL_MS = 60_000;
 
-function requireAdmin() {
-  const admin = getAdminServices();
-  if (!admin) {
+function requireGlobalServices() {
+  const services = getGlobalStorageServices();
+  if (!services) {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
       getAdminConfigurationMessage()
     );
   }
-  return admin;
+  return services;
 }
 
 function sanitizeFilterString(value: unknown, maxLen = 128): string | undefined {
@@ -247,14 +251,15 @@ export async function handleGetTeacherReport(
     );
   }
 
-  const { db } = requireAdmin();
+  const { primary, globalDb, supporterRtdb } = requireGlobalServices();
+  const { db } = primary;
   const filters = normalizeReportFilters(rawBody);
   const forceRefresh = rawBody.forceRefresh === true;
   const nowMs = Date.now();
 
   if (!forceRefresh && isUnfilteredInstitutionQuery(filters)) {
     try {
-      const cacheSnap = await db
+      const cacheSnap = await globalDb
         .collection('reports')
         .doc('institution_summary_v1')
         .get();
@@ -279,11 +284,11 @@ export async function handleGetTeacherReport(
     }
   }
 
-  const [studentsSnap, teachersSnap, classesSnap, attendanceSnap] =
+  const [studentsSnap, teachersSnap, classDocs, attendanceSnap] =
     await Promise.all([
       db.collection('studentProfiles').get(),
       db.collection('teacherProfiles').get(),
-      db.collection('classes').get(),
+      getCachedClasses(globalDb, false, supporterRtdb),
       db.collection('attendance').get(),
     ]);
 
@@ -303,8 +308,8 @@ export async function handleGetTeacherReport(
     };
   });
 
-  const classes: AnalyticsClassInput[] = classesSnap.docs.map((d) =>
-    mapClassDoc(d.id, d.data())
+  const classes: AnalyticsClassInput[] = classDocs.map((d) =>
+    mapClassDoc(d.id, d.data)
   );
 
   const attendance: AnalyticsAttendanceInput[] = attendanceSnap.docs.map((d) =>
@@ -322,7 +327,7 @@ export async function handleGetTeacherReport(
   });
 
   if (isUnfilteredInstitutionQuery(filters)) {
-    void db
+    void globalDb
       .collection('reports')
       .doc('institution_summary_v1')
       .set({
@@ -344,7 +349,8 @@ export async function handleGetStudentReport(
   idToken: string,
   rawBody: Record<string, unknown>
 ): Promise<AttendanceReportPayload> {
-  const { auth, db } = requireAdmin();
+  const { primary, globalDb, supporterRtdb } = requireGlobalServices();
+  const { auth, db } = primary;
   const decoded = await auth.verifyIdToken(idToken);
   if (!decoded.uid || decoded.email_verified !== true) {
     throw new HttpRouteError(
@@ -384,13 +390,13 @@ export async function handleGetStudentReport(
     );
   }
 
-  const [classesSnap, attendanceSnap] = await Promise.all([
-    db.collection('classes').get(),
+  const [classDocs, attendanceSnap] = await Promise.all([
+    getCachedClasses(globalDb, false, supporterRtdb),
     db.collection('attendance').where('studentUid', '==', decoded.uid).get(),
   ]);
 
   const student = mapStudentDoc(decoded.uid, studentData);
-  const classes = classesSnap.docs.map((d) => mapClassDoc(d.id, d.data()));
+  const classes = classDocs.map((d) => mapClassDoc(d.id, d.data));
   const attendance = attendanceSnap.docs.map((d) =>
     mapAttendanceDoc(d.id, d.data())
   );
@@ -416,7 +422,8 @@ export async function handleLogReportExportAudit(
   idToken: string,
   rawBody: Record<string, unknown>
 ): Promise<{ logged: boolean; timestamp: string }> {
-  const { auth, db } = requireAdmin();
+  const { primary, globalDb } = requireGlobalServices();
+  const { auth } = primary;
   const decoded = await auth.verifyIdToken(idToken);
   if (!decoded.uid || decoded.email_verified !== true) {
     throw new HttpRouteError(
@@ -445,7 +452,7 @@ export async function handleLogReportExportAudit(
     return { logged: true, timestamp: now };
   }
 
-  await db
+  await globalDb
     .collection('auditLogs')
     .doc()
     .set({
@@ -457,6 +464,7 @@ export async function handleLogReportExportAudit(
       timestamp: now,
     })
     .catch(() => undefined);
+  invalidateAuditLogsCache();
 
   return { logged: true, timestamp: now };
 }

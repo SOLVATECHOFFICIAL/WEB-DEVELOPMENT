@@ -4,6 +4,11 @@ import { firebaseConfig, firebaseVapidKey } from '../config/firebaseConfig';
 import { auth, db, getMessagingClient } from '../lib/firebase';
 import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
+import { emitAppRefreshEvent } from './apiSubscription';
+import {
+  NOTIFICATIONS_UPDATED_EVENT,
+  NOTIF_PREFS_UPDATED_EVENT,
+} from './notificationService';
 
 const LOCAL_PUSH_TOKEN_KEY = 'webdev_active_push_token';
 const PUSH_PROMPT_ACCEPTED_KEY = 'webdev_push_prompt_accepted';
@@ -202,6 +207,7 @@ async function syncTokenWithBackend(
   );
 
   if (parsed.ok) {
+    emitAppRefreshEvent(NOTIF_PREFS_UPDATED_EVENT);
     return;
   }
 
@@ -550,13 +556,35 @@ export async function syncExistingPushTokenIfGranted(): Promise<void> {
 
   try {
     const uid = auth.currentUser.uid;
-    if (db) {
-      const prefsSnap = await getDoc(
-        doc(db, 'notificationPreferences', uid)
-      ).catch(() => null);
-      if (prefsSnap?.exists() && prefsSnap.data()?.pushEnabled === false) {
-        return;
+    let pushDisabled = false;
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const prefsRes = await fetch('/api/notifications/preferences', {
+        headers: { Authorization: `Bearer ${idToken}` },
+        cache: 'no-store',
+      });
+      const parsedPrefs = await parseApiResponse<{ pushEnabled?: boolean }>(
+        prefsRes
+      );
+      if (parsedPrefs.ok && parsedPrefs.data) {
+        pushDisabled = parsedPrefs.data.pushEnabled === false;
+      } else if (
+        (parsedPrefs.code === 'ADMIN_NOT_CONFIGURED' ||
+          parsedPrefs.code === 'API_UNAVAILABLE') &&
+        db
+      ) {
+        const prefsSnap = await getDoc(
+          doc(db, 'notificationPreferences', uid)
+        ).catch(() => null);
+        if (prefsSnap?.exists() && prefsSnap.data()?.pushEnabled === false) {
+          pushDisabled = true;
+        }
       }
+    } catch {
+      // Proceed with default check
+    }
+    if (pushDisabled) {
+      return;
     }
 
     const messaging = await getMessagingClient();
@@ -615,6 +643,10 @@ export function subscribeForegroundPushMessages(
           seenKeys.clear();
         }
         seenKeys.add(dedupeKey);
+      }
+
+      if (data.pushOnly !== 'true') {
+        emitAppRefreshEvent(NOTIFICATIONS_UPDATED_EVENT);
       }
 
       onReceive({

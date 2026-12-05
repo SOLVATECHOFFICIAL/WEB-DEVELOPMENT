@@ -1,16 +1,24 @@
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   updateDoc,
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { createApiSignalSubscription } from './apiSubscription';
 import {
+  NOTIFICATIONS_UPDATED_EVENT,
   markAllNotificationsAsRead,
   markNotificationAsRead,
 } from './notificationService';
+import {
+  subscribeToLiveStatePath,
+  subscribeToUnreadNotificationCount,
+} from './realtimeService';
 import {
   deduplicateAttendanceRecords,
   getAttendanceWindowState,
@@ -30,6 +38,9 @@ import type {
 } from '../types/programme';
 import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
+
+export const CLASSES_UPDATED_EVENT = 'webdev-classes-updated';
+export const ANNOUNCEMENTS_UPDATED_EVENT = 'webdev-announcements-updated';
 
 export interface StudentPersonalProfileUpdate {
   firstName: string;
@@ -67,33 +78,54 @@ export function subscribeToStudentProfile(
   );
 }
 
+function sortClassesList(items: ClassRecord[]): ClassRecord[] {
+  const sorted = [...items];
+  sorted.sort((a, b) => {
+    const keyA = `${a.scheduledDate || ''}T${a.startTime || ''}|${a.createdAt || ''}`;
+    const keyB = `${b.scheduledDate || ''}T${b.startTime || ''}|${b.createdAt || ''}`;
+    return keyB.localeCompare(keyA);
+  });
+  return sorted;
+}
+
 export function subscribeToProgrammeClasses(
   onData: (classes: ClassRecord[]) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
-    onData([]);
-    return () => {};
-  }
+  return createApiSignalSubscription<{ classes?: ClassRecord[] }, ClassRecord[]>({
+    endpoint: '/api/classes',
+    mapResponse: (payload) => sortClassesList(payload.classes ?? []),
+    onData,
+    onError,
+    windowEvents: [CLASSES_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToLiveStatePath('liveState/classesUpdatedAt', () => onTrigger()),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData([]);
+        return () => {};
+      }
 
-  return onSnapshot(
-    collection(db, 'classes'),
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) => ({
-        ...(docSnap.data() as ClassRecord),
-        id: docSnap.id,
-      }));
-      items.sort((a, b) => {
-        const keyA = `${a.scheduledDate || ''}T${a.startTime || ''}|${a.createdAt || ''}`;
-        const keyB = `${b.scheduledDate || ''}T${b.startTime || ''}|${b.createdAt || ''}`;
-        return keyB.localeCompare(keyA);
-      });
-      onData(items);
+      const q = query(
+        collection(db, 'classes'),
+        orderBy('scheduledDate', 'desc'),
+        limit(120)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((docSnap) => ({
+            ...(docSnap.data() as ClassRecord),
+            id: docSnap.id,
+          }));
+          onData(sortClassesList(items));
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
 }
 
 export function subscribeToStudentAttendance(
@@ -106,7 +138,11 @@ export function subscribeToStudentAttendance(
     return () => {};
   }
 
-  const q = query(collection(db, 'attendance'), where('studentUid', '==', uid));
+  const q = query(
+    collection(db, 'attendance'),
+    where('studentUid', '==', uid),
+    limit(300)
+  );
   return onSnapshot(
     q,
     (snapshot) => {
@@ -128,40 +164,80 @@ export function subscribeToStudentAttendance(
   );
 }
 
+function sortAnnouncementsList(
+  items: AnnouncementRecord[]
+): AnnouncementRecord[] {
+  const sorted = [...items];
+  sorted.sort((a, b) => {
+    const tsA = Date.parse(a.publishedAt || a.updatedAt || a.createdAt || '') || 0;
+    const tsB = Date.parse(b.publishedAt || b.updatedAt || b.createdAt || '') || 0;
+    if (tsB !== tsA) return tsB - tsA;
+    const dateA = a.publishedAt || a.updatedAt || a.createdAt || '';
+    const dateB = b.publishedAt || b.updatedAt || b.createdAt || '';
+    return dateB.localeCompare(dateA);
+  });
+  return sorted;
+}
+
 export function subscribeToPublishedAnnouncements(
   onData: (announcements: AnnouncementRecord[]) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
-    onData([]);
-    return () => {};
-  }
+  return createApiSignalSubscription<
+    { announcements?: AnnouncementRecord[] },
+    AnnouncementRecord[]
+  >({
+    endpoint: '/api/announcements',
+    mapResponse: (payload) =>
+      sortAnnouncementsList(
+        (payload.announcements ?? []).filter((item) => item.published === true)
+      ),
+    onData,
+    onError,
+    windowEvents: [ANNOUNCEMENTS_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToLiveStatePath('liveState/announcementsUpdatedAt', () =>
+        onTrigger()
+      ),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData([]);
+        return () => {};
+      }
 
-  const q = query(
-    collection(db, 'announcements'),
-    where('published', '==', true)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) => ({
-        ...(docSnap.data() as AnnouncementRecord),
-        id: docSnap.id,
-      }));
-      items.sort((a, b) => {
-        const tsA = Date.parse(a.publishedAt || a.updatedAt || a.createdAt || '') || 0;
-        const tsB = Date.parse(b.publishedAt || b.updatedAt || b.createdAt || '') || 0;
-        if (tsB !== tsA) return tsB - tsA;
-        const dateA = a.publishedAt || a.updatedAt || a.createdAt || '';
-        const dateB = b.publishedAt || b.updatedAt || b.createdAt || '';
-        return dateB.localeCompare(dateA);
-      });
-      onData(items);
+      const q = query(
+        collection(db, 'announcements'),
+        where('published', '==', true),
+        limit(40)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((docSnap) => ({
+            ...(docSnap.data() as AnnouncementRecord),
+            id: docSnap.id,
+          }));
+          onData(sortAnnouncementsList(items));
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
+}
+
+function sortNotificationsList(
+  items: NotificationRecord[]
+): NotificationRecord[] {
+  const sorted = [...items];
+  sorted.sort((a, b) => {
+    const tsA = Date.parse(a.createdAt || '') || 0;
+    const tsB = Date.parse(b.createdAt || '') || 0;
+    if (tsB !== tsA) return tsB - tsA;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+  return sorted;
 }
 
 export function subscribeToStudentNotifications(
@@ -169,34 +245,49 @@ export function subscribeToStudentNotifications(
   onData: (notifications: NotificationRecord[]) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
+  if (!uid) {
     onData([]);
     return () => {};
   }
 
-  const q = query(
-    collection(db, 'notifications'),
-    where('userId', '==', uid)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) => ({
-        ...(docSnap.data() as NotificationRecord),
-        id: docSnap.id,
-      }));
-      items.sort((a, b) => {
-        const tsA = Date.parse(a.createdAt || '') || 0;
-        const tsB = Date.parse(b.createdAt || '') || 0;
-        if (tsB !== tsA) return tsB - tsA;
-        return (b.createdAt || '').localeCompare(a.createdAt || '');
-      });
-      onData(items);
+  return createApiSignalSubscription<
+    { notifications?: NotificationRecord[] },
+    NotificationRecord[]
+  >({
+    endpoint: '/api/notifications',
+    mapResponse: (payload) =>
+      sortNotificationsList(payload.notifications ?? []),
+    onData,
+    onError,
+    windowEvents: [NOTIFICATIONS_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToUnreadNotificationCount(uid, () => onTrigger()),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData([]);
+        return () => {};
+      }
+
+      const q = query(
+        collection(db, 'notifications'),
+        where('userId', '==', uid),
+        limit(80)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((docSnap) => ({
+            ...(docSnap.data() as NotificationRecord),
+            id: docSnap.id,
+          }));
+          onData(sortNotificationsList(items));
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
 }
 
 export async function markStudentNotificationRead(

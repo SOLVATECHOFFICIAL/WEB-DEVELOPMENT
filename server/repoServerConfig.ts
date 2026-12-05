@@ -68,9 +68,18 @@ export function resolveAuthorizedTeacherEmails(
   );
 }
 
+export function getResolvedSupporterProjectId(): string {
+  return normalizeConfigString(process.env.SUPPORTER_FIREBASE_PROJECT_ID);
+}
+
+export function getResolvedSupporterDatabaseUrl(): string {
+  return normalizeConfigString(process.env.SUPPORTER_FIREBASE_DATABASE_URL);
+}
+
 export interface ServerEnvDiagnostics {
   configured: boolean;
   missingRequired: string[];
+  supporterConfigured: boolean;
 }
 
 export function getServerEnvDiagnostics(): ServerEnvDiagnostics {
@@ -96,8 +105,18 @@ export function getServerEnvDiagnostics(): ServerEnvDiagnostics {
     missingRequired.push('AUTHORIZED_TEACHER_EMAILS');
   }
 
+  const hasSupporterJson =
+    normalizeConfigString(process.env.SUPPORTER_FIREBASE_SERVICE_ACCOUNT_JSON)
+      .length > 0;
+  const hasSupporterSplit =
+    normalizeConfigString(process.env.SUPPORTER_FIREBASE_CLIENT_EMAIL).length >
+      0 &&
+    normalizeConfigString(process.env.SUPPORTER_FIREBASE_PRIVATE_KEY).length >
+      0;
+
   return {
     configured: !missingRequired.includes('FIREBASE_SERVICE_ACCOUNT_JSON'),
     missingRequired,
+    supporterConfigured: hasSupporterJson || hasSupporterSplit,
   };
 }

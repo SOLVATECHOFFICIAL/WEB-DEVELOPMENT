@@ -2,7 +2,14 @@ import { findProgrammePlacement } from '../shared/academicCatalogue.js';
 import {
   getAdminConfigurationMessage,
   getAdminServices,
+  getGlobalStorageServices,
 } from './firebaseAdmin.js';
+import {
+  getCachedProgrammeSettings,
+  invalidateApprovedStudentsCache,
+  invalidateAuditLogsCache,
+  invalidateProgrammeSettingsCache,
+} from './firestoreCache.js';
 import {
   deliverNotificationsToActiveTeachers,
   deliverNotificationsToUsers,
@@ -21,16 +28,16 @@ export class HttpRouteError extends Error {
   }
 }
 
-function requireAdmin() {
-  const admin = getAdminServices();
-  if (!admin) {
+function requireGlobalServices() {
+  const services = getGlobalStorageServices();
+  if (!services) {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
       getAdminConfigurationMessage()
     );
   }
-  return admin;
+  return services;
 }
 
 function normalizeEmail(email: string): string {
@@ -52,12 +59,9 @@ export async function handleGetRegistrationStatus(): Promise<{
 }> {
   const admin = getAdminServices();
   if (admin) {
-    const snap = await admin.db
-      .collection('applicationSettings')
-      .doc('programme')
-      .get();
-    const registrationOpen = snap.exists
-      ? snap.data()?.registrationOpen !== false
+    const settings = await getCachedProgrammeSettings(admin.db);
+    const registrationOpen = settings.exists
+      ? settings.data?.registrationOpen !== false
       : true;
     return { registrationOpen, adminConfigured: true };
   }
@@ -94,11 +98,8 @@ export async function handleGetMaintenanceStatus(): Promise<{
 }> {
   const admin = getAdminServices();
   if (admin) {
-    const snap = await admin.db
-      .collection('applicationSettings')
-      .doc('programme')
-      .get();
-    const data = snap.exists ? snap.data() : undefined;
+    const settings = await getCachedProgrammeSettings(admin.db);
+    const data = settings.exists ? settings.data : undefined;
     return {
       maintenanceMode: data?.maintenanceMode === true,
       updatedAt:
@@ -140,11 +141,8 @@ export async function handleGetMaintenanceStatus(): Promise<{
 export async function assertSiteNotInMaintenance(): Promise<void> {
   const admin = getAdminServices();
   if (!admin) return;
-  const snap = await admin.db
-    .collection('applicationSettings')
-    .doc('programme')
-    .get();
-  if (snap.exists && snap.data()?.maintenanceMode === true) {
+  const settings = await getCachedProgrammeSettings(admin.db);
+  if (settings.exists && settings.data?.maintenanceMode === true) {
     throw new HttpRouteError(
       503,
       'SITE_MAINTENANCE',
@@ -171,7 +169,8 @@ export async function handleSubmitRegistration(
   uid: string;
   accountStatus: string;
 }> {
-  const { auth, db, rtdb, messaging } = requireAdmin();
+  const { primary, globalDb } = requireGlobalServices();
+  const { auth, db, rtdb, messaging } = primary;
   const decoded = await auth.verifyIdToken(idToken);
   const uid = decoded.uid;
   const tokenEmail = normalizeEmail(decoded.email || '');
@@ -358,9 +357,11 @@ export async function handleSubmitRegistration(
       submittedAt: now,
       updatedAt: now,
     });
+  });
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
+  const auditRef = globalDb.collection('auditLogs').doc();
+  await auditRef
+    .set({
       id: auditRef.id,
       action: 'STUDENT_APPLICATION_SUBMITTED',
       actorUid: uid,
@@ -368,11 +369,14 @@ export async function handleSubmitRegistration(
       targetStudentUid: uid,
       newStatus: initialStatus,
       timestamp: now,
-    });
-  });
+    })
+    .catch(() => undefined);
+  invalidateAuditLogsCache();
+  invalidateApprovedStudentsCache();
 
   await deliverNotificationsToActiveTeachers({
-    db,
+    db: globalDb,
+    identityDb: db,
     rtdb,
     messaging,
     title: `New Student Application: ${fullName}`,
@@ -420,7 +424,8 @@ export async function handleTeacherDecision(
     );
   }
 
-  const { db, rtdb, messaging } = requireAdmin();
+  const { primary, globalDb } = requireGlobalServices();
+  const { db, rtdb, messaging } = primary;
   const studentUid = sanitizeText(payload.studentUid);
   const action = payload.action;
   const reason = sanitizeText(payload.reason);
@@ -618,26 +623,31 @@ export async function handleTeacherDecision(
       );
     }
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
+    return {
+      studentUid,
+      accountStatus: nextStatus,
+      studentId: assignedStudentId,
+      previousStatus: currentStatus,
+    };
+  });
+
+  const auditRef = globalDb.collection('auditLogs').doc();
+  await auditRef
+    .set({
       id: auditRef.id,
       action: `APPLICATION_${action}`,
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetStudentUid: studentUid,
-      previousStatus: currentStatus,
-      newStatus: nextStatus,
-      ...(assignedStudentId ? { studentId: assignedStudentId } : {}),
+      previousStatus: result.previousStatus,
+      newStatus: result.accountStatus,
+      ...(result.studentId ? { studentId: result.studentId } : {}),
       ...(reason ? { reason } : {}),
       timestamp: now,
-    });
-
-    return {
-      studentUid,
-      accountStatus: nextStatus,
-      studentId: assignedStudentId,
-    };
-  });
+    })
+    .catch(() => undefined);
+  invalidateAuditLogsCache();
+  invalidateApprovedStudentsCache();
 
   const statusMessageMap: Record<
     TeacherDecisionAction,
@@ -678,7 +688,8 @@ export async function handleTeacherDecision(
 
   const info = statusMessageMap[action];
   await deliverNotificationsToUsers({
-    db,
+    db: globalDb,
+    identityDb: db,
     rtdb,
     messaging,
     recipientUids: [studentUid],
@@ -692,7 +703,11 @@ export async function handleTeacherDecision(
     now,
   });
 
-  return result;
+  return {
+    studentUid: result.studentUid,
+    accountStatus: result.accountStatus,
+    studentId: result.studentId,
+  };
 }
 
 export async function handleUpdateRegistrationSetting(
@@ -708,13 +723,14 @@ export async function handleUpdateRegistrationSetting(
     );
   }
 
-  const { db } = requireAdmin();
+  const { primary, globalDb } = requireGlobalServices();
+  const { db } = primary;
   const now = new Date().toISOString();
 
-  await db.runTransaction(async (tx) => {
+  const previousState = await db.runTransaction(async (tx) => {
     const settingsRef = db.collection('applicationSettings').doc('programme');
     const currentSnap = await tx.get(settingsRef);
-    const previousState = currentSnap.exists
+    const prev = currentSnap.exists
       ? currentSnap.data()?.registrationOpen !== false
       : true;
 
@@ -730,8 +746,12 @@ export async function handleUpdateRegistrationSetting(
       { merge: true }
     );
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
+    return prev;
+  });
+
+  const auditRef = globalDb.collection('auditLogs').doc();
+  await auditRef
+    .set({
       id: auditRef.id,
       action: registrationOpen ? 'REGISTRATION_OPENED' : 'REGISTRATION_CLOSED',
       actorUid: teacher.uid,
@@ -739,8 +759,10 @@ export async function handleUpdateRegistrationSetting(
       previousState,
       newState: Boolean(registrationOpen),
       timestamp: now,
-    });
-  });
+    })
+    .catch(() => undefined);
+  invalidateAuditLogsCache();
+  invalidateProgrammeSettingsCache();
 
   return {
     registrationOpen: Boolean(registrationOpen),
@@ -765,14 +787,15 @@ export async function handleUpdateMaintenanceSetting(
     );
   }
 
-  const { db } = requireAdmin();
+  const { primary, globalDb } = requireGlobalServices();
+  const { db } = primary;
   const now = new Date().toISOString();
   const nextValue = Boolean(maintenanceMode);
 
-  await db.runTransaction(async (tx) => {
+  const previousState = await db.runTransaction(async (tx) => {
     const settingsRef = db.collection('applicationSettings').doc('programme');
     const currentSnap = await tx.get(settingsRef);
-    const previousState = currentSnap.exists
+    const prev = currentSnap.exists
       ? currentSnap.data()?.maintenanceMode === true
       : false;
 
@@ -791,8 +814,12 @@ export async function handleUpdateMaintenanceSetting(
       { merge: true }
     );
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
+    return prev;
+  });
+
+  const auditRef = globalDb.collection('auditLogs').doc();
+  await auditRef
+    .set({
       id: auditRef.id,
       action: nextValue ? 'MAINTENANCE_MODE_ENABLED' : 'MAINTENANCE_MODE_DISABLED',
       actorUid: teacher.uid,
@@ -800,8 +827,10 @@ export async function handleUpdateMaintenanceSetting(
       previousState,
       newState: nextValue,
       timestamp: now,
-    });
-  });
+    })
+    .catch(() => undefined);
+  invalidateAuditLogsCache();
+  invalidateProgrammeSettingsCache();
 
   return {
     maintenanceMode: nextValue,

@@ -13,6 +13,13 @@ import type {
 } from '../types/programme';
 import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
+import {
+  createApiSignalSubscription,
+  emitAppRefreshEvent,
+} from './apiSubscription';
+
+export const NOTIF_PREFS_UPDATED_EVENT = 'webdev-notif-prefs-updated';
+export const NOTIFICATIONS_UPDATED_EVENT = 'webdev-notifications-updated';
 
 export interface NotificationPreferencesInput {
   announcements: boolean;
@@ -56,33 +63,52 @@ export function subscribeToNotificationPreferences(
   onData: (prefs: NotificationPreferencesRecord) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
-    onData(getDefaultNotificationPreferences(uid));
-    return () => {};
-  }
-
-  return onSnapshot(
-    doc(db, 'notificationPreferences', uid),
-    (snapshot) => {
-      if (!snapshot.exists()) {
+  return createApiSignalSubscription<
+    NotificationPreferencesRecord,
+    NotificationPreferencesRecord
+  >({
+    endpoint: '/api/notifications/preferences',
+    mapResponse: (data) => ({
+      userId: uid,
+      announcements: data.announcements !== false,
+      classes: data.classes !== false,
+      attendance: data.attendance !== false,
+      pushEnabled: Boolean(data.pushEnabled),
+      essentialAccountAlerts: true,
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+    }),
+    onData,
+    onError,
+    windowEvents: [NOTIF_PREFS_UPDATED_EVENT],
+    createFirestoreFallback: () => {
+      if (!db) {
         onData(getDefaultNotificationPreferences(uid));
-        return;
+        return () => {};
       }
-      const data = snapshot.data() as Partial<NotificationPreferencesRecord>;
-      onData({
-        userId: uid,
-        announcements: data.announcements !== false,
-        classes: data.classes !== false,
-        attendance: data.attendance !== false,
-        pushEnabled: Boolean(data.pushEnabled),
-        essentialAccountAlerts: true,
-        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
-      });
+      return onSnapshot(
+        doc(db, 'notificationPreferences', uid),
+        (snapshot) => {
+          if (!snapshot.exists()) {
+            onData(getDefaultNotificationPreferences(uid));
+            return;
+          }
+          const data = snapshot.data() as Partial<NotificationPreferencesRecord>;
+          onData({
+            userId: uid,
+            announcements: data.announcements !== false,
+            classes: data.classes !== false,
+            attendance: data.attendance !== false,
+            pushEnabled: Boolean(data.pushEnabled),
+            essentialAccountAlerts: true,
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : '',
+          });
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
 }
 
 export async function updateNotificationPreferences(
@@ -108,6 +134,7 @@ export async function updateNotificationPreferences(
 
   const parsed = await parseApiResponse<NotificationPreferencesRecord>(response);
   if (parsed.ok && parsed.data) {
+    emitAppRefreshEvent(NOTIF_PREFS_UPDATED_EVENT);
     return parsed.data;
   }
 
@@ -129,6 +156,7 @@ export async function updateNotificationPreferences(
     await setDoc(doc(db, 'notificationPreferences', uid), record, {
       merge: true,
     });
+    emitAppRefreshEvent(NOTIF_PREFS_UPDATED_EVENT);
     return record;
   }
 
@@ -160,6 +188,7 @@ export async function markNotificationAsRead(
     }>(response);
 
     if (parsed.ok) {
+      emitAppRefreshEvent(NOTIFICATIONS_UPDATED_EVENT);
       return;
     }
 
@@ -179,6 +208,7 @@ export async function markNotificationAsRead(
       read: true,
       readAt: new Date().toISOString(),
     });
+    emitAppRefreshEvent(NOTIFICATIONS_UPDATED_EVENT);
   }
 }
 
@@ -204,6 +234,7 @@ export async function markAllNotificationsAsRead(
     }>(response);
 
     if (parsed.ok) {
+      emitAppRefreshEvent(NOTIFICATIONS_UPDATED_EVENT);
       return;
     }
 
@@ -225,5 +256,6 @@ export async function markAllNotificationsAsRead(
       batch.update(doc(db, 'notifications', id), { read: true, readAt: now });
     }
     await batch.commit();
+    emitAppRefreshEvent(NOTIFICATIONS_UPDATED_EVENT);
   }
 }

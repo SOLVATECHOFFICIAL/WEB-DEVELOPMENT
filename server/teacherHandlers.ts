@@ -1,7 +1,15 @@
 import {
   getAdminConfigurationMessage,
   getAdminServices,
+  getGlobalStorageServices,
 } from './firebaseAdmin.js';
+import {
+  getCachedActiveTeachers,
+  getCachedProgrammeSettings,
+  invalidateActiveTeachersCache,
+  invalidateAuditLogsCache,
+  invalidateProgrammeSettingsCache,
+} from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { getResolvedServerProjectId } from './repoServerConfig.js';
 import {
@@ -26,6 +34,10 @@ function requireAdmin() {
   return admin;
 }
 
+function getAuditDb() {
+  return getGlobalStorageServices()?.globalDb ?? requireAdmin().db;
+}
+
 export interface TeacherSignupStatusResponse {
   teacherSignupEnabled: boolean;
   seatsFull: boolean;
@@ -37,15 +49,12 @@ export interface TeacherSignupStatusResponse {
 export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatusResponse> {
   const admin = getAdminServices();
   if (admin) {
-    const [settingsSnap, teacherProfilesSnap] = await Promise.all([
-      admin.db.collection('applicationSettings').doc('programme').get(),
-      admin.db.collection('teacherProfiles').get(),
+    const [settingsRes, activeTeachers] = await Promise.all([
+      getCachedProgrammeSettings(admin.db),
+      getCachedActiveTeachers(admin.db),
     ]);
 
-    const activeTeachersCount = teacherProfilesSnap.docs.filter(
-      (docSnap) => docSnap.data()?.active === true
-    ).length;
-    const currentCount = activeTeachersCount;
+    const currentCount = activeTeachers.length;
     const seatsFull = currentCount >= MAX_TEACHER_ACCOUNTS;
 
     if (seatsFull) {
@@ -58,8 +67,8 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
       };
     }
 
-    const storedSetting = settingsSnap.exists
-      ? settingsSnap.data()?.teacherSignupEnabled
+    const storedSetting = settingsRes.exists
+      ? settingsRes.data?.teacherSignupEnabled
       : undefined;
 
     // When 0 active teachers exist yet, keep first-admin onboarding open so the initial admin can sign in.
@@ -492,17 +501,6 @@ export async function handleProvisionTeacher(
       { merge: true }
     );
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
-      id: auditRef.id,
-      action: 'TEACHER_ACCOUNT_PROVISIONED',
-      actorUid: user.uid,
-      actorEmail: user.email,
-      newStatus: 'TEACHER_ADMIN',
-      reason: `Provisioned Teacher Admin seat ${nextCount} of ${MAX_TEACHER_ACCOUNTS}`,
-      timestamp: now,
-    });
-
     return {
       uid: user.uid,
       role: 'TEACHER_ADMIN' as const,
@@ -510,6 +508,24 @@ export async function handleProvisionTeacher(
       teacherCount: nextCount,
     };
   });
+
+  if (!txResult.alreadyProvisioned) {
+    const auditRef = getAuditDb().collection('auditLogs').doc();
+    await auditRef
+      .set({
+        id: auditRef.id,
+        action: 'TEACHER_ACCOUNT_PROVISIONED',
+        actorUid: user.uid,
+        actorEmail: user.email,
+        newStatus: 'TEACHER_ADMIN',
+        reason: `Provisioned Teacher Admin seat ${txResult.teacherCount} of ${MAX_TEACHER_ACCOUNTS}`,
+        timestamp: now,
+      })
+      .catch(() => undefined);
+    invalidateAuditLogsCache();
+    invalidateActiveTeachersCache();
+    invalidateProgrammeSettingsCache();
+  }
 
   if (validatedPassword) {
     await auth.updateUser(user.uid, { password: validatedPassword });
@@ -601,28 +617,37 @@ export async function handleUpdateTeacherSignupSetting(
       { merge: true }
     );
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
-      id: auditRef.id,
-      action: nextValue ? 'TEACHER_SIGNUP_ENABLED' : 'TEACHER_SIGNUP_DISABLED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      previousState,
-      newState: nextValue,
-      timestamp: now,
-    });
-
     return {
-      teacherSignupEnabled: nextValue,
-      seatsFull,
-      maxTeachers: MAX_TEACHER_ACCOUNTS,
-      teacherCount: currentCount,
-      adminConfigured: true,
-      updatedAt: now,
+      previousState,
+      response: {
+        teacherSignupEnabled: nextValue,
+        seatsFull,
+        maxTeachers: MAX_TEACHER_ACCOUNTS,
+        teacherCount: currentCount,
+        adminConfigured: true,
+        updatedAt: now,
+      },
     };
   });
 
-  return result;
+  const auditRef = getAuditDb().collection('auditLogs').doc();
+  await auditRef
+    .set({
+      id: auditRef.id,
+      action: result.response.teacherSignupEnabled
+        ? 'TEACHER_SIGNUP_ENABLED'
+        : 'TEACHER_SIGNUP_DISABLED',
+      actorUid: teacher.uid,
+      actorEmail: teacher.email,
+      previousState: result.previousState,
+      newState: result.response.teacherSignupEnabled,
+      timestamp: now,
+    })
+    .catch(() => undefined);
+  invalidateAuditLogsCache();
+  invalidateActiveTeachersCache();
+  invalidateProgrammeSettingsCache();
+  return result.response;
 }
 
 export interface TeacherAdminEntry {
@@ -910,17 +935,20 @@ export async function handleMutateTeacherAdmin(
         },
         { merge: true }
       );
+    });
 
-      const auditRef = db.collection('auditLogs').doc();
-      tx.set(auditRef, {
+    const auditRef = getAuditDb().collection('auditLogs').doc();
+    await auditRef
+      .set({
         id: auditRef.id,
         action: 'TEACHER_ADMIN_EMAIL_ADDED',
         actorUid: caller.uid,
         actorEmail: caller.email,
         targetEmail: email,
         timestamp: now,
-      });
-    });
+      })
+      .catch(() => undefined);
+    invalidateAuditLogsCache();
 
     return handleListTeacherAdmins(idToken);
   }
@@ -1047,18 +1075,23 @@ export async function handleMutateTeacherAdmin(
       );
     }
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
+    return matchingTeacherDoc ? matchingTeacherDoc.id : null;
+  });
+
+  const auditRef = getAuditDb().collection('auditLogs').doc();
+  await auditRef
+    .set({
       id: auditRef.id,
       action: 'TEACHER_ADMIN_EMAIL_REMOVED',
       actorUid: caller.uid,
       actorEmail: caller.email,
       targetEmail: email,
       timestamp: now,
-    });
-
-    return matchingTeacherDoc ? matchingTeacherDoc.id : null;
-  });
+    })
+    .catch(() => undefined);
+  invalidateAuditLogsCache();
+  invalidateActiveTeachersCache();
+  invalidateProgrammeSettingsCache();
 
   if (removedUid) {
     try {

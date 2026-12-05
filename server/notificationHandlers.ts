@@ -1,21 +1,28 @@
 import crypto from 'crypto';
 import {
   getAdminConfigurationMessage,
-  getAdminServices,
+  getGlobalStorageServices,
 } from './firebaseAdmin.js';
+import {
+  getCachedNotificationPrefsMap,
+  getCachedUserNotifications,
+  invalidateFcmTokensCache,
+  invalidateUserNotificationsCache,
+  invalidateUserPrefsCache,
+} from './firestoreCache.js';
 import { syncUserUnreadCountRtdb } from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
 
-function requireAdmin() {
-  const admin = getAdminServices();
-  if (!admin) {
+function requireGlobalServices() {
+  const services = getGlobalStorageServices();
+  if (!services) {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
       getAdminConfigurationMessage()
     );
   }
-  return admin;
+  return services;
 }
 
 function sanitizeText(value: unknown, maxLength = 512): string {
@@ -28,8 +35,8 @@ function hashTokenId(token: string): string {
 }
 
 async function requireVerifiedUser(idToken: string) {
-  const admin = requireAdmin();
-  const decoded = await admin.auth.verifyIdToken(idToken);
+  const services = requireGlobalServices();
+  const decoded = await services.primary.auth.verifyIdToken(idToken);
   if (!decoded.uid || decoded.email_verified !== true) {
     throw new HttpRouteError(
       403,
@@ -37,7 +44,7 @@ async function requireVerifiedUser(idToken: string) {
       'Email verification is required.'
     );
   }
-  return { admin, uid: decoded.uid };
+  return { services, uid: decoded.uid };
 }
 
 export interface PushSubscriptionPayload {
@@ -51,8 +58,8 @@ export async function handlePushSubscriptionMutation(
   idToken: string,
   payload: PushSubscriptionPayload
 ): Promise<{ active: boolean; updatedAt: string }> {
-  const { admin, uid } = await requireVerifiedUser(idToken);
-  const { db } = admin;
+  const { services, uid } = await requireVerifiedUser(idToken);
+  const { globalDb } = services;
 
   const action = sanitizeText(payload.action, 20).toUpperCase();
   const token = sanitizeText(payload.token, 512);
@@ -69,21 +76,26 @@ export async function handlePushSubscriptionMutation(
   }
 
   const tokenDocId = hashTokenId(token);
-  const tokenRef = db.collection('fcmTokens').doc(tokenDocId);
+  const tokenRef = globalDb.collection('fcmTokens').doc(tokenDocId);
 
   if (action === 'UNREGISTER') {
     const existing = await tokenRef.get();
     if (existing.exists && existing.data()?.userId === uid) {
       await tokenRef.delete();
+      invalidateFcmTokensCache(uid);
     }
     return { active: false, updatedAt: now };
   }
 
   if (action === 'REGISTER') {
     const existing = await tokenRef.get();
-    if (existing.exists && existing.data()?.userId !== uid) {
+    const previousOwnerUid = existing.exists
+      ? (existing.data()?.userId as string | undefined)
+      : undefined;
+    if (previousOwnerUid && previousOwnerUid !== uid) {
       // Token moved to another signed-in user on the same browser; replace ownership cleanly
       await tokenRef.delete();
+      invalidateFcmTokensCache(previousOwnerUid);
     }
 
     await tokenRef.set({
@@ -100,7 +112,7 @@ export async function handlePushSubscriptionMutation(
       lastSeenAt: now,
     });
 
-    await db
+    await globalDb
       .collection('notificationPreferences')
       .doc(uid)
       .set(
@@ -113,6 +125,8 @@ export async function handlePushSubscriptionMutation(
         { merge: true }
       );
 
+    invalidateFcmTokensCache(uid);
+    invalidateUserPrefsCache(uid);
     return { active: true, updatedAt: now };
   }
 
@@ -130,6 +144,34 @@ export interface NotificationPreferencesPayload {
   pushEnabled?: unknown;
 }
 
+export async function handleGetNotificationPreferences(
+  idToken: string
+): Promise<{
+  userId: string;
+  announcements: boolean;
+  classes: boolean;
+  attendance: boolean;
+  pushEnabled: boolean;
+  essentialAccountAlerts: true;
+  updatedAt: string;
+}> {
+  const { services, uid } = await requireVerifiedUser(idToken);
+  const prefsMap = await getCachedNotificationPrefsMap(services.globalDb, [uid]);
+  const stored = prefsMap.get(uid) as
+    | ({ updatedAt?: string } & Record<string, unknown>)
+    | undefined;
+
+  return {
+    userId: uid,
+    announcements: stored?.announcements !== false,
+    classes: stored?.classes !== false,
+    attendance: stored?.attendance !== false,
+    pushEnabled: Boolean(stored?.pushEnabled),
+    essentialAccountAlerts: true,
+    updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : '',
+  };
+}
+
 export async function handleUpdateNotificationPreferences(
   idToken: string,
   payload: NotificationPreferencesPayload
@@ -142,8 +184,8 @@ export async function handleUpdateNotificationPreferences(
   essentialAccountAlerts: true;
   updatedAt: string;
 }> {
-  const { admin, uid } = await requireVerifiedUser(idToken);
-  const { db } = admin;
+  const { services, uid } = await requireVerifiedUser(idToken);
+  const { globalDb } = services;
 
   const now = new Date().toISOString();
   const nextPrefs = {
@@ -156,12 +198,26 @@ export async function handleUpdateNotificationPreferences(
     updatedAt: now,
   };
 
-  await db
+  await globalDb
     .collection('notificationPreferences')
     .doc(uid)
     .set(nextPrefs, { merge: true });
 
+  invalidateUserPrefsCache(uid);
   return nextPrefs;
+}
+
+export async function handleGetUserNotifications(
+  idToken: string
+): Promise<{ notifications: Array<Record<string, unknown>> }> {
+  const { services, uid } = await requireVerifiedUser(idToken);
+  const items = await getCachedUserNotifications(services.globalDb, uid, false, 80);
+  return {
+    notifications: items.map((docItem) => ({
+      ...docItem.data,
+      id: docItem.id,
+    })),
+  };
 }
 
 export interface MarkNotificationsReadPayload {
@@ -173,15 +229,15 @@ export async function handleMarkNotificationsRead(
   idToken: string,
   payload: MarkNotificationsReadPayload
 ): Promise<{ updatedCount: number; unreadCount: number }> {
-  const { admin, uid } = await requireVerifiedUser(idToken);
-  const { db, rtdb } = admin;
+  const { services, uid } = await requireVerifiedUser(idToken);
+  const { primary, globalDb } = services;
   const now = new Date().toISOString();
 
   const markAll = payload.markAll === true;
   let updatedCount = 0;
 
   if (markAll) {
-    const unreadSnap = await db
+    const unreadSnap = await globalDb
       .collection('notifications')
       .where('userId', '==', uid)
       .where('read', '==', false)
@@ -190,7 +246,7 @@ export async function handleMarkNotificationsRead(
     const docs = unreadSnap.docs;
     for (let i = 0; i < docs.length; i += 400) {
       const slice = docs.slice(i, i + 400);
-      const batch = db.batch();
+      const batch = globalDb.batch();
       for (const docSnap of slice) {
         batch.set(
           docSnap.ref,
@@ -211,7 +267,7 @@ export async function handleMarkNotificationsRead(
       );
     }
 
-    const notifRef = db.collection('notifications').doc(notificationId);
+    const notifRef = globalDb.collection('notifications').doc(notificationId);
     const snap = await notifRef.get();
     if (!snap.exists) {
       throw new HttpRouteError(
@@ -234,6 +290,11 @@ export async function handleMarkNotificationsRead(
     }
   }
 
-  const unreadCount = await syncUserUnreadCountRtdb(db, rtdb, uid);
+  invalidateUserNotificationsCache(uid);
+  const unreadCount = await syncUserUnreadCountRtdb(
+    globalDb,
+    primary.rtdb,
+    uid
+  );
   return { updatedCount, unreadCount };
 }

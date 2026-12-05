@@ -8,7 +8,15 @@ import {
   type ScheduleableClassLike,
 } from '../shared/classSchedule.js';
 import { finalizeClosedClassAbsences } from './attendanceHandlers.js';
-import { getAdminServices } from './firebaseAdmin.js';
+import { getGlobalStorageServices } from './firebaseAdmin.js';
+import {
+  getCachedActiveTeachers,
+  getCachedApprovedStudents,
+  getCachedClasses,
+  hasSentReminderKey,
+  markSentReminderKey,
+  type CachedDoc,
+} from './firestoreCache.js';
 import {
   deliverNotificationsToUsers,
   type NotificationCategoryKey,
@@ -18,6 +26,7 @@ export type TimedReminderKind =
   | 'class_reminder_30m'
   | 'class_reminder_15m'
   | 'class_reminder_5m'
+  | 'class_start_0m'
   | 'attendance_window_open'
   | 'attendance_closing_5m';
 
@@ -36,6 +45,8 @@ export interface EvaluatedReminderTrigger {
   kind: TimedReminderKind;
   category: Extract<NotificationCategoryKey, 'class' | 'attendance'>;
   essential: boolean;
+  /** True for the 4 class countdowns (30m, 15m, 5m, 0m) so they send Web Push only without Firestore doc writes */
+  pushOnly: boolean;
   dedupeKey: string;
   studentTitle: string;
   studentBody: string;
@@ -44,6 +55,7 @@ export interface EvaluatedReminderTrigger {
   teacherBody?: string;
   teacherRoute?: string;
   skipRecordedAttendees: boolean;
+  sortEpochMs: number;
 }
 
 export function evaluateClassReminderWindows(
@@ -71,53 +83,84 @@ export function evaluateClassReminderWindows(
   if (startEpoch !== null) {
     const minsToStart = (startEpoch - nowMs) / 60_000;
 
-    if (minsToStart > 25 && minsToStart <= 31.5) {
+    // 1. 30-minute countdown (Web Push only)
+    if (minsToStart > 22 && minsToStart <= 31) {
       triggers.push({
         kind: 'class_reminder_30m',
         category: 'class',
         essential: false,
+        pushOnly: true,
         dedupeKey: `rem_30m_${cls.id}_${cls.scheduledDate}_${cls.startTime}`,
         studentTitle: `Class in 30 Minutes: ${classTitle}`,
-        studentBody: `Starts at ${startLabel} (${venueSummary}). Prepare to join and check in on time.`,
+        studentBody: `Starts at ${startLabel} (${venueSummary}). Prepare to attend on time.`,
         studentRoute: '/student/classes',
-        teacherTitle: `Upcoming Class in 30 Minutes: ${classTitle}`,
+        teacherTitle: `Class in 30 Minutes: ${classTitle}`,
         teacherBody: `Scheduled for ${startLabel} (${venueSummary}).`,
         teacherRoute: '/teacher/classes',
         skipRecordedAttendees: false,
+        sortEpochMs: startEpoch,
       });
-    } else if (minsToStart > 10 && minsToStart <= 16) {
+    }
+
+    // 2. 15-minute countdown (Web Push only)
+    if (minsToStart > 10 && minsToStart <= 16) {
       triggers.push({
         kind: 'class_reminder_15m',
         category: 'class',
         essential: false,
+        pushOnly: true,
         dedupeKey: `rem_15m_${cls.id}_${cls.scheduledDate}_${cls.startTime}`,
         studentTitle: `Class in 15 Minutes: ${classTitle}`,
-        studentBody: `Starts at ${startLabel} (${venueSummary}). Check-in opens at ${formatTime12Or24(openTime)}.`,
+        studentBody: `Starts at ${startLabel} (${venueSummary}). Attendance opens at ${formatTime12Or24(openTime)}.`,
         studentRoute: '/student/classes',
         teacherTitle: `Class Starts in 15 Minutes: ${classTitle}`,
         teacherBody: `Begins at ${startLabel} (${venueSummary}).`,
         teacherRoute: '/teacher/classes',
         skipRecordedAttendees: false,
+        sortEpochMs: startEpoch,
       });
-    } else if (minsToStart > 0 && minsToStart <= 6) {
+    }
+
+    // 3. 5-minute countdown (Web Push only)
+    if (minsToStart > 1.5 && minsToStart <= 6) {
       triggers.push({
         kind: 'class_reminder_5m',
         category: 'class',
-        essential: true,
+        essential: false,
+        pushOnly: true,
         dedupeKey: `rem_5m_${cls.id}_${cls.scheduledDate}_${cls.startTime}`,
-        studentTitle: `Starting in 5 Minutes: ${classTitle}`,
-        studentBody: `Class starts at ${startLabel} (${venueSummary}). Open WEBDEV when ready to sign attendance.`,
+        studentTitle: `Class in 5 Minutes: ${classTitle}`,
+        studentBody: `Starting at ${startLabel} (${venueSummary}). Get ready for session start.`,
         studentRoute: '/student/classes',
-        teacherTitle: `Starting in 5 Minutes: ${classTitle}`,
-        teacherBody: isOnline
-          ? `Session begins at ${startLabel}. Open Classes to generate an online attendance code when ready.`
-          : `Session begins at ${startLabel} at ${venueSummary}.`,
+        teacherTitle: `Class Starts in 5 Minutes: ${classTitle}`,
+        teacherBody: `Starting at ${startLabel} (${venueSummary}).`,
         teacherRoute: '/teacher/classes',
         skipRecordedAttendees: false,
+        sortEpochMs: startEpoch,
+      });
+    }
+
+    // 4. Class start 0-minute mark (Web Push only)
+    if (minsToStart >= -2 && minsToStart <= 1.5) {
+      triggers.push({
+        kind: 'class_start_0m',
+        category: 'class',
+        essential: false,
+        pushOnly: true,
+        dedupeKey: `rem_start_0m_${cls.id}_${cls.scheduledDate}_${cls.startTime}`,
+        studentTitle: `Class Starting Now: ${classTitle}`,
+        studentBody: `Your session has begun at ${startLabel} (${venueSummary}).`,
+        studentRoute: '/student/classes',
+        teacherTitle: `Class Starting Now: ${classTitle}`,
+        teacherBody: `Session starts now at ${startLabel} (${venueSummary}).`,
+        teacherRoute: '/teacher/classes',
+        skipRecordedAttendees: false,
+        sortEpochMs: startEpoch,
       });
     }
   }
 
+  // Important Attendance Alerts (Saved to Supporter Firestore + Web Push)
   const windowInfo = getAttendanceWindowState(cls, nowMs);
   if (
     windowInfo.state === 'open' &&
@@ -132,6 +175,7 @@ export function evaluateClassReminderWindows(
         kind: 'attendance_window_open',
         category: 'attendance',
         essential: true,
+        pushOnly: false,
         dedupeKey: `rem_att_open_${cls.id}_${cls.scheduledDate}_${openTime}`,
         studentTitle: `Attendance Open Now: ${classTitle}`,
         studentBody: isOnline
@@ -139,6 +183,7 @@ export function evaluateClassReminderWindows(
           : `Physical check-in is open until ${closeLabel} at ${venueSummary}. Move within the classroom circle to submit.`,
         studentRoute: '/student/classes',
         skipRecordedAttendees: true,
+        sortEpochMs: windowInfo.opensAtMs,
       });
     }
 
@@ -151,11 +196,13 @@ export function evaluateClassReminderWindows(
         kind: 'attendance_closing_5m',
         category: 'attendance',
         essential: true,
+        pushOnly: false,
         dedupeKey: `rem_att_close_5m_${cls.id}_${cls.scheduledDate}_${closeTime}`,
         studentTitle: `5 Minutes Left for Attendance: ${classTitle}`,
         studentBody: `Attendance closes at ${closeLabel}. Submit now before absent records are finalized.`,
         studentRoute: '/student/classes',
         skipRecordedAttendees: true,
+        sortEpochMs: windowInfo.closesAtMs,
       });
     }
   }
@@ -164,19 +211,21 @@ export function evaluateClassReminderWindows(
 }
 
 export async function processScheduledClassReminders(
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  preloadedClasses?: Array<CachedDoc>
 ): Promise<{
   classesEvaluated: number;
   remindersSent: number;
 }> {
-  const admin = getAdminServices();
-  if (!admin) {
+  const services = getGlobalStorageServices();
+  if (!services) {
     return { classesEvaluated: 0, remindersSent: 0 };
   }
 
-  const { db, rtdb, messaging } = admin;
-  const classesSnap = await db.collection('classes').get();
-  if (classesSnap.empty) {
+  const { primary, globalDb, supporterRtdb } = services;
+  const classDocs =
+    preloadedClasses ?? (await getCachedClasses(globalDb, false, supporterRtdb));
+  if (classDocs.length === 0) {
     return { classesEvaluated: 0, remindersSent: 0 };
   }
 
@@ -185,30 +234,32 @@ export async function processScheduledClassReminders(
     triggers: EvaluatedReminderTrigger[];
   }> = [];
 
-  for (const docSnap of classesSnap.docs) {
-    const raw = docSnap.data() as Omit<ReminderClassInput, 'id'>;
-    const cls: ReminderClassInput = { ...raw, id: docSnap.id };
-    const triggers = evaluateClassReminderWindows(cls, nowMs);
+  for (const docItem of classDocs) {
+    const raw = docItem.data as Omit<ReminderClassInput, 'id'>;
+    const cls: ReminderClassInput = { ...raw, id: docItem.id };
+    const triggers = evaluateClassReminderWindows(cls, nowMs).filter(
+      (trigger) =>
+        !hasSentReminderKey(trigger.dedupeKey) ||
+        (Boolean(trigger.teacherTitle) &&
+          !hasSentReminderKey(`${trigger.dedupeKey}_teacher`))
+    );
     if (triggers.length > 0) {
       activeCandidates.push({ cls, triggers });
     }
   }
 
   if (activeCandidates.length === 0) {
-    return { classesEvaluated: classesSnap.size, remindersSent: 0 };
+    return { classesEvaluated: classDocs.length, remindersSent: 0 };
   }
 
-  const [approvedSnap, teachersSnap] = await Promise.all([
-    db
-      .collection('studentProfiles')
-      .where('accountStatus', '==', 'APPROVED')
-      .get(),
-    db.collection('teacherProfiles').where('active', '==', true).get(),
+  const [approvedDocs, teacherDocs] = await Promise.all([
+    getCachedApprovedStudents(primary.db),
+    getCachedActiveTeachers(primary.db),
   ]);
 
-  const approvedStudents = approvedSnap.docs.map((docSnap) => ({
-    uid: docSnap.id,
-    ...(docSnap.data() as {
+  const approvedStudents = approvedDocs.map((docItem) => ({
+    uid: docItem.id,
+    ...(docItem.data as {
       trackId?: string;
       academic?: { programmeId?: string };
       accountStatus?: string;
@@ -217,7 +268,7 @@ export async function processScheduledClassReminders(
     }),
   }));
 
-  const teacherUids = teachersSnap.docs.map((docSnap) => docSnap.id);
+  const teacherUids = teacherDocs.map((docItem) => docItem.id);
   const nowIso = new Date(nowMs).toISOString();
   let remindersSent = 0;
 
@@ -225,7 +276,7 @@ export async function processScheduledClassReminders(
     let recordedStudentUids: Set<string> | null = null;
 
     if (triggers.some((trigger) => trigger.skipRecordedAttendees)) {
-      const attendanceSnap = await db
+      const attendanceSnap = await primary.db
         .collection('attendance')
         .where('classId', '==', cls.id)
         .get();
@@ -251,42 +302,53 @@ export async function processScheduledClassReminders(
     });
 
     for (const trigger of triggers) {
-      const studentRecipientUids = eligibleStudents
-        .filter((student) =>
-          trigger.skipRecordedAttendees && recordedStudentUids
-            ? !recordedStudentUids.has(student.uid)
-            : true
-        )
-        .map((student) => student.uid);
+      if (!hasSentReminderKey(trigger.dedupeKey)) {
+        const studentRecipientUids = eligibleStudents
+          .filter((student) =>
+            trigger.skipRecordedAttendees && recordedStudentUids
+              ? !recordedStudentUids.has(student.uid)
+              : true
+          )
+          .map((student) => student.uid);
 
-      if (studentRecipientUids.length > 0) {
-        const res = await deliverNotificationsToUsers({
-          db,
-          rtdb,
-          messaging,
-          recipientUids: studentRecipientUids,
-          title: trigger.studentTitle,
-          body: trigger.studentBody,
-          category: trigger.category,
-          eventType: trigger.kind,
-          actionRoute: trigger.studentRoute,
-          classId: cls.id,
-          dedupeKey: trigger.dedupeKey,
-          essential: trigger.essential,
-          now: nowIso,
-        });
-        remindersSent += res.notificationsCreated;
+        if (studentRecipientUids.length > 0) {
+          const res = await deliverNotificationsToUsers({
+            db: globalDb,
+            identityDb: primary.db,
+            rtdb: primary.rtdb,
+            messaging: primary.messaging,
+            recipientUids: studentRecipientUids,
+            title: trigger.studentTitle,
+            body: trigger.studentBody,
+            category: trigger.category,
+            eventType: trigger.kind,
+            actionRoute: trigger.studentRoute,
+            classId: cls.id,
+            dedupeKey: trigger.dedupeKey,
+            essential: trigger.essential,
+            pushOnly: trigger.pushOnly,
+            now: nowIso,
+            sortEpochMs: trigger.sortEpochMs,
+          });
+          remindersSent += trigger.pushOnly
+            ? res.pushSent
+            : res.notificationsCreated;
+        }
+        markSentReminderKey(trigger.dedupeKey);
       }
 
+      const teacherDedupeKey = `${trigger.dedupeKey}_teacher`;
       if (
         trigger.teacherTitle &&
         trigger.teacherBody &&
-        teacherUids.length > 0
+        teacherUids.length > 0 &&
+        !hasSentReminderKey(teacherDedupeKey)
       ) {
         const res = await deliverNotificationsToUsers({
-          db,
-          rtdb,
-          messaging,
+          db: globalDb,
+          identityDb: primary.db,
+          rtdb: primary.rtdb,
+          messaging: primary.messaging,
           recipientUids: teacherUids,
           title: trigger.teacherTitle,
           body: trigger.teacherBody,
@@ -294,22 +356,27 @@ export async function processScheduledClassReminders(
           eventType: `${trigger.kind}_teacher`,
           actionRoute: trigger.teacherRoute || '/teacher/classes',
           classId: cls.id,
-          dedupeKey: `${trigger.dedupeKey}_teacher`,
+          dedupeKey: teacherDedupeKey,
           essential: trigger.essential,
+          pushOnly: trigger.pushOnly,
           now: nowIso,
+          sortEpochMs: trigger.sortEpochMs,
         });
-        remindersSent += res.notificationsCreated;
+        remindersSent += trigger.pushOnly
+          ? res.pushSent
+          : res.notificationsCreated;
+        markSentReminderKey(teacherDedupeKey);
       }
     }
   }
 
   return {
-    classesEvaluated: classesSnap.size,
+    classesEvaluated: classDocs.length,
     remindersSent,
   };
 }
 
-const MAINTENANCE_COOLDOWN_MS = 20_000;
+const MAINTENANCE_COOLDOWN_MS = 55_000;
 let lastMaintenanceRunAtMs = 0;
 let activeMaintenancePromise: Promise<{
   skipped: boolean;
@@ -343,10 +410,29 @@ export async function runBackgroundClassMaintenance(force = false): Promise<{
 
   activeMaintenancePromise = (async () => {
     lastMaintenanceRunAtMs = Date.now();
-    const [absenceRes, reminderRes] = await Promise.all([
-      finalizeClosedClassAbsences(),
-      processScheduledClassReminders(Date.now()),
-    ]);
+    const services = getGlobalStorageServices();
+    if (!services) {
+      return {
+        skipped: false,
+        finalizedClasses: 0,
+        absentRecordsCreated: 0,
+        classesEvaluated: 0,
+        remindersSent: 0,
+      };
+    }
+
+    const { globalDb, supporterRtdb } = services;
+    const sharedClasses = await getCachedClasses(globalDb, false, supporterRtdb);
+    const absenceRes = await finalizeClosedClassAbsences(sharedClasses);
+    const refreshedClasses =
+      absenceRes.finalizedClasses > 0
+        ? await getCachedClasses(globalDb, true, supporterRtdb)
+        : sharedClasses;
+    const reminderRes = await processScheduledClassReminders(
+      Date.now(),
+      refreshedClasses
+    );
+
     return {
       skipped: false,
       finalizedClasses: absenceRes.finalizedClasses,

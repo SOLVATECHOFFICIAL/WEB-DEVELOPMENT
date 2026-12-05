@@ -48,14 +48,66 @@ export type TeacherDecisionAction =
   | 'SUSPEND'
   | 'RESTORE';
 
+type ProgrammeSettingsListenerEntry = {
+  onSnap: (data: Record<string, unknown> | null) => void;
+  onErr: (err: Error) => void;
+};
+
+const programmeSettingsSubscribers = new Set<ProgrammeSettingsListenerEntry>();
+let sharedProgrammeSettingsUnsub: Unsubscribe | null = null;
+let hasLatestProgrammeSettings = false;
+let latestProgrammeSettingsData: Record<string, unknown> | null = null;
+
+function subscribeSharedProgrammeSettingsDoc(
+  onSnap: (data: Record<string, unknown> | null) => void,
+  onErr: (err: Error) => void
+): Unsubscribe {
+  if (!db) {
+    return () => {};
+  }
+
+  const entry: ProgrammeSettingsListenerEntry = { onSnap, onErr };
+  programmeSettingsSubscribers.add(entry);
+
+  if (hasLatestProgrammeSettings) {
+    onSnap(latestProgrammeSettingsData);
+  }
+
+  if (!sharedProgrammeSettingsUnsub) {
+    sharedProgrammeSettingsUnsub = onSnapshot(
+      doc(db, 'applicationSettings', 'programme'),
+      (snapshot) => {
+        hasLatestProgrammeSettings = true;
+        latestProgrammeSettingsData = snapshot.exists()
+          ? (snapshot.data() as Record<string, unknown>)
+          : null;
+        for (const sub of programmeSettingsSubscribers) {
+          sub.onSnap(latestProgrammeSettingsData);
+        }
+      },
+      (err) => {
+        for (const sub of programmeSettingsSubscribers) {
+          sub.onErr(err);
+        }
+      }
+    );
+  }
+
+  return () => {
+    programmeSettingsSubscribers.delete(entry);
+    if (programmeSettingsSubscribers.size === 0 && sharedProgrammeSettingsUnsub) {
+      sharedProgrammeSettingsUnsub();
+      sharedProgrammeSettingsUnsub = null;
+      hasLatestProgrammeSettings = false;
+      latestProgrammeSettingsData = null;
+    }
+  };
+}
+
 export async function fetchRegistrationStatus(): Promise<{
   registrationOpen: boolean;
   adminConfigured: boolean;
 }> {
-  let apiSucceeded = false;
-  let apiResult: { registrationOpen: boolean; adminConfigured: boolean } | null =
-    null;
-
   try {
     const response = await fetch('/api/registration/status');
     const parsed = await parseApiResponse<{
@@ -63,17 +115,15 @@ export async function fetchRegistrationStatus(): Promise<{
       adminConfigured: boolean;
     }>(response);
     if (parsed.ok && parsed.data) {
-      apiSucceeded = true;
-      apiResult = parsed.data;
-    } else {
-      reportRuntimeIssue(
-        'registration-status-api',
-        'api',
-        'GET /api/registration/status failed',
-        parsed.error || `HTTP ${parsed.status}`,
-        'Check server.ts /api/registration/status and Firebase Admin configuration.'
-      );
+      return parsed.data;
     }
+    reportRuntimeIssue(
+      'registration-status-api',
+      'api',
+      'GET /api/registration/status failed',
+      parsed.error || `HTTP ${parsed.status}`,
+      'Check server.ts /api/registration/status and Firebase Admin configuration.'
+    );
   } catch (err) {
     reportRuntimeIssue(
       'registration-status-api',
@@ -89,16 +139,12 @@ export async function fetchRegistrationStatus(): Promise<{
         doc(db, 'applicationSettings', 'programme')
       );
       if (settingsSnap.exists()) {
-        const firestoreOpen = settingsSnap.data()?.registrationOpen !== false;
         return {
-          registrationOpen:
-            apiSucceeded && apiResult
-              ? apiResult.registrationOpen && firestoreOpen
-              : firestoreOpen,
-          adminConfigured: apiResult?.adminConfigured ?? false,
+          registrationOpen: settingsSnap.data()?.registrationOpen !== false,
+          adminConfigured: false,
         };
       }
-      return apiResult ?? { registrationOpen: true, adminConfigured: false };
+      return { registrationOpen: true, adminConfigured: false };
     } catch (err) {
       reportRuntimeIssue(
         'registration-status-firestore',
@@ -108,10 +154,6 @@ export async function fetchRegistrationStatus(): Promise<{
         'Deploy firestore.rules allowing public get on applicationSettings/programme and verify Cloud Firestore is enabled.'
       );
     }
-  }
-
-  if (apiSucceeded && apiResult) {
-    return apiResult;
   }
 
   return { registrationOpen: false, adminConfigured: false };
@@ -158,13 +200,10 @@ export function subscribeToRegistrationStatus(
     };
   }
 
-  const unsub = onSnapshot(
-    doc(db, 'applicationSettings', 'programme'),
-    (snapshot) => {
+  const unsub = subscribeSharedProgrammeSettingsDoc(
+    (data) => {
       firestoreKnown = true;
-      firestoreOpen = snapshot.exists()
-        ? snapshot.data()?.registrationOpen !== false
-        : true;
+      firestoreOpen = data ? data.registrationOpen !== false : true;
       emit();
     },
     (err) => {
@@ -200,14 +239,6 @@ export async function fetchMaintenanceStatus(): Promise<{
   updatedByEmail?: string;
   adminConfigured: boolean;
 }> {
-  let apiSucceeded = false;
-  let apiResult: {
-    maintenanceMode: boolean;
-    updatedAt?: string;
-    updatedByEmail?: string;
-    adminConfigured: boolean;
-  } | null = null;
-
   try {
     const response = await fetch('/api/maintenance/status');
     const parsed = await parseApiResponse<{
@@ -217,8 +248,7 @@ export async function fetchMaintenanceStatus(): Promise<{
       adminConfigured: boolean;
     }>(response);
     if (parsed.ok && parsed.data) {
-      apiSucceeded = true;
-      apiResult = parsed.data;
+      return parsed.data;
     }
   } catch {
     // Non-fatal fallback to Firestore read below
@@ -236,22 +266,18 @@ export async function fetchMaintenanceStatus(): Promise<{
           updatedAt:
             typeof data?.maintenanceUpdatedAt === 'string'
               ? data.maintenanceUpdatedAt
-              : apiResult?.updatedAt,
+              : undefined,
           updatedByEmail:
             typeof data?.maintenanceUpdatedByEmail === 'string'
               ? data.maintenanceUpdatedByEmail
-              : apiResult?.updatedByEmail,
-          adminConfigured: apiResult?.adminConfigured ?? false,
+              : undefined,
+          adminConfigured: false,
         };
       }
-      return apiResult ?? { maintenanceMode: false, adminConfigured: false };
+      return { maintenanceMode: false, adminConfigured: false };
     } catch {
-      // Fall back to API result if rules/network blocked direct read
+      // Fall back to default below if rules/network blocked direct read
     }
-  }
-
-  if (apiSucceeded && apiResult) {
-    return apiResult;
   }
 
   return { maintenanceMode: false, adminConfigured: false };
@@ -312,12 +338,10 @@ export function subscribeToMaintenanceStatus(
     };
   }
 
-  const unsub = onSnapshot(
-    doc(db, 'applicationSettings', 'programme'),
-    (snapshot) => {
+  const unsub = subscribeSharedProgrammeSettingsDoc(
+    (data) => {
       firestoreKnown = true;
       firestoreBlocked = false;
-      const data = snapshot.exists() ? snapshot.data() : undefined;
       firestoreMode = data?.maintenanceMode === true;
       firestoreUpdatedAt =
         typeof data?.maintenanceUpdatedAt === 'string'

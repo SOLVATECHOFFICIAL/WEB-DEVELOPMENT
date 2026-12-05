@@ -11,22 +11,34 @@ import {
 import { syncLiveAttendanceRtdb } from './attendanceHandlers.js';
 import {
   getAdminConfigurationMessage,
-  getAdminServices,
+  getGlobalStorageServices,
 } from './firebaseAdmin.js';
+import {
+  getCachedAnnouncements,
+  getCachedClasses,
+  invalidateAnnouncementsCache,
+  invalidateApprovedStudentsCache,
+  invalidateAuditLogsCache,
+  invalidateClassesCache,
+  invalidateFcmTokensCache,
+  invalidateProgrammeSettingsCache,
+  invalidateUserNotificationsCache,
+  invalidateUserPrefsCache,
+} from './firestoreCache.js';
 import { deliverNotificationsToApprovedStudents, deliverNotificationsToUsers } from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
-function requireAdmin() {
-  const admin = getAdminServices();
-  if (!admin) {
+function requireGlobalServices() {
+  const services = getGlobalStorageServices();
+  if (!services) {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
       getAdminConfigurationMessage()
     );
   }
-  return admin;
+  return services;
 }
 
 async function requireVerifiedTeacher(idToken: string) {
@@ -93,8 +105,9 @@ export async function handleDeleteStudentAccount(
   idToken: string,
   payload: { studentUid?: unknown; reason?: unknown }
 ): Promise<{ studentUid: string; deletedAt: string }> {
-  const teacher = await requireVerifiedTeacher(idToken);
-  const { auth, db } = requireAdmin();
+  const teacher = await verifyTeacherFromIdToken(idToken);
+  const { primary, globalDb } = requireGlobalServices();
+  const { auth, db } = primary;
 
   const studentUid = sanitizeText(payload.studentUid, 128);
   const reason = sanitizeText(payload.reason, 400);
@@ -136,10 +149,12 @@ export async function handleDeleteStudentAccount(
   batch.delete(studentRef);
   batch.delete(db.collection('applications').doc(studentUid));
   batch.delete(db.collection('users').doc(studentUid));
-  batch.delete(db.collection('notificationPreferences').doc(studentUid));
+  await batch.commit();
 
-  const auditRef = db.collection('auditLogs').doc();
-  batch.set(auditRef, {
+  const globalBatch = globalDb.batch();
+  globalBatch.delete(globalDb.collection('notificationPreferences').doc(studentUid));
+  const auditRef = globalDb.collection('auditLogs').doc();
+  globalBatch.set(auditRef, {
     id: auditRef.id,
     action: 'STUDENT_ACCOUNT_DELETED',
     actorUid: teacher.uid,
@@ -159,8 +174,13 @@ export async function handleDeleteStudentAccount(
     reason,
     timestamp: now,
   });
+  await globalBatch.commit();
 
-  await batch.commit();
+  invalidateApprovedStudentsCache();
+  invalidateUserPrefsCache(studentUid);
+  invalidateFcmTokensCache(studentUid);
+  invalidateUserNotificationsCache(studentUid);
+  invalidateAuditLogsCache();
 
   // Best-effort cleanup of auth user and related tokens/notifications
   await auth.deleteUser(studentUid).catch(() => undefined);
@@ -212,7 +232,8 @@ export async function handleTeacherClassMutation(
   notificationsQueued?: number;
 }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db, rtdb, messaging } = requireAdmin();
+  const { primary, globalDb, supporterRtdb } = requireGlobalServices();
+  const { db, rtdb, messaging } = primary;
 
   const action = sanitizeText(payload.action, 24).toUpperCase();
   const nowMs = Date.now();
@@ -284,7 +305,7 @@ export async function handleTeacherClassMutation(
       typeof payload.longitude === 'number' &&
       Number.isFinite(payload.longitude);
 
-    const classRef = db.collection('classes').doc();
+    const classRef = globalDb.collection('classes').doc();
     const classRecord = {
       id: classRef.id,
       title,
@@ -333,42 +354,11 @@ export async function handleTeacherClassMutation(
       updatedAt: nowIso,
     };
 
-    const batch = db.batch();
-    batch.set(classRef, classRecord);
+    const globalBatch = globalDb.batch();
+    globalBatch.set(classRef, classRecord);
 
-    if (!isOnline && payload.saveAsDefaultLocation !== false && location) {
-      batch.set(
-        db.collection('applicationSettings').doc('programme'),
-        {
-          id: 'programme',
-          programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
-          physicalLocationName: location,
-          ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
-          defaultAttendanceRadiusMeters: radius,
-          ...(hasCoords
-            ? {
-                physicalLatitude: payload.latitude as number,
-                physicalLongitude: payload.longitude as number,
-                ...(typeof payload.locationAccuracyMeters === 'number'
-                  ? {
-                      physicalLocationAccuracyMeters:
-                        payload.locationAccuracyMeters,
-                    }
-                  : {}),
-                physicalLocationConfirmedAt:
-                  sanitizeText(payload.locationConfirmedAt, 40) || nowIso,
-                physicalLocationConfirmedByUid: teacher.uid,
-              }
-            : {}),
-          updatedAt: nowIso,
-          updatedByUid: teacher.uid,
-        },
-        { merge: true }
-      );
-    }
-
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
+    const auditRef = globalDb.collection('auditLogs').doc();
+    globalBatch.set(auditRef, {
       id: auditRef.id,
       action: 'CLASS_CREATED',
       actorUid: teacher.uid,
@@ -378,14 +368,63 @@ export async function handleTeacherClassMutation(
       timestamp: nowIso,
     });
 
-    await batch.commit();
-    await invalidateCachedInstitutionReport(db);
-    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+    await globalBatch.commit();
+
+    if (!isOnline && payload.saveAsDefaultLocation !== false && location) {
+      await db
+        .collection('applicationSettings')
+        .doc('programme')
+        .set(
+          {
+            id: 'programme',
+            programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+            physicalLocationName: location,
+            ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
+            defaultAttendanceRadiusMeters: radius,
+            ...(hasCoords
+              ? {
+                  physicalLatitude: payload.latitude as number,
+                  physicalLongitude: payload.longitude as number,
+                  ...(typeof payload.locationAccuracyMeters === 'number'
+                    ? {
+                        physicalLocationAccuracyMeters:
+                          payload.locationAccuracyMeters,
+                      }
+                    : {}),
+                  physicalLocationConfirmedAt:
+                    sanitizeText(payload.locationConfirmedAt, 40) || nowIso,
+                  physicalLocationConfirmedByUid: teacher.uid,
+                }
+              : {}),
+            updatedAt: nowIso,
+            updatedByUid: teacher.uid,
+          },
+          { merge: true }
+        );
+      invalidateProgrammeSettingsCache();
+    }
+
+    invalidateClassesCache();
+    invalidateAuditLogsCache();
+    await invalidateCachedInstitutionReport(globalDb);
+    const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
+    await Promise.all([
+      rtdb.ref('liveState/classesUpdatedAt').set(nowMs).catch(() => undefined),
+      syncLiveAttendanceRtdb(
+        globalDb,
+        rtdb,
+        nowMs,
+        refreshedClasses,
+        true,
+        supporterRtdb
+      ),
+    ]);
 
     let notificationsQueued = 0;
     if (notifyParticipants) {
       const notifRes = await deliverNotificationsToApprovedStudents({
-        db,
+        db: globalDb,
+        identityDb: db,
         rtdb,
         messaging,
         trackIdFilter: trackId || undefined,
@@ -414,7 +453,7 @@ export async function handleTeacherClassMutation(
     throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Invalid class ID.');
   }
 
-  const classRef = db.collection('classes').doc(classId);
+  const classRef = globalDb.collection('classes').doc(classId);
   const classSnap = await classRef.get();
   if (!classSnap.exists) {
     throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
@@ -451,33 +490,16 @@ export async function handleTeacherClassMutation(
     ]);
 
     const removedAttendanceCount = attendanceSnap.size;
-    const ops: Array<(batch: ReturnType<Firestore['batch']>) => void> = [];
-
-    ops.push((batch) =>
-      batch.set(
-        classRef,
-        {
-          status: 'cancelled',
-          held: false,
-          absencesFinalizedAt: null,
-          attendanceRemovedCount: removedAttendanceCount,
-          cancelledAt: nowIso,
-          cancelledByUid: teacher.uid,
-          ...(reason ? { cancelledReason: reason } : {}),
-          updatedAt: nowIso,
-        },
-        { merge: true }
-      )
-    );
+    const primaryOps: Array<(batch: ReturnType<Firestore['batch']>) => void> = [];
 
     for (const docSnap of attendanceSnap.docs) {
-      ops.push((batch) => batch.delete(docSnap.ref));
+      primaryOps.push((batch) => batch.delete(docSnap.ref));
     }
 
     for (const codeSnap of codesSnap.docs) {
       const codeData = codeSnap.data();
       if (codeData?.revoked !== true || codeData?.status !== 'revoked') {
-        ops.push((batch) =>
+        primaryOps.push((batch) =>
           batch.set(
             codeSnap.ref,
             {
@@ -495,35 +517,66 @@ export async function handleTeacherClassMutation(
     }
 
     for (const hashSnap of hashesSnap.docs) {
-      ops.push((batch) => batch.delete(hashSnap.ref));
+      primaryOps.push((batch) => batch.delete(hashSnap.ref));
     }
 
-    const auditRef = db.collection('auditLogs').doc();
-    ops.push((batch) =>
-      batch.set(auditRef, {
-        id: auditRef.id,
-        action: 'CLASS_CANCELLED',
-        actorUid: teacher.uid,
-        actorEmail: teacher.email,
-        targetLabel: (existing.title as string) || classId,
-        previousStatus: existing.status,
-        newStatus:
-          removedAttendanceCount > 0
-            ? `cancelled (${removedAttendanceCount} attendance removed)`
-            : 'cancelled',
-        ...(reason ? { reason } : {}),
-        timestamp: nowIso,
-      })
-    );
+    if (primaryOps.length > 0) {
+      await commitOperationsInChunks(db, primaryOps);
+    }
 
-    await commitOperationsInChunks(db, ops);
-    await invalidateCachedInstitutionReport(db);
-    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+    const globalBatch = globalDb.batch();
+    globalBatch.set(
+      classRef,
+      {
+        status: 'cancelled',
+        held: false,
+        absencesFinalizedAt: null,
+        attendanceRemovedCount: removedAttendanceCount,
+        cancelledAt: nowIso,
+        cancelledByUid: teacher.uid,
+        ...(reason ? { cancelledReason: reason } : {}),
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    const auditRef = globalDb.collection('auditLogs').doc();
+    globalBatch.set(auditRef, {
+      id: auditRef.id,
+      action: 'CLASS_CANCELLED',
+      actorUid: teacher.uid,
+      actorEmail: teacher.email,
+      targetLabel: (existing.title as string) || classId,
+      previousStatus: existing.status,
+      newStatus:
+        removedAttendanceCount > 0
+          ? `cancelled (${removedAttendanceCount} attendance removed)`
+          : 'cancelled',
+      ...(reason ? { reason } : {}),
+      timestamp: nowIso,
+    });
+    await globalBatch.commit();
+
+    invalidateClassesCache();
+    invalidateAuditLogsCache();
+    await invalidateCachedInstitutionReport(globalDb);
+    const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
+    await Promise.all([
+      rtdb.ref('liveState/classesUpdatedAt').set(nowMs).catch(() => undefined),
+      syncLiveAttendanceRtdb(
+        globalDb,
+        rtdb,
+        nowMs,
+        refreshedClasses,
+        true,
+        supporterRtdb
+      ),
+    ]);
 
     let notificationsQueued = 0;
     if (notifyParticipants) {
       const notifRes = await deliverNotificationsToApprovedStudents({
-        db,
+        db: globalDb,
+        identityDb: db,
         rtdb,
         messaging,
         trackIdFilter:
@@ -611,7 +664,7 @@ export async function handleTeacherClassMutation(
       { merge: true }
     );
 
-    await db.collection('auditLogs').doc().set({
+    await globalDb.collection('auditLogs').doc().set({
       action: 'CLASS_RESCHEDULED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
@@ -621,13 +674,27 @@ export async function handleTeacherClassMutation(
       timestamp: nowIso,
     });
 
-    await invalidateCachedInstitutionReport(db);
-    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+    invalidateClassesCache();
+    invalidateAuditLogsCache();
+    await invalidateCachedInstitutionReport(globalDb);
+    const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
+    await Promise.all([
+      rtdb.ref('liveState/classesUpdatedAt').set(nowMs).catch(() => undefined),
+      syncLiveAttendanceRtdb(
+        globalDb,
+        rtdb,
+        nowMs,
+        refreshedClasses,
+        true,
+        supporterRtdb
+      ),
+    ]);
 
     let notificationsQueued = 0;
     if (notifyParticipants) {
       const notifRes = await deliverNotificationsToApprovedStudents({
-        db,
+        db: globalDb,
+        identityDb: db,
         rtdb,
         messaging,
         trackIdFilter:
@@ -795,7 +862,7 @@ export async function handleTeacherClassMutation(
       { merge: true }
     );
 
-    await db.collection('auditLogs').doc().set({
+    await globalDb.collection('auditLogs').doc().set({
       action: 'CLASS_UPDATED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
@@ -803,8 +870,21 @@ export async function handleTeacherClassMutation(
       timestamp: nowIso,
     });
 
-    await invalidateCachedInstitutionReport(db);
-    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+    invalidateClassesCache();
+    invalidateAuditLogsCache();
+    await invalidateCachedInstitutionReport(globalDb);
+    const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
+    await Promise.all([
+      rtdb.ref('liveState/classesUpdatedAt').set(nowMs).catch(() => undefined),
+      syncLiveAttendanceRtdb(
+        globalDb,
+        rtdb,
+        nowMs,
+        refreshedClasses,
+        true,
+        supporterRtdb
+      ),
+    ]);
 
     return {
       classId,
@@ -824,7 +904,8 @@ export async function handleCorrectAttendanceRecord(
   payload: { recordId?: unknown; reason?: unknown }
 ): Promise<{ recordId: string; status: 'present'; correctedAt: string }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db, rtdb, messaging } = requireAdmin();
+  const { primary, globalDb } = requireGlobalServices();
+  const { db, rtdb, messaging } = primary;
 
   const recordId = sanitizeText(payload.recordId, 160);
   const reason = sanitizeText(payload.reason, 400);
@@ -856,7 +937,7 @@ export async function handleCorrectAttendanceRecord(
 
   const data = snap.data()!;
   if (typeof data.classId === 'string' && data.classId) {
-    const classSnap = await db.collection('classes').doc(data.classId).get();
+    const classSnap = await globalDb.collection('classes').doc(data.classId).get();
     if (classSnap.exists && classSnap.data()?.status === 'cancelled') {
       throw new HttpRouteError(
         400,
@@ -887,9 +968,9 @@ export async function handleCorrectAttendanceRecord(
     { merge: true }
   );
 
-  await invalidateCachedInstitutionReport(db);
+  await invalidateCachedInstitutionReport(globalDb);
 
-  await db.collection('auditLogs').doc().set({
+  await globalDb.collection('auditLogs').doc().set({
     action: 'ATTENDANCE_EXCUSED_CORRECTION',
     actorUid: teacher.uid,
     actorEmail: teacher.email,
@@ -904,10 +985,13 @@ export async function handleCorrectAttendanceRecord(
     reason,
     timestamp: nowIso,
   });
+  invalidateAuditLogsCache();
+  await rtdb.ref('liveState/attendanceUpdatedAt').set(Date.now()).catch(() => undefined);
 
   if (typeof data.studentUid === 'string' && data.studentUid) {
     await deliverNotificationsToUsers({
-      db,
+      db: globalDb,
+      identityDb: db,
       rtdb,
       messaging,
       recipientUids: [data.studentUid],
@@ -950,10 +1034,12 @@ export async function handleTeacherAnnouncementMutation(
   payload: TeacherAnnouncementPayload
 ): Promise<{ announcementId: string; published: boolean; updatedAt: string }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db, rtdb, messaging } = requireAdmin();
+  const { primary, globalDb, supporterRtdb } = requireGlobalServices();
+  const { db, rtdb, messaging } = primary;
 
   const action = sanitizeText(payload.action, 24).toUpperCase();
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   const categoryRaw = sanitizeText(payload.category, 24);
   const category = ['general', 'schedule', 'attendance', 'programme'].includes(
@@ -972,6 +1058,17 @@ export async function handleTeacherAnnouncementMutation(
   const pinned = Boolean(payload.pinned);
   const publishNow = Boolean(payload.publishNow);
 
+  const syncAnnouncementsLive = async () => {
+    invalidateAnnouncementsCache();
+    await getCachedAnnouncements(globalDb, true, supporterRtdb).catch(
+      () => undefined
+    );
+    await rtdb
+      .ref('liveState/announcementsUpdatedAt')
+      .set(Date.now())
+      .catch(() => undefined);
+  };
+
   if (action === 'CREATE') {
     const title = sanitizeText(payload.title, 180);
     const body = sanitizeText(payload.body, 4000);
@@ -983,7 +1080,7 @@ export async function handleTeacherAnnouncementMutation(
       );
     }
 
-    const ref = db.collection('announcements').doc();
+    const ref = globalDb.collection('announcements').doc();
     await ref.set({
       id: ref.id,
       title,
@@ -1002,17 +1099,20 @@ export async function handleTeacherAnnouncementMutation(
       updatedAt: nowIso,
     });
 
-    await db.collection('auditLogs').doc().set({
+    await globalDb.collection('auditLogs').doc().set({
       action: publishNow ? 'ANNOUNCEMENT_PUBLISHED' : 'ANNOUNCEMENT_DRAFTED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: title,
       timestamp: nowIso,
     });
+    invalidateAuditLogsCache();
+    await syncAnnouncementsLive();
 
     if (publishNow) {
       await deliverNotificationsToApprovedStudents({
-        db,
+        db: globalDb,
+        identityDb: db,
         rtdb,
         messaging,
         trackIdFilter: trackId || undefined,
@@ -1044,7 +1144,7 @@ export async function handleTeacherAnnouncementMutation(
     );
   }
 
-  const ref = db.collection('announcements').doc(announcementId);
+  const ref = globalDb.collection('announcements').doc(announcementId);
   const snap = await ref.get();
   if (!snap.exists) {
     throw new HttpRouteError(
@@ -1057,13 +1157,15 @@ export async function handleTeacherAnnouncementMutation(
 
   if (action === 'DELETE') {
     await ref.delete();
-    await db.collection('auditLogs').doc().set({
+    await globalDb.collection('auditLogs').doc().set({
       action: 'ANNOUNCEMENT_DELETED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: (existing.title as string) || announcementId,
       timestamp: nowIso,
     });
+    invalidateAuditLogsCache();
+    await syncAnnouncementsLive();
     return {
       announcementId,
       published: false,
@@ -1081,6 +1183,7 @@ export async function handleTeacherAnnouncementMutation(
       },
       { merge: true }
     );
+    await syncAnnouncementsLive();
     return {
       announcementId,
       published: Boolean(existing.published),
@@ -1098,10 +1201,12 @@ export async function handleTeacherAnnouncementMutation(
       },
       { merge: true }
     );
+    await syncAnnouncementsLive();
 
     if (nextPublished && existing.published !== true) {
       await deliverNotificationsToApprovedStudents({
-        db,
+        db: globalDb,
+        identityDb: db,
         rtdb,
         messaging,
         trackIdFilter:
@@ -1157,6 +1262,7 @@ export async function handleTeacherAnnouncementMutation(
       },
       { merge: true }
     );
+    await syncAnnouncementsLive();
 
     return {
       announcementId,
@@ -1205,7 +1311,8 @@ export async function handleUpdateProgrammePreferences(
   updatedAt: string;
 }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db } = requireAdmin();
+  const { primary, globalDb } = requireGlobalServices();
+  const { db } = primary;
 
   const defaultAttendanceType =
     payload.defaultAttendanceType === 'online' ? 'online' : 'physical';
@@ -1270,13 +1377,16 @@ export async function handleUpdateProgrammePreferences(
       { merge: true }
     );
 
-  await db.collection('auditLogs').doc().set({
+  invalidateProgrammeSettingsCache();
+
+  await globalDb.collection('auditLogs').doc().set({
     action: 'PROGRAMME_PREFERENCES_UPDATED',
     actorUid: teacher.uid,
     actorEmail: teacher.email,
     targetLabel: defaultAttendanceType,
     timestamp: nowIso,
   });
+  invalidateAuditLogsCache();
 
   return {
     defaultAttendanceType,

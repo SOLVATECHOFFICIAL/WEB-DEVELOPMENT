@@ -1,6 +1,8 @@
 import {
   collection,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   where,
   type Unsubscribe,
@@ -118,8 +120,13 @@ export function subscribeToAllAttendanceCodes(
     return () => {};
   }
 
-  return onSnapshot(
+  const q = query(
     collection(db, 'attendanceCodes'),
+    orderBy('createdAt', 'desc'),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
     (snapshot) => {
       const items = snapshot.docs.map((docSnap) => ({
         ...(docSnap.data() as OnlineAttendanceCodeRecord),

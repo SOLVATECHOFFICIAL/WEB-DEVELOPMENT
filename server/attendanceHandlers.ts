@@ -22,22 +22,42 @@ import {
 } from '../shared/classSchedule.js';
 import {
   getAdminConfigurationMessage,
-  getAdminServices,
+  getGlobalStorageServices,
 } from './firebaseAdmin.js';
+import {
+  getCachedApprovedStudents,
+  getCachedClasses,
+  invalidateAuditLogsCache,
+  invalidateClassesCache,
+  type CachedDoc,
+} from './firestoreCache.js';
 import { deliverNotificationsToUsers } from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
-function requireAdmin() {
-  const admin = getAdminServices();
-  if (!admin) {
+function requireGlobalServices() {
+  const services = getGlobalStorageServices();
+  if (!services) {
     throw new HttpRouteError(
       503,
       'ADMIN_NOT_CONFIGURED',
       getAdminConfigurationMessage()
     );
   }
-  return admin;
+  return services;
+}
+
+async function resolveClassRecord(
+  globalDb: Firestore,
+  supporterRtdb: Database | null,
+  classId: string
+): Promise<Record<string, unknown> | null> {
+  const cached = await getCachedClasses(globalDb, false, supporterRtdb);
+  const found = cached.find((item) => item.id === classId);
+  if (found) return found.data;
+
+  const snap = await globalDb.collection('classes').doc(classId).get();
+  return snap.exists ? (snap.data() as Record<string, unknown>) : null;
 }
 
 function sanitizeText(value: unknown, maxLength = 300): string {
@@ -59,7 +79,8 @@ function generateSecure12CharCode(): string {
 }
 
 async function requireVerifiedApprovedStudent(idToken: string) {
-  const admin = requireAdmin();
+  const services = requireGlobalServices();
+  const admin = services.primary;
   const decoded = await admin.auth.verifyIdToken(idToken);
   if (!decoded.uid || !decoded.email || decoded.email_verified !== true) {
     throw new HttpRouteError(
@@ -100,6 +121,7 @@ async function requireVerifiedApprovedStudent(idToken: string) {
   }
 
   return {
+    services,
     admin,
     uid: decoded.uid,
     email: decoded.email.trim().toLowerCase(),
@@ -119,13 +141,21 @@ async function requireVerifiedTeacher(idToken: string) {
   return teacher;
 }
 
+const RTDB_HEARTBEAT_INTERVAL_MS = 3 * 60_000;
+let lastRtdbSyncSignature = '';
+let lastRtdbSyncAtMs = 0;
+
 export async function syncLiveAttendanceRtdb(
-  db: Firestore,
+  globalDb: Firestore,
   rtdb: Database,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  preloadedClasses?: Array<CachedDoc>,
+  forceWrite = false,
+  supporterRtdb: Database | null = null
 ): Promise<void> {
   try {
-    const classesSnap = await db.collection('classes').get();
+    const classDocs =
+      preloadedClasses ?? (await getCachedClasses(globalDb, false, supporterRtdb));
     const activeSessions: Record<
       string,
       {
@@ -141,15 +171,15 @@ export async function syncLiveAttendanceRtdb(
     > = {};
 
     let liveClassId: string | null = null;
-    for (const docSnap of classesSnap.docs) {
-      const cls = docSnap.data() as ScheduleableClassLike & {
+    for (const docItem of classDocs) {
+      const cls = docItem.data as ScheduleableClassLike & {
         id?: string;
         title?: string;
         instructorUid?: string;
         attendanceType?: string;
         deliveryMode?: string;
       };
-      const classId = docSnap.id;
+      const classId = docItem.id;
       const windowInfo = getAttendanceWindowState(cls, nowMs);
       const effectiveStatus = resolveEffectiveClassStatus(cls, nowMs);
 
@@ -173,10 +203,23 @@ export async function syncLiveAttendanceRtdb(
       }
     }
 
+    const activeIds = Object.keys(activeSessions).sort();
+    const signature = `${liveClassId ?? ''}|${activeIds.join(',')}`;
+    if (
+      !forceWrite &&
+      signature === lastRtdbSyncSignature &&
+      nowMs - lastRtdbSyncAtMs < RTDB_HEARTBEAT_INTERVAL_MS
+    ) {
+      return;
+    }
+
+    lastRtdbSyncSignature = signature;
+    lastRtdbSyncAtMs = nowMs;
+
     await Promise.all([
       rtdb.ref('activeAttendanceSessions').set(activeSessions),
       rtdb.ref('liveDashboard').set({
-        activeSessionCount: Object.keys(activeSessions).length,
+        activeSessionCount: activeIds.length,
         liveClassId,
         lastUpdatedAt: nowMs,
       }),
@@ -210,8 +253,9 @@ export async function handleStudentPhysicalAttendance(
   permittedRadiusMeters: number;
   markedAt: string;
 }> {
-  const { admin, uid } = await requireVerifiedApprovedStudent(idToken);
+  const { services, admin, uid } = await requireVerifiedApprovedStudent(idToken);
   const { db, rtdb, messaging } = admin;
+  const { globalDb, supporterRtdb } = services;
 
   const classId = sanitizeText(payload.classId, 128);
   const latitude = Number(payload.latitude);
@@ -265,11 +309,15 @@ export async function handleStudentPhysicalAttendance(
     );
   }
 
+  const cls = await resolveClassRecord(globalDb, supporterRtdb, classId);
+  if (!cls) {
+    throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
+  }
+
   const nowIso = new Date(nowMs).toISOString();
   const recordId = buildAttendanceRecordId(classId, uid);
 
   const result = await db.runTransaction(async (tx) => {
-    const classRef = db.collection('classes').doc(classId);
     const studentRef = db.collection('studentProfiles').doc(uid);
     const attendanceRef = db.collection('attendance').doc(recordId);
     const legacyQuery = db
@@ -278,21 +326,16 @@ export async function handleStudentPhysicalAttendance(
       .where('studentUid', '==', uid)
       .limit(1);
 
-    const [classSnap, studentSnap, attendanceSnap, legacySnap] = await Promise.all([
-      tx.get(classRef),
+    const [studentSnap, attendanceSnap, legacySnap] = await Promise.all([
       tx.get(studentRef),
       tx.get(attendanceRef),
       tx.get(legacyQuery),
     ]);
 
-    if (!classSnap.exists) {
-      throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
-    }
     if (!studentSnap.exists) {
       throw new HttpRouteError(403, 'STUDENT_NOT_FOUND', 'Student profile was not found.');
     }
 
-    const cls = classSnap.data()!;
     const student = studentSnap.data()!;
 
     if (student.accountStatus !== 'APPROVED') {
@@ -428,7 +471,8 @@ export async function handleStudentPhysicalAttendance(
   });
 
   await deliverNotificationsToUsers({
-    db,
+    db: globalDb,
+    identityDb: db,
     rtdb,
     messaging,
     recipientUids: [uid],
@@ -442,7 +486,7 @@ export async function handleStudentPhysicalAttendance(
     now: nowIso,
   });
 
-  await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+  await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
   return {
     recordId: result.recordId,
     classId: result.classId,
@@ -485,7 +529,8 @@ export async function handleTeacherAttendanceCodeMutation(
   };
 }> {
   const teacher = await requireVerifiedTeacher(idToken);
-  const { db, rtdb } = requireAdmin();
+  const { primary, globalDb, supporterRtdb } = requireGlobalServices();
+  const { db, rtdb } = primary;
 
   const action = sanitizeText(payload.action, 32).toUpperCase();
   const nowMs = Date.now();
@@ -515,11 +560,10 @@ export async function handleTeacherAttendanceCodeMutation(
       maxUses = parsedMax;
     }
 
-    const classSnap = await db.collection('classes').doc(classId).get();
-    if (!classSnap.exists) {
+    const cls = await resolveClassRecord(globalDb, supporterRtdb, classId);
+    if (!cls) {
       throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
     }
-    const cls = classSnap.data()!;
     const lifecycle = getClassLifecyclePermissions(
       cls as ScheduleableClassLike,
       nowMs
@@ -619,20 +663,23 @@ export async function handleTeacherAttendanceCodeMutation(
       classId,
       createdAt: nowIso,
     });
-
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
-      action: 'ONLINE_ATTENDANCE_CODE_GENERATED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetLabel: `${cls.title || classId} (${codeMask})`,
-      newStatus: isUnlimited ? 'Unlimited' : `${maxUses} submissions`,
-      timestamp: nowIso,
-    });
-
     await batch.commit();
-    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+
+    const auditRef = globalDb.collection('auditLogs').doc();
+    await auditRef
+      .set({
+        id: auditRef.id,
+        action: 'ONLINE_ATTENDANCE_CODE_GENERATED',
+        actorUid: teacher.uid,
+        actorEmail: teacher.email,
+        targetLabel: `${cls.title || classId} (${codeMask})`,
+        newStatus: isUnlimited ? 'Unlimited' : `${maxUses} submissions`,
+        timestamp: nowIso,
+      })
+      .catch(() => undefined);
+    invalidateAuditLogsCache();
+
+    await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
 
     return {
       code: rawCode,
@@ -668,10 +715,14 @@ export async function handleTeacherAttendanceCodeMutation(
       }
 
       if (typeof data.classId === 'string' && data.classId) {
-        const classSnap = await tx.get(db.collection('classes').doc(data.classId));
-        if (classSnap.exists) {
+        const clsData = await resolveClassRecord(
+          globalDb,
+          supporterRtdb,
+          data.classId
+        );
+        if (clsData) {
           const lifecycle = getClassLifecyclePermissions(
-            classSnap.data() as ScheduleableClassLike,
+            clsData as ScheduleableClassLike,
             nowMs
           );
           if (lifecycle.isFinished) {
@@ -697,17 +748,6 @@ export async function handleTeacherAttendanceCodeMutation(
         { merge: true }
       );
 
-      const auditRef = db.collection('auditLogs').doc();
-      tx.set(auditRef, {
-        id: auditRef.id,
-        action: 'ONLINE_ATTENDANCE_CODE_REVOKED',
-        actorUid: teacher.uid,
-        actorEmail: teacher.email,
-        targetLabel: `${data.classTitle || data.classId} (${data.codeMask})`,
-        ...(reason ? { reason } : {}),
-        timestamp: nowIso,
-      });
-
       return {
         id: codeId,
         classId: data.classId as string,
@@ -723,7 +763,21 @@ export async function handleTeacherAttendanceCodeMutation(
       };
     });
 
-    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+    const auditRef = globalDb.collection('auditLogs').doc();
+    await auditRef
+      .set({
+        id: auditRef.id,
+        action: 'ONLINE_ATTENDANCE_CODE_REVOKED',
+        actorUid: teacher.uid,
+        actorEmail: teacher.email,
+        targetLabel: `${updatedRecord.classTitle || updatedRecord.classId} (${updatedRecord.codeMask})`,
+        ...(reason ? { reason } : {}),
+        timestamp: nowIso,
+      })
+      .catch(() => undefined);
+    invalidateAuditLogsCache();
+
+    await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
     return { codeRecord: updatedRecord };
   }
 
@@ -747,8 +801,9 @@ export async function handleStudentOnlineAttendance(
   status: 'present';
   markedAt: string;
 }> {
-  const { admin, uid } = await requireVerifiedApprovedStudent(idToken);
+  const { services, admin, uid } = await requireVerifiedApprovedStudent(idToken);
   const { db, rtdb, messaging } = admin;
+  const { globalDb, supporterRtdb } = services;
 
   const classId = sanitizeText(payload.classId, 128);
   const rawCode = typeof payload.code === 'string' ? payload.code : '';
@@ -766,13 +821,17 @@ export async function handleStudentOnlineAttendance(
     );
   }
 
+  const cls = await resolveClassRecord(globalDb, supporterRtdb, classId);
+  if (!cls) {
+    throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
+  }
+
   const codeHash = hashAttendanceCode(normalizedCode);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const recordId = buildAttendanceRecordId(classId, uid);
 
   const result = await db.runTransaction(async (tx) => {
-    const classRef = db.collection('classes').doc(classId);
     const studentRef = db.collection('studentProfiles').doc(uid);
     const attendanceRef = db.collection('attendance').doc(recordId);
     const hashRef = db.collection('attendanceCodeHashes').doc(codeHash);
@@ -782,23 +841,18 @@ export async function handleStudentOnlineAttendance(
       .where('studentUid', '==', uid)
       .limit(1);
 
-    const [classSnap, studentSnap, attendanceSnap, hashSnap, legacySnap] =
+    const [studentSnap, attendanceSnap, hashSnap, legacySnap] =
       await Promise.all([
-        tx.get(classRef),
         tx.get(studentRef),
         tx.get(attendanceRef),
         tx.get(hashRef),
         tx.get(legacyQuery),
       ]);
 
-    if (!classSnap.exists) {
-      throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
-    }
     if (!studentSnap.exists) {
       throw new HttpRouteError(403, 'STUDENT_NOT_FOUND', 'Student profile was not found.');
     }
 
-    const cls = classSnap.data()!;
     const student = studentSnap.data()!;
 
     if (student.accountStatus !== 'APPROVED') {
@@ -966,7 +1020,8 @@ export async function handleStudentOnlineAttendance(
   });
 
   await deliverNotificationsToUsers({
-    db,
+    db: globalDb,
+    identityDb: db,
     rtdb,
     messaging,
     recipientUids: [uid],
@@ -980,7 +1035,7 @@ export async function handleStudentOnlineAttendance(
     now: nowIso,
   });
 
-  await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+  await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
   return {
     recordId: result.recordId,
     classId: result.classId,
@@ -997,7 +1052,9 @@ let activeSyncPromise: Promise<{
   absentRecordsCreated: number;
 }> | null = null;
 
-export async function finalizeClosedClassAbsences(): Promise<{
+export async function finalizeClosedClassAbsences(
+  preloadedClasses?: Array<CachedDoc>
+): Promise<{
   finalizedClasses: number;
   absentRecordsCreated: number;
 }> {
@@ -1006,22 +1063,24 @@ export async function finalizeClosedClassAbsences(): Promise<{
   }
 
   activeSyncPromise = (async () => {
-    const admin = getAdminServices();
-    if (!admin) {
+    const services = getGlobalStorageServices();
+    if (!services) {
       return { finalizedClasses: 0, absentRecordsCreated: 0 };
     }
 
-    const { db, rtdb, messaging } = admin;
+    const { primary, globalDb, supporterRtdb } = services;
+    const { db, rtdb, messaging } = primary;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    const classesSnap = await db.collection('classes').get();
-    if (classesSnap.empty) {
+    const classDocs =
+      preloadedClasses ?? (await getCachedClasses(globalDb, false, supporterRtdb));
+    if (classDocs.length === 0) {
       return { finalizedClasses: 0, absentRecordsCreated: 0 };
     }
 
-    const closedPendingClasses = classesSnap.docs.filter((docSnap) => {
-      const cls = docSnap.data() as ScheduleableClassLike & {
+    const closedPendingClasses = classDocs.filter((docItem) => {
+      const cls = docItem.data as ScheduleableClassLike & {
         absencesFinalizedAt?: string;
       };
       if (cls.status === 'cancelled') return false;
@@ -1035,18 +1094,21 @@ export async function finalizeClosedClassAbsences(): Promise<{
     });
 
     if (closedPendingClasses.length === 0) {
-      await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+      await syncLiveAttendanceRtdb(
+        globalDb,
+        rtdb,
+        nowMs,
+        classDocs,
+        false,
+        supporterRtdb
+      );
       return { finalizedClasses: 0, absentRecordsCreated: 0 };
     }
 
-    const approvedStudentsSnap = await db
-      .collection('studentProfiles')
-      .where('accountStatus', '==', 'APPROVED')
-      .get();
-
-    const approvedStudents = approvedStudentsSnap.docs.map((d) => ({
+    const approvedDocs = await getCachedApprovedStudents(db);
+    const approvedStudents = approvedDocs.map((d) => ({
       uid: d.id,
-      ...(d.data() as {
+      ...(d.data as {
         fullName?: string;
         email?: string;
         studentId?: string;
@@ -1058,9 +1120,10 @@ export async function finalizeClosedClassAbsences(): Promise<{
 
     let finalizedClasses = 0;
     let absentRecordsCreated = 0;
+    let classesMutated = false;
 
     for (const classDoc of closedPendingClasses) {
-      const cls = classDoc.data() as ScheduleableClassLike & {
+      const cls = classDoc.data as ScheduleableClassLike & {
         title?: string;
         scheduledDate?: string;
         attendanceType?: 'physical' | 'online';
@@ -1068,6 +1131,7 @@ export async function finalizeClosedClassAbsences(): Promise<{
         absencesFinalizedAt?: string;
       };
       const classId = classDoc.id;
+      const classRef = globalDb.collection('classes').doc(classId);
       const effectiveStatus = resolveEffectiveClassStatus(cls, nowMs);
 
       if (!cls.absencesFinalizedAt) {
@@ -1094,13 +1158,23 @@ export async function finalizeClosedClassAbsences(): Promise<{
           cls.attendanceType === 'online' || cls.deliveryMode === 'virtual';
         const newlyAbsentUids: string[] = [];
 
-        for (const student of missingEligible) {
-          const recordId = buildAttendanceRecordId(classId, student.uid);
-          const recordRef = db.collection('attendance').doc(recordId);
-          const created = await db.runTransaction(async (tx) => {
-            const snap = await tx.get(recordRef);
-            if (snap.exists) return false;
-            tx.set(recordRef, {
+        // Batch-check and batch-write missing absent records instead of N sequential transactions
+        for (let i = 0; i < missingEligible.length; i += 200) {
+          const slice = missingEligible.slice(i, i + 200);
+          const refs = slice.map((student) =>
+            db
+              .collection('attendance')
+              .doc(buildAttendanceRecordId(classId, student.uid))
+          );
+          const existingSnaps = await db.getAll(...refs);
+          const batch = db.batch();
+          let batchCount = 0;
+
+          slice.forEach((student, idx) => {
+            if (existingSnaps[idx]?.exists) return;
+            const recordRef = refs[idx];
+            const recordId = recordRef.id;
+            batch.set(recordRef, {
               id: recordId,
               classId,
               classTitle: cls.title || 'WEBDEV Session',
@@ -1114,15 +1188,17 @@ export async function finalizeClosedClassAbsences(): Promise<{
               markedAt: nowIso,
               markedBy: 'teacher',
             });
-            return true;
-          });
-          if (created) {
+            batchCount += 1;
             absentRecordsCreated += 1;
             newlyAbsentUids.push(student.uid);
+          });
+
+          if (batchCount > 0) {
+            await batch.commit();
           }
         }
 
-        await classDoc.ref.set(
+        await classRef.set(
           {
             absencesFinalizedAt: nowIso,
             held: true,
@@ -1131,10 +1207,17 @@ export async function finalizeClosedClassAbsences(): Promise<{
           },
           { merge: true }
         );
+        classesMutated = true;
 
         if (newlyAbsentUids.length > 0) {
+          const closeEpochMs =
+            toLagosEpochMs(
+              cls.scheduledDate,
+              cls.attendanceClosesAt || cls.endTime
+            ) ?? nowMs;
           await deliverNotificationsToUsers({
-            db,
+            db: globalDb,
+            identityDb: db,
             rtdb,
             messaging,
             recipientUids: newlyAbsentUids,
@@ -1147,11 +1230,12 @@ export async function finalizeClosedClassAbsences(): Promise<{
             dedupeKey: `att_absent_${classId}_${cls.scheduledDate || 'session'}`,
             essential: true,
             now: nowIso,
+            sortEpochMs: closeEpochMs,
           });
         }
 
         if (missingEligible.length > 0) {
-          await db.collection('auditLogs').doc().set({
+          await globalDb.collection('auditLogs').doc().set({
             action: 'AUTO_ABSENT_FINALIZED',
             actorUid: 'system',
             actorEmail: 'system@webdev.local',
@@ -1159,10 +1243,11 @@ export async function finalizeClosedClassAbsences(): Promise<{
             newStatus: `${missingEligible.length} absent`,
             timestamp: nowIso,
           });
+          invalidateAuditLogsCache();
         }
         finalizedClasses += 1;
       } else if (effectiveStatus === 'completed' && cls.status !== 'completed') {
-        await classDoc.ref.set(
+        await classRef.set(
           {
             status: 'completed',
             held: true,
@@ -1170,10 +1255,25 @@ export async function finalizeClosedClassAbsences(): Promise<{
           },
           { merge: true }
         );
+        classesMutated = true;
       }
     }
 
-    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+    if (classesMutated) {
+      invalidateClassesCache();
+      await rtdb.ref('liveState/classesUpdatedAt').set(nowMs).catch(() => undefined);
+    }
+    const refreshedClasses = classesMutated
+      ? await getCachedClasses(globalDb, true, supporterRtdb)
+      : classDocs;
+    await syncLiveAttendanceRtdb(
+      globalDb,
+      rtdb,
+      nowMs,
+      refreshedClasses,
+      classesMutated,
+      supporterRtdb
+    );
     return { finalizedClasses, absentRecordsCreated };
   })().finally(() => {
     activeSyncPromise = null;
@@ -1182,6 +1282,14 @@ export async function finalizeClosedClassAbsences(): Promise<{
   return activeSyncPromise;
 }
 
+const SYNC_ENDPOINT_COOLDOWN_MS = 30_000;
+let lastSyncEndpointAtMs = 0;
+let lastSyncEndpointResponse: {
+  finalizedClasses: number;
+  absentRecordsCreated: number;
+  syncedAt: string;
+} | null = null;
+
 export async function handleSyncAttendanceEndpoint(
   idToken: string
 ): Promise<{
@@ -1189,8 +1297,8 @@ export async function handleSyncAttendanceEndpoint(
   absentRecordsCreated: number;
   syncedAt: string;
 }> {
-  const admin = requireAdmin();
-  const decoded = await admin.auth.verifyIdToken(idToken);
+  const { primary } = requireGlobalServices();
+  const decoded = await primary.auth.verifyIdToken(idToken);
   if (!decoded.uid || decoded.email_verified !== true) {
     throw new HttpRouteError(
       403,
@@ -1199,9 +1307,20 @@ export async function handleSyncAttendanceEndpoint(
     );
   }
 
+  const nowMs = Date.now();
+  if (
+    lastSyncEndpointResponse &&
+    nowMs - lastSyncEndpointAtMs < SYNC_ENDPOINT_COOLDOWN_MS
+  ) {
+    return lastSyncEndpointResponse;
+  }
+
   const result = await finalizeClosedClassAbsences();
-  return {
+  const response = {
     ...result,
     syncedAt: new Date().toISOString(),
   };
+  lastSyncEndpointAtMs = Date.now();
+  lastSyncEndpointResponse = response;
+  return response;
 }

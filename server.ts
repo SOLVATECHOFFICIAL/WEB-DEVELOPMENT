@@ -216,11 +216,11 @@ async function startServer() {
     console.log(`WEBDEV server listening on http://${HOST}:${PORT}`);
   });
 
-  // Background processor for timed class reminders (30m/15m/5m), attendance window alerts, and auto-absent finalization
-  void runBackgroundClassMaintenance(true).catch(() => undefined);
+  // Background processor for timed class reminders, attendance window alerts, and auto-absent finalization
+  void runBackgroundClassMaintenance(false).catch(() => undefined);
   setInterval(() => {
-    void runBackgroundClassMaintenance(true).catch(() => undefined);
-  }, 30_000);
+    void runBackgroundClassMaintenance(false).catch(() => undefined);
+  }, 60_000);
 }
 
 startServer();
