@@ -23,7 +23,10 @@ import {
   sanitizeSafeHttpUrl,
   type EffectiveClassStatus,
 } from '../../../shared/classSchedule';
-import { StudentCheckInModal } from '../../components/attendance/StudentCheckInModal';
+import {
+  StudentCheckInModal,
+  type StudentCheckInMode,
+} from '../../components/attendance/StudentCheckInModal';
 import { OpenStreetMapPreview } from '../../components/maps/OpenStreetMapPreview';
 import {
   AlertBanner,
@@ -70,7 +73,10 @@ export function StudentClassesSection({
   const trustedNowMs = useTrustedNow();
   const [tab, setTab] = useState<ClassesTab>('upcoming');
   const [selectedClass, setSelectedClass] = useState<ClassRecord | null>(null);
-  const [checkInClass, setCheckInClass] = useState<ClassRecord | null>(null);
+  const [checkInState, setCheckInState] = useState<{
+    item: ClassRecord;
+    mode: StudentCheckInMode;
+  } | null>(null);
 
   const { upcoming, previous } = useMemo(
     () => classifyClasses(classes, trustedNowMs),
@@ -118,7 +124,7 @@ export function StudentClassesSection({
           type="button"
           size="sm"
           variant="primary"
-          onClick={() => setCheckInClass(item)}
+          onClick={() => setCheckInState({ item, mode: 'auto' })}
         >
           {isOnline ? (
             <>
@@ -141,6 +147,28 @@ export function StudentClassesSection({
           ? `Check-in opens at ${item.attendanceOpensAt || item.startTime} WAT`
           : 'Attendance window closed'}
       </span>
+    );
+  };
+
+  const renderPreviewLocationButton = (item: ClassRecord) => {
+    const isOnline =
+      item.attendanceType === 'online' || item.deliveryMode === 'virtual';
+    const hasCoordinates =
+      !isOnline &&
+      typeof item.latitude === 'number' &&
+      typeof item.longitude === 'number';
+    if (!hasCoordinates || item.status === 'cancelled') return null;
+
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => setCheckInState({ item, mode: 'preview' })}
+      >
+        <Navigation className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+        <span>Preview Location</span>
+      </Button>
     );
   };
 
@@ -302,6 +330,7 @@ export function StudentClassesSection({
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {renderAttendanceAction(item)}
+                      {renderPreviewLocationButton(item)}
                       <Button
                         type="button"
                         size="sm"
@@ -383,7 +412,10 @@ export function StudentClassesSection({
           size="md"
           footer={
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div>{renderAttendanceAction(selectedClass)}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                {renderAttendanceAction(selectedClass)}
+                {renderPreviewLocationButton(selectedClass)}
+              </div>
               <Button variant="outline" onClick={() => setSelectedClass(null)}>
                 Close
               </Button>
@@ -571,10 +603,11 @@ export function StudentClassesSection({
       ) : null}
 
       <StudentCheckInModal
-        open={Boolean(checkInClass)}
-        onClose={() => setCheckInClass(null)}
-        classItem={checkInClass}
+        open={Boolean(checkInState)}
+        onClose={() => setCheckInState(null)}
+        classItem={checkInState?.item ?? null}
         trustedNowMs={trustedNowMs}
+        initialMode={checkInState?.mode ?? 'auto'}
       />
     </div>
   );

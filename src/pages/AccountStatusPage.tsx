@@ -32,6 +32,7 @@ export function AccountStatusPage() {
 
   const [resending, setResending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [feedback, setFeedback] = useState<{
     tone: 'info' | 'success' | 'error';
     message: string;
@@ -98,8 +99,14 @@ export function AccountStatusPage() {
   };
 
   const handleSignOut = async () => {
-    await signOutUser();
-    navigate('/login', { replace: true });
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await signOutUser();
+      navigate('/login', { replace: true });
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   const statusMeta = (() => {
@@ -196,7 +203,7 @@ export function AccountStatusPage() {
                   fullWidth
                   onClick={handleResendVerification}
                   loading={resending}
-                  disabled={refreshing}
+                  disabled={refreshing || signingOut}
                 >
                   {!resending ? (
                     <MailCheck className="h-4 w-4" aria-hidden="true" />
@@ -210,7 +217,7 @@ export function AccountStatusPage() {
                   fullWidth
                   onClick={handleRefreshStatus}
                   loading={refreshing}
-                  disabled={resending}
+                  disabled={resending || signingOut}
                 >
                   {!refreshing ? (
                     <RefreshCw className="h-4 w-4" aria-hidden="true" />
@@ -228,6 +235,7 @@ export function AccountStatusPage() {
                 fullWidth
                 onClick={handleRefreshStatus}
                 loading={refreshing}
+                disabled={signingOut}
               >
                 {!refreshing ? (
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
@@ -236,8 +244,14 @@ export function AccountStatusPage() {
               </Button>
             ) : null}
 
-            <Button variant="outline" fullWidth onClick={handleSignOut}>
-              Sign Out
+            <Button
+              variant="outline"
+              fullWidth
+              loading={signingOut}
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+            >
+              <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
             </Button>
           </div>
         </Card>

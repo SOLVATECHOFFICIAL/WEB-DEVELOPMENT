@@ -221,8 +221,10 @@ export function PushNotificationSettingsCard({
                     onClick={() => void handleDisablePush()}
                     loading={pushBusy}
                   >
-                    <BellOff className="h-4 w-4" aria-hidden="true" />
-                    <span>Turn Off Alerts</span>
+                    {!pushBusy ? (
+                      <BellOff className="h-4 w-4" aria-hidden="true" />
+                    ) : null}
+                    <span>{pushBusy ? 'Updating...' : 'Turn Off Alerts'}</span>
                   </Button>
                 ) : (
                   <Button
@@ -231,8 +233,10 @@ export function PushNotificationSettingsCard({
                     loading={pushBusy}
                     disabled={caps.permission === 'denied' || !caps.vapidConfigured}
                   >
-                    <Bell className="h-4 w-4" aria-hidden="true" />
-                    <span>Enable Push Alerts</span>
+                    {!pushBusy ? (
+                      <Bell className="h-4 w-4" aria-hidden="true" />
+                    ) : null}
+                    <span>{pushBusy ? 'Enabling...' : 'Enable Push Alerts'}</span>
                   </Button>
                 )}
               </div>

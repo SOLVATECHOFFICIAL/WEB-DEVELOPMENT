@@ -33,11 +33,14 @@ import {
   WebdevMarkLoader,
 } from '../ui';
 
+export type StudentCheckInMode = 'auto' | 'preview';
+
 interface StudentCheckInModalProps {
   open: boolean;
   onClose: () => void;
   classItem: ClassRecord | null;
   trustedNowMs: number;
+  initialMode?: StudentCheckInMode;
 }
 
 interface GpsSample {
@@ -47,117 +50,190 @@ interface GpsSample {
   timestamp: number;
 }
 
-function captureFreshHighAccuracyGps(timeoutMs = 10000): Promise<GpsSample> {
-  return new Promise((resolve, reject) => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      reject(
-        new Error(
-          'Location services are not supported by this browser. Try using a GPS-enabled mobile browser.'
-        )
+function formatGeolocationError(err: unknown): Error {
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    typeof (err as { code: unknown }).code === 'number'
+  ) {
+    const code = (err as { code: number }).code;
+    if (code === 1) {
+      return new Error(
+        'Location permission was denied. Allow location access in your browser settings and retry.'
       );
-      return;
     }
+    if (code === 2) {
+      return new Error(
+        'Your device location is currently unavailable. Turn on device location services and retry.'
+      );
+    }
+    if (code === 3) {
+      return new Error(
+        'Location check timed out. Move near a window or outdoors and retry.'
+      );
+    }
+  }
+  return err instanceof Error
+    ? err
+    : new Error('Unable to read your device location right now. Please retry.');
+}
 
-    let best: GpsSample | null = null;
+function readSinglePosition(options: PositionOptions): Promise<GpsSample> {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          timestamp: Date.now(),
+        });
+      },
+      (err) => reject(err),
+      options
+    );
+  });
+}
+
+function refineViaWatch(
+  initialSample: GpsSample,
+  durationMs = 1500
+): Promise<GpsSample> {
+  return new Promise((resolve) => {
+    let best = initialSample;
     let watchId: number | null = null;
-    let finished = false;
+    let settled = false;
 
-    const cleanup = () => {
+    const finish = () => {
+      if (settled) return;
+      settled = true;
       if (watchId !== null) {
         navigator.geolocation.clearWatch(watchId);
-        watchId = null;
       }
+      resolve(best);
     };
 
-    const finishWithBest = () => {
-      if (finished) return;
-      finished = true;
-      cleanup();
-      if (best) {
-        resolve(best);
-      } else {
-        reject(
-          new Error(
-            'Unable to obtain a fresh GPS reading. Move near a window or outdoors and retry.'
-          )
-        );
-      }
-    };
-
-    const sampleTimer = window.setTimeout(finishWithBest, 2400);
-    const hardTimeout = window.setTimeout(() => {
-      window.clearTimeout(sampleTimer);
-      finishWithBest();
-    }, timeoutMs);
-
+    const timer = window.setTimeout(finish, durationMs);
     watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        const sample: GpsSample = {
+        const candidate: GpsSample = {
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
           accuracy: pos.coords.accuracy,
           timestamp: Date.now(),
         };
-        if (!best || sample.accuracy < best.accuracy) {
-          best = sample;
+        if (candidate.accuracy <= best.accuracy) {
+          best = candidate;
         }
-        if (sample.accuracy <= 20) {
-          window.clearTimeout(sampleTimer);
-          window.clearTimeout(hardTimeout);
-          finishWithBest();
+        if (candidate.accuracy <= 35) {
+          window.clearTimeout(timer);
+          finish();
         }
       },
-      (geoErr) => {
-        if (best) {
-          window.clearTimeout(sampleTimer);
-          window.clearTimeout(hardTimeout);
-          finishWithBest();
-          return;
-        }
-        finished = true;
-        window.clearTimeout(sampleTimer);
-        window.clearTimeout(hardTimeout);
-        cleanup();
-        if (geoErr.code === geoErr.PERMISSION_DENIED) {
-          reject(
-            new Error(
-              'Location permission was denied. Allow location access in your browser settings and retry.'
-            )
-          );
-        } else if (geoErr.code === geoErr.POSITION_UNAVAILABLE) {
-          reject(
-            new Error(
-              'Your device location is currently unavailable. Move to an open spot and retry.'
-            )
-          );
-        } else {
-          reject(
-            new Error(
-              'Location check timed out. Move near a window or outdoors and retry.'
-            )
-          );
-        }
+      () => {
+        window.clearTimeout(timer);
+        finish();
       },
       {
         enableHighAccuracy: true,
         maximumAge: 0,
-        timeout: timeoutMs,
+        timeout: durationMs,
       }
     );
   });
 }
 
-export function StudentCheckInModal({
-  open,
-  onClose,
+async function captureBestStudentGps(fallbackSample?: GpsSample | null): Promise<GpsSample> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    throw new Error(
+      'Location services are not supported by this browser. Try using a GPS-enabled mobile browser.'
+    );
+  }
+
+  try {
+    const highAccuracy = await readSinglePosition({
+      enableHighAccuracy: true,
+      maximumAge: 4000,
+      timeout: 5500,
+    });
+    if (highAccuracy.accuracy <= 65) {
+      return highAccuracy;
+    }
+    return await refineViaWatch(highAccuracy, 1600);
+  } catch (highErr) {
+    const code =
+      typeof highErr === 'object' &&
+      highErr !== null &&
+      'code' in highErr &&
+      typeof (highErr as { code: unknown }).code === 'number'
+        ? (highErr as { code: number }).code
+        : null;
+
+    if (code === 1) {
+      throw formatGeolocationError(highErr);
+    }
+
+    try {
+      return await readSinglePosition({
+        enableHighAccuracy: false,
+        maximumAge: 10_000,
+        timeout: 4500,
+      });
+    } catch (coarseErr) {
+      if (
+        fallbackSample &&
+        Date.now() - fallbackSample.timestamp <= 20_000
+      ) {
+        return fallbackSample;
+      }
+      throw formatGeolocationError(coarseErr);
+    }
+  }
+}
+
+type ModalViewPhase = 'auto_checking' | 'preview' | 'success';
+
+function StudentCheckInContent({
   classItem,
   trustedNowMs,
-}: StudentCheckInModalProps) {
+  initialMode,
+  onClose,
+}: {
+  classItem: ClassRecord;
+  trustedNowMs: number;
+  initialMode: StudentCheckInMode;
+  onClose: () => void;
+}) {
   const { showToast } = useToast();
 
+  const isOnline =
+    classItem.attendanceType === 'online' ||
+    classItem.deliveryMode === 'virtual';
+  const hasCoordinates =
+    typeof classItem.latitude === 'number' &&
+    typeof classItem.longitude === 'number';
+  const geolocationSupported =
+    typeof navigator !== 'undefined' && 'geolocation' in navigator;
+  const windowInfo = getAttendanceWindowState(classItem, trustedNowMs);
+  const permittedRadius =
+    classItem.attendanceRadiusMeters || DEFAULT_ATTENDANCE_RADIUS_METERS;
+
+  const shouldAutoCheckOnOpen =
+    !isOnline &&
+    hasCoordinates &&
+    initialMode === 'auto' &&
+    windowInfo.state === 'open';
+
+  const [viewPhase, setViewPhase] = useState<ModalViewPhase>(
+    shouldAutoCheckOnOpen ? 'auto_checking' : 'preview'
+  );
   const [submitting, setSubmitting] = useState(false);
-  const [phaseLabel, setPhaseLabel] = useState('');
+  const [phaseLabel, setPhaseLabel] = useState(
+    shouldAutoCheckOnOpen ? 'Checking your live GPS location...' : ''
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [outsideWarning, setOutsideWarning] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [liveGps, setLiveGps] = useState<GpsSample | null>(null);
@@ -178,27 +254,94 @@ export function StudentCheckInModal({
     }
   }, []);
 
-  const isOnline = Boolean(
-    classItem &&
-      (classItem.attendanceType === 'online' ||
-        classItem.deliveryMode === 'virtual')
-  );
-  const hasCoordinates = Boolean(
-    classItem &&
-      typeof classItem.latitude === 'number' &&
-      typeof classItem.longitude === 'number'
-  );
-  const geolocationSupported =
-    typeof navigator !== 'undefined' && 'geolocation' in navigator;
+  // Step 1 (Auto Check-In mode): roll spinner -> read GPS -> if in range, record immediately and tick!
+  // If outside range or GPS fails, switch cleanly to the live circle preview map.
+  useEffect(() => {
+    if (!shouldAutoCheckOnOpen) {
+      return;
+    }
 
-  // Continuously watch live GPS distance line while modal is open for physical classes
+    let cancelled = false;
+
+    const runAutoCheckIn = async () => {
+      try {
+        const gps = await captureBestStudentGps();
+        if (cancelled) return;
+        setLiveGps(gps);
+
+        if (gps.accuracy > MAX_STUDENT_GPS_ACCURACY_METERS) {
+          setErrorMsg(
+            `Your device location accuracy (±${Math.round(gps.accuracy)} m) is too coarse to verify check-in. Preview your live spot below and refresh when ready.`
+          );
+          setViewPhase('preview');
+          return;
+        }
+
+        const distance = calculateDistanceMeters(
+          classItem.latitude!,
+          classItem.longitude!,
+          gps.latitude,
+          gps.longitude
+        );
+        const roundedDistance = Math.round(distance);
+
+        if (distance > permittedRadius) {
+          setOutsideWarning(
+            `You are ${roundedDistance} m from the classroom pin — move ${roundedDistance - permittedRadius} m closer into the blue circle.`
+          );
+          setViewPhase('preview');
+          return;
+        }
+
+        setPhaseLabel('Inside check-in zone — marking Present...');
+        const res = await submitPhysicalAttendance({
+          classId: classItem.id,
+          latitude: gps.latitude,
+          longitude: gps.longitude,
+          accuracyMeters: gps.accuracy,
+          sampledAtMs: gps.timestamp,
+        });
+        if (cancelled) return;
+
+        const confirmation = `Present recorded (${res.distanceMeters} m from center pin, within ${res.permittedRadiusMeters} m zone).`;
+        setSuccessMsg(confirmation);
+        setViewPhase('success');
+        showToast({
+          tone: 'success',
+          title: 'Attendance recorded',
+          description: confirmation,
+        });
+      } catch (err) {
+        if (cancelled) return;
+        setErrorMsg(getReadableAuthError(err));
+        setViewPhase('preview');
+      } finally {
+        if (!cancelled) {
+          setPhaseLabel('');
+        }
+      }
+    };
+
+    void runAutoCheckIn();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    shouldAutoCheckOnOpen,
+    classItem.id,
+    classItem.latitude,
+    classItem.longitude,
+    permittedRadius,
+    showToast,
+  ]);
+
+  // Step 2 (Live Map Preview): stream live GPS position continuously so student can walk into the circle
   useEffect(() => {
     if (
-      !open ||
-      !classItem ||
       isOnline ||
       !hasCoordinates ||
-      successMsg ||
+      viewPhase !== 'preview' ||
       !geolocationSupported
     ) {
       stopLiveWatch();
@@ -209,12 +352,24 @@ export function StudentCheckInModal({
       (pos) => {
         setLocatingLive(false);
         setLiveGeoWarning(null);
-        setLiveGps({
+        const nextSample: GpsSample = {
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
           accuracy: pos.coords.accuracy,
           timestamp: Date.now(),
-        });
+        };
+        setLiveGps(nextSample);
+        const dist = Math.round(
+          calculateDistanceMeters(
+            classItem.latitude!,
+            classItem.longitude!,
+            nextSample.latitude,
+            nextSample.longitude
+          )
+        );
+        if (dist <= permittedRadius) {
+          setOutsideWarning(null);
+        }
       },
       (err) => {
         setLocatingLive(false);
@@ -224,13 +379,13 @@ export function StudentCheckInModal({
           );
         } else {
           setLiveGeoWarning(
-            'Searching for a clear GPS signal. Move near a window or outdoors if needed.'
+            'Searching for a clear GPS signal. Tap Refresh GPS or move near a window.'
           );
         }
       },
       {
         enableHighAccuracy: true,
-        maximumAge: 0,
+        maximumAge: 3000,
         timeout: 10000,
       }
     );
@@ -239,35 +394,15 @@ export function StudentCheckInModal({
       stopLiveWatch();
     };
   }, [
-    open,
-    classItem,
     isOnline,
     hasCoordinates,
-    successMsg,
+    viewPhase,
     geolocationSupported,
+    classItem.latitude,
+    classItem.longitude,
+    permittedRadius,
     stopLiveWatch,
   ]);
-
-  if (!classItem) return null;
-
-  const isLocatingLive =
-    locatingLive ||
-    (open &&
-      !isOnline &&
-      hasCoordinates &&
-      !successMsg &&
-      geolocationSupported &&
-      !liveGps &&
-      !liveGeoWarning);
-  const activeGeoWarning =
-    liveGeoWarning ||
-    (!geolocationSupported && !isOnline
-      ? 'Location services are unavailable in this browser.'
-      : null);
-
-  const windowInfo = getAttendanceWindowState(classItem, trustedNowMs);
-  const permittedRadius =
-    classItem.attendanceRadiusMeters || DEFAULT_ATTENDANCE_RADIUS_METERS;
 
   const liveDistanceMeters =
     hasCoordinates && liveGps
@@ -283,25 +418,53 @@ export function StudentCheckInModal({
   const isInsideCircle =
     liveDistanceMeters !== null && liveDistanceMeters <= permittedRadius;
 
-  const resetAndClose = () => {
-    if (submitting) return;
+  const isLocatingLive =
+    locatingLive ||
+    (!isOnline &&
+      hasCoordinates &&
+      viewPhase === 'preview' &&
+      geolocationSupported &&
+      !liveGps &&
+      !liveGeoWarning);
+
+  const activeGeoWarning =
+    !errorMsg &&
+    (liveGeoWarning ||
+      (!geolocationSupported && !isOnline
+        ? 'Location services are unavailable in this browser.'
+        : null));
+
+  const isBusy = submitting || viewPhase === 'auto_checking';
+
+  const handleClose = () => {
+    if (isBusy) return;
     stopLiveWatch();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setPhaseLabel('');
-    setLiveGps(null);
-    setLiveGeoWarning(null);
-    setCodeInput('');
     onClose();
   };
 
   const handleRefreshLiveGps = async () => {
+    if (locatingLive) return;
     setLocatingLive(true);
     setLiveGeoWarning(null);
     setErrorMsg(null);
     try {
-      const sample = await captureFreshHighAccuracyGps(8000);
+      const sample = await captureBestStudentGps(liveGps);
       setLiveGps(sample);
+      const dist = Math.round(
+        calculateDistanceMeters(
+          classItem.latitude!,
+          classItem.longitude!,
+          sample.latitude,
+          sample.longitude
+        )
+      );
+      if (dist <= permittedRadius) {
+        setOutsideWarning(null);
+      } else {
+        setOutsideWarning(
+          `You are ${dist} m from the classroom pin — move ${dist - permittedRadius} m closer into the blue circle.`
+        );
+      }
     } catch (err) {
       setLiveGeoWarning(getReadableAuthError(err));
     } finally {
@@ -310,14 +473,15 @@ export function StudentCheckInModal({
   };
 
   const handlePhysicalMarkAttendance = async () => {
-    if (submitting) return;
+    if (isBusy) return;
     setErrorMsg(null);
+    setOutsideWarning(null);
     setSuccessMsg(null);
 
     if (windowInfo.state !== 'open') {
       setErrorMsg(
         windowInfo.state === 'before_open'
-          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime}.`
+          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT.`
           : 'The attendance window for this class has closed.'
       );
       return;
@@ -335,15 +499,32 @@ export function StudentCheckInModal({
     try {
       const gpsAge = liveGps ? Date.now() - liveGps.timestamp : Infinity;
       const gps =
-        liveGps && gpsAge <= 5000 && liveGps.accuracy <= 25
+        liveGps &&
+        gpsAge <= 12_000 &&
+        liveGps.accuracy <= MAX_STUDENT_GPS_ACCURACY_METERS
           ? liveGps
-          : await captureFreshHighAccuracyGps();
+          : await captureBestStudentGps(liveGps);
 
       setLiveGps(gps);
 
       if (gps.accuracy > MAX_STUDENT_GPS_ACCURACY_METERS) {
         setErrorMsg(
-          `Your current GPS spread is ±${Math.round(gps.accuracy)} m, which is too wide to verify accurately. Move outdoors or near an open area and retry.`
+          `Your current location spread is ±${Math.round(gps.accuracy)} m, which is too wide to verify accurately. Move outdoors or enable GPS and retry.`
+        );
+        return;
+      }
+
+      const distance = calculateDistanceMeters(
+        classItem.latitude!,
+        classItem.longitude!,
+        gps.latitude,
+        gps.longitude
+      );
+      const roundedDistance = Math.round(distance);
+
+      if (distance > permittedRadius) {
+        setOutsideWarning(
+          `You are ${roundedDistance} m away from the classroom pin — move ${roundedDistance - permittedRadius} m closer into the blue circle.`
         );
         return;
       }
@@ -359,6 +540,7 @@ export function StudentCheckInModal({
 
       const confirmation = `Present recorded (${res.distanceMeters} m from center pin, within ${res.permittedRadiusMeters} m zone).`;
       setSuccessMsg(confirmation);
+      setViewPhase('success');
       showToast({
         tone: 'success',
         title: 'Attendance recorded',
@@ -381,7 +563,7 @@ export function StudentCheckInModal({
     if (windowInfo.state !== 'open') {
       setErrorMsg(
         windowInfo.state === 'before_open'
-          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime}.`
+          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT.`
           : 'The attendance window for this class has closed.'
       );
       return;
@@ -405,6 +587,7 @@ export function StudentCheckInModal({
       const confirmation =
         'Your attendance has been recorded as Present for this online session.';
       setSuccessMsg(confirmation);
+      setViewPhase('success');
       showToast({
         tone: 'success',
         title: 'Online attendance recorded',
@@ -418,20 +601,26 @@ export function StudentCheckInModal({
     }
   };
 
+  const modalTitle = isOnline
+    ? 'Mark Online Attendance'
+    : initialMode === 'preview' && viewPhase !== 'success'
+      ? 'Classroom Location Preview'
+      : 'Mark Physical Attendance';
+
   return (
     <Modal
-      open={open}
-      onClose={resetAndClose}
-      title={isOnline ? 'Mark Online Attendance' : 'Mark Physical Attendance'}
-      description={`${classItem.title} · ${formatLagosDateDisplay(classItem.scheduledDate)} · ${classItem.attendanceOpensAt || classItem.startTime}–${classItem.attendanceClosesAt || classItem.endTime}`}
-      size={isOnline ? 'sm' : 'md'}
+      open
+      onClose={handleClose}
+      title={modalTitle}
+      description={`${classItem.title} · ${formatLagosDateDisplay(classItem.scheduledDate)} · ${classItem.attendanceOpensAt || classItem.startTime}–${classItem.attendanceClosesAt || classItem.endTime} WAT`}
+      size={isOnline || viewPhase === 'success' || viewPhase === 'auto_checking' ? 'sm' : 'md'}
       footer={
-        successMsg ? (
-          <Button variant="primary" onClick={resetAndClose}>
+        viewPhase === 'success' ? (
+          <Button variant="primary" onClick={handleClose}>
             Done
           </Button>
         ) : (
-          <Button variant="outline" onClick={resetAndClose} disabled={submitting}>
+          <Button variant="outline" onClick={handleClose} disabled={isBusy}>
             Close
           </Button>
         )
@@ -440,7 +629,9 @@ export function StudentCheckInModal({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs">
           <span className="font-medium text-[#475569]">
-            {isOnline ? 'Online Session Verification' : 'In-Person Classroom Check-In'}
+            {isOnline
+              ? 'Online Session Verification'
+              : 'In-Person Classroom Check-In'}
           </span>
           <StatusBadge
             label={
@@ -460,23 +651,30 @@ export function StudentCheckInModal({
           />
         </div>
 
-        {successMsg ? (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2
-                className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]"
-                aria-hidden="true"
-              />
-              <div>
-                <p className="font-bold">Present Recorded</p>
-                <p className="mt-1 leading-relaxed">{successMsg}</p>
-              </div>
+        {viewPhase === 'success' && successMsg ? (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-7 text-center text-emerald-950">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#16A34A] text-white shadow-sm animate-webdev-tick">
+              <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
             </div>
+            <p className="mt-4 font-display text-lg font-bold text-emerald-950">
+              Present Recorded
+            </p>
+            <p className="mt-1.5 text-xs leading-relaxed text-emerald-900">
+              {successMsg}
+            </p>
           </div>
-        ) : submitting ? (
-          <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] py-8 px-4 text-center">
+        ) : viewPhase === 'auto_checking' || submitting ? (
+          <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] py-10 px-4 text-center">
             <WebdevMarkLoader size="md" />
-            <p className="text-xs font-semibold text-[#102A43]">{phaseLabel}</p>
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-[#102A43]">
+                {phaseLabel || 'Checking your location...'}
+              </p>
+              <p className="text-xs text-[#64748B]">
+                Verifying your live GPS distance against the {permittedRadius} m
+                classroom zone.
+              </p>
+            </div>
           </div>
         ) : isOnline ? (
           <form onSubmit={handleOnlineCodeSubmit} className="space-y-4">
@@ -522,6 +720,7 @@ export function StudentCheckInModal({
             <Button
               type="submit"
               fullWidth
+              loading={submitting}
               disabled={windowInfo.state !== 'open'}
             >
               Submit Attendance Code
@@ -530,6 +729,9 @@ export function StudentCheckInModal({
         ) : (
           <div className="space-y-3.5">
             {errorMsg ? <AlertBanner tone="error" message={errorMsg} /> : null}
+            {!errorMsg && outsideWarning ? (
+              <AlertBanner tone="warning" message={outsideWarning} />
+            ) : null}
             {activeGeoWarning ? (
               <AlertBanner tone="warning" message={activeGeoWarning} />
             ) : null}
@@ -573,7 +775,7 @@ export function StudentCheckInModal({
                       : null
                   }
                   showRadiusLine
-                  heightClassName="h-48 sm:h-56"
+                  heightClassName="h-52 sm:h-60"
                 />
               </div>
             ) : null}
@@ -608,39 +810,74 @@ export function StudentCheckInModal({
                   type="button"
                   size="sm"
                   variant="outline"
+                  loading={locatingLive}
                   onClick={() => void handleRefreshLiveGps()}
                   disabled={isLocatingLive}
                 >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${isLocatingLive ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
+                  {!locatingLive ? (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : null}
                   <span>Refresh GPS</span>
                 </Button>
               </div>
             ) : null}
 
-            <Button
-              type="button"
-              fullWidth
-              onClick={() => void handlePhysicalMarkAttendance()}
-              disabled={windowInfo.state !== 'open' || !hasCoordinates}
-            >
-              {errorMsg ? (
-                <>
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  <span>Retry Location &amp; Mark Attendance</span>
-                </>
-              ) : (
-                <>
-                  <Navigation className="h-4 w-4" aria-hidden="true" />
-                  <span>Mark Attendance Now</span>
-                </>
-              )}
-            </Button>
+            {windowInfo.state === 'open' ? (
+              <Button
+                type="button"
+                fullWidth
+                variant={isInsideCircle ? 'success' : 'primary'}
+                loading={submitting}
+                onClick={() => void handlePhysicalMarkAttendance()}
+                disabled={!hasCoordinates || isLocatingLive}
+              >
+                {isInsideCircle ? (
+                  <>
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Inside Zone — Mark Attendance Now</span>
+                  </>
+                ) : errorMsg || outsideWarning ? (
+                  <>
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    <span>Retry Location &amp; Mark Attendance</span>
+                  </>
+                ) : (
+                  <>
+                    <Navigation className="h-4 w-4" aria-hidden="true" />
+                    <span>Check Location &amp; Mark Attendance</span>
+                  </>
+                )}
+              </Button>
+            ) : (
+              <div className="rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2.5 text-center text-xs font-medium text-[#1E40AF]">
+                {windowInfo.state === 'before_open'
+                  ? `Live preview active. Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT.`
+                  : 'The attendance window for this class has closed.'}
+              </div>
+            )}
           </div>
         )}
       </div>
     </Modal>
+  );
+}
+
+export function StudentCheckInModal({
+  open,
+  onClose,
+  classItem,
+  trustedNowMs,
+  initialMode = 'auto',
+}: StudentCheckInModalProps) {
+  if (!open || !classItem) return null;
+
+  return (
+    <StudentCheckInContent
+      key={`${classItem.id}:${initialMode}`}
+      classItem={classItem}
+      trustedNowMs={trustedNowMs}
+      initialMode={initialMode}
+      onClose={onClose}
+    />
   );
 }

@@ -22,6 +22,7 @@ import { STUDENT_NAV_ITEMS, TEACHER_NAV_ITEMS } from '../../constants/programme'
 import { useAuth } from '../../context/authContext';
 import type { UserRole } from '../../types/programme';
 import { Button } from '../ui/Button';
+import { WebdevMarkLoader } from '../ui/Loading';
 
 interface DashboardLayoutProps {
   role: UserRole;
@@ -68,6 +69,7 @@ export function DashboardLayout({
 }: DashboardLayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement>(null);
 
   const { user, signOutUser } = useAuth();
@@ -118,10 +120,16 @@ export function DashboardLayout({
   }, []);
 
   const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
     setAccountMenuOpen(false);
     setSidebarOpen(false);
-    await signOutUser();
-    navigate('/login');
+    try {
+      await signOutUser();
+      navigate('/login', { replace: true });
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   const renderSidebarContent = () => (
@@ -187,11 +195,15 @@ export function DashboardLayout({
           variant="outline"
           size="sm"
           fullWidth
-          onClick={handleSignOut}
+          loading={signingOut}
+          disabled={signingOut}
+          onClick={() => void handleSignOut()}
           className="justify-center"
         >
-          <LogOut className="h-4 w-4" aria-hidden="true" />
-          <span>Sign Out</span>
+          {!signingOut ? (
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+          ) : null}
+          <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
         </Button>
       </div>
     </div>
@@ -340,11 +352,16 @@ export function DashboardLayout({
                     <button
                       type="button"
                       role="menuitem"
-                      onClick={handleSignOut}
-                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 text-left text-xs font-medium text-[#DC2626] hover:bg-red-50 cursor-pointer"
+                      disabled={signingOut}
+                      onClick={() => void handleSignOut()}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 text-left text-xs font-medium text-[#DC2626] hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
                     >
-                      <LogOut className="h-4 w-4" aria-hidden="true" />
-                      <span>Sign Out</span>
+                      {signingOut ? (
+                        <WebdevMarkLoader size="xs" />
+                      ) : (
+                        <LogOut className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
                     </button>
                   </div>
                 </div>
@@ -401,6 +418,19 @@ export function DashboardLayout({
           ))}
         </div>
       </nav>
+
+      {signingOut ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-webdev-backdrop fixed inset-0 z-[120] flex flex-col items-center justify-center gap-3 bg-[#F8FAFC]/90 backdrop-blur-xs"
+        >
+          <WebdevMarkLoader size="lg" />
+          <p className="font-display text-sm font-bold text-[#102A43]">
+            Signing out...
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }

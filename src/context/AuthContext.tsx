@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
@@ -258,11 +258,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const signOutPromiseRef = useRef<Promise<void> | null>(null);
+
   const signOutUser = useCallback(async () => {
-    clearSavedDeviceAccount();
-    await disableBrowserPushNotifications().catch(() => undefined);
-    if (!auth) return;
-    await signOut(auth);
+    if (signOutPromiseRef.current) {
+      return signOutPromiseRef.current;
+    }
+
+    const task = (async () => {
+      try {
+        clearSavedDeviceAccount();
+        await Promise.race([
+          disableBrowserPushNotifications().catch(() => undefined),
+          new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 1200);
+          }),
+        ]);
+        if (!auth) return;
+        await signOut(auth);
+      } finally {
+        signOutPromiseRef.current = null;
+      }
+    })();
+
+    signOutPromiseRef.current = task;
+    return task;
   }, []);
 
   const value = useMemo<AuthContextValue>(

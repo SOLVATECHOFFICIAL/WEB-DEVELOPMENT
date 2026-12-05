@@ -23,12 +23,20 @@ export const ANALYTICS_PROGRAMME_TRACKS: ProgrammeTrackMeta[] = [
 ];
 
 export const GENERAL_TRACK_ID = 'general_webdev';
-export const GENERAL_TRACK_TITLE = 'General WEBDEV';
+export const GENERAL_TRACK_TITLE = 'General Web Development';
 
 export function resolveTrackTitle(trackId?: string): string {
-  if (!trackId) return GENERAL_TRACK_TITLE;
-  const matched = ANALYTICS_PROGRAMME_TRACKS.find((t) => t.id === trackId);
-  return matched ? matched.title : trackId;
+  const trimmed = trackId?.trim();
+  if (!trimmed || trimmed === GENERAL_TRACK_ID) {
+    return GENERAL_TRACK_TITLE;
+  }
+  const matched = ANALYTICS_PROGRAMME_TRACKS.find((t) => t.id === trimmed);
+  if (matched) {
+    return matched.title;
+  }
+  return trimmed
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
 export interface AnalyticsStudentInput {

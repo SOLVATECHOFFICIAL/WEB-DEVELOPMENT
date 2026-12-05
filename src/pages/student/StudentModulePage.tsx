@@ -143,6 +143,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
 
   const [resendingEmail, setResendingEmail] = useState(false);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<{
     tone: 'info' | 'success' | 'error';
     message: string;
@@ -322,8 +323,14 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   };
 
   const handleSignOut = async () => {
-    await signOutUser();
-    navigate('/login', { replace: true });
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await signOutUser();
+      navigate('/login', { replace: true });
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   const lockBannerMeta = (() => {
@@ -403,9 +410,11 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
                     size="sm"
                     onClick={() => void handleResendVerification()}
                     loading={resendingEmail}
-                    disabled={refreshingStatus}
+                    disabled={refreshingStatus || signingOut}
                   >
-                    <MailCheck className="h-4 w-4" aria-hidden="true" />
+                    {!resendingEmail ? (
+                      <MailCheck className="h-4 w-4" aria-hidden="true" />
+                    ) : null}
                     <span>
                       {resendingEmail ? 'Sending...' : 'Resend Verification Link'}
                     </span>
@@ -415,9 +424,11 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
                     variant="secondary"
                     onClick={() => void handleRefreshVerification()}
                     loading={refreshingStatus}
-                    disabled={resendingEmail}
+                    disabled={resendingEmail || signingOut}
                   >
-                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    {!refreshingStatus ? (
+                      <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    ) : null}
                     <span>
                       {refreshingStatus ? 'Checking...' : 'Refresh Status'}
                     </span>
@@ -429,8 +440,11 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
                   variant="secondary"
                   onClick={() => void handleRefreshVerification()}
                   loading={refreshingStatus}
+                  disabled={signingOut}
                 >
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  {!refreshingStatus ? (
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  ) : null}
                   <span>
                     {refreshingStatus ? 'Checking...' : 'Check Approval Status'}
                   </span>
@@ -440,10 +454,14 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
               <Button
                 size="sm"
                 variant="outline"
+                loading={signingOut}
+                disabled={signingOut}
                 onClick={() => void handleSignOut()}
               >
-                <LogOut className="h-4 w-4" aria-hidden="true" />
-                <span>Sign Out</span>
+                {!signingOut ? (
+                  <LogOut className="h-4 w-4" aria-hidden="true" />
+                ) : null}
+                <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
               </Button>
             </div>
           </div>

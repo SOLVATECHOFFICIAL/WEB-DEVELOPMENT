@@ -144,8 +144,10 @@ export function TeacherNotificationsSection({
             onClick={() => void handleMarkAllRead()}
             loading={markingAll}
           >
-            <CheckCheck className="h-4 w-4" aria-hidden="true" />
-            <span>Mark All Read</span>
+            {!markingAll ? (
+              <CheckCheck className="h-4 w-4" aria-hidden="true" />
+            ) : null}
+            <span>{markingAll ? 'Updating...' : 'Mark All Read'}</span>
           </Button>
         ) : null}
       </div>

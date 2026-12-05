@@ -390,10 +390,14 @@ export async function handleStudentPhysicalAttendance(
     const roundedDistance = Math.round(measuredDistance);
 
     if (measuredDistance > permittedRadius) {
+      const accuracyHint =
+        accuracyMeters > 150
+          ? ` Your device location spread is currently ±${Math.round(accuracyMeters)}m — move closer inside the ${permittedRadius}m zone or retry outdoors with GPS enabled.`
+          : '';
       throw new HttpRouteError(
         403,
         'OUTSIDE_CLASSROOM_RADIUS',
-        `You appear to be ${roundedDistance}m away from the classroom, outside the ${permittedRadius}m attendance radius.`
+        `You appear to be ${roundedDistance}m away from the classroom, outside the ${permittedRadius}m attendance radius.${accuracyHint}`
       );
     }
 

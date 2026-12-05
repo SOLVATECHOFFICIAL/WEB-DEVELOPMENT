@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { LogOut, Menu, X } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { ShareWebsiteButton } from '../common/ShareWebsiteButton';
+import { WebdevMarkLoader } from '../ui/Loading';
 import { PROGRAMME_BRAND, PUBLIC_NAV_LINKS } from '../../constants/programme';
 import { useAuth } from '../../context/authContext';
 import { useRegistrationStatus } from '../../hooks/useRegistrationStatus';
@@ -13,6 +14,7 @@ interface PublicLayoutProps {
 
 export function PublicLayout({ children }: PublicLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const { user, role, loading: authLoading, signOutUser } = useAuth();
@@ -38,9 +40,15 @@ export function PublicLayout({ children }: PublicLayoutProps) {
     : PUBLIC_NAV_LINKS;
 
   const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
     setMobileMenuOpen(false);
-    await signOutUser();
-    navigate('/login', { replace: true });
+    try {
+      await signOutUser();
+      navigate('/login', { replace: true });
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   const renderNavLink = (
@@ -104,11 +112,16 @@ export function PublicLayout({ children }: PublicLayoutProps) {
                 </Link>
                 <button
                   type="button"
+                  disabled={signingOut}
                   onClick={() => void handleSignOut()}
-                  className="hidden sm:inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-medium text-[#102A43] transition-colors hover:bg-[#F8FAFC] whitespace-nowrap shrink-0 cursor-pointer"
+                  className="hidden sm:inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-medium text-[#102A43] transition-colors hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Sign Out</span>
+                  {signingOut ? (
+                    <WebdevMarkLoader size="xs" />
+                  ) : (
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
                 </button>
               </>
             ) : (
@@ -152,11 +165,16 @@ export function PublicLayout({ children }: PublicLayoutProps) {
                   </Link>
                   <button
                     type="button"
+                    disabled={signingOut}
                     onClick={() => void handleSignOut()}
-                    className="mt-1 flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-4 py-2.5 text-sm font-medium text-[#DC2626] hover:bg-red-50 cursor-pointer"
+                    className="mt-1 flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-4 py-2.5 text-sm font-medium text-[#DC2626] hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
                   >
-                    <LogOut className="h-4 w-4" aria-hidden="true" />
-                    <span>Sign Out</span>
+                    {signingOut ? (
+                      <WebdevMarkLoader size="xs" />
+                    ) : (
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
                   </button>
                 </>
               ) : (
@@ -212,10 +230,12 @@ export function PublicLayout({ children }: PublicLayoutProps) {
                   </Link>
                   <button
                     type="button"
+                    disabled={signingOut}
                     onClick={() => void handleSignOut()}
-                    className="hover:text-[#102A43] transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex items-center gap-1.5 hover:text-[#102A43] transition-colors disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap cursor-pointer"
                   >
-                    Sign Out
+                    {signingOut ? <WebdevMarkLoader size="xs" /> : null}
+                    <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
                   </button>
                 </>
               ) : (
@@ -249,6 +269,19 @@ export function PublicLayout({ children }: PublicLayoutProps) {
           </div>
         </div>
       </footer>
+
+      {signingOut ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-webdev-backdrop fixed inset-0 z-[120] flex flex-col items-center justify-center gap-3 bg-white/90 backdrop-blur-xs"
+        >
+          <WebdevMarkLoader size="lg" />
+          <p className="font-display text-sm font-bold text-[#102A43]">
+            Signing out...
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }

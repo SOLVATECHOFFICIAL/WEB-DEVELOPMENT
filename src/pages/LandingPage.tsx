@@ -14,7 +14,7 @@ import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
 import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
-import { AppLoadingScreen } from '../components/ui/Loading';
+import { AppLoadingScreen, WebdevMarkLoader } from '../components/ui/Loading';
 import {
   DEFAULT_SOCIAL_DESCRIPTION,
   DEFAULT_SOCIAL_TITLE,
@@ -62,6 +62,7 @@ export function LandingPage() {
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
   const [heroImageError, setHeroImageError] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   const isSignedIn = !authLoading && Boolean(user && role);
   const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
@@ -89,8 +90,14 @@ export function LandingPage() {
       : { registrationClosedNotice: true };
 
   const handleSignOut = async () => {
-    await signOutUser();
-    navigate('/login', { replace: true });
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await signOutUser();
+      navigate('/login', { replace: true });
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   return (
@@ -132,11 +139,16 @@ export function LandingPage() {
                     </Link>
                     <button
                       type="button"
+                      disabled={signingOut}
                       onClick={() => void handleSignOut()}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-bold text-[#102A43] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#DC2626] hover:text-[#DC2626] active:scale-[0.985] whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-bold text-[#102A43] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#DC2626] hover:text-[#DC2626] active:scale-[0.985] disabled:pointer-events-none disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <LogOut className="h-4 w-4" aria-hidden="true" />
-                      <span>Sign Out</span>
+                      {signingOut ? (
+                        <WebdevMarkLoader size="xs" />
+                      ) : (
+                        <LogOut className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
                     </button>
                   </>
                 ) : (
@@ -263,11 +275,16 @@ export function LandingPage() {
                   </Link>
                   <button
                     type="button"
+                    disabled={signingOut}
                     onClick={() => void handleSignOut()}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20 disabled:pointer-events-none disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <LogOut className="h-4 w-4" aria-hidden="true" />
-                    <span>Sign Out</span>
+                    {signingOut ? (
+                      <WebdevMarkLoader size="xs" />
+                    ) : (
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
                   </button>
                 </>
               ) : (

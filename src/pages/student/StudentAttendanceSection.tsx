@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   KeyRound,
+  Navigation,
   RotateCcw,
   ShieldCheck,
   XCircle,
@@ -30,7 +31,10 @@ import {
   formatLagosDateDisplay,
   getLagosNow,
 } from '../../../shared/classSchedule';
-import { StudentCheckInModal } from '../../components/attendance/StudentCheckInModal';
+import {
+  StudentCheckInModal,
+  type StudentCheckInMode,
+} from '../../components/attendance/StudentCheckInModal';
 import {
   AttendanceOverviewVisual,
   MonthlyAttendanceTrendChart,
@@ -86,7 +90,10 @@ export function StudentAttendanceSection({
   const { showToast } = useToast();
   const trustedNowMs = useTrustedNow();
 
-  const [checkInClass, setCheckInClass] = useState<ClassRecord | null>(null);
+  const [checkInState, setCheckInState] = useState<{
+    item: ClassRecord;
+    mode: StudentCheckInMode;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<StudentReportTab>('history');
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -546,6 +553,11 @@ export function StudentAttendanceSection({
               const win = getAttendanceWindowState(cls, trustedNowMs);
               const existingRecord = recordByClassId.get(cls.id);
 
+              const hasCoordinates =
+                !isOnline &&
+                typeof cls.latitude === 'number' &&
+                typeof cls.longitude === 'number';
+
               return (
                 <div
                   key={cls.id}
@@ -571,7 +583,23 @@ export function StudentAttendanceSection({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {hasCoordinates && cls.status !== 'cancelled' ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setCheckInState({ item: cls, mode: 'preview' })
+                        }
+                      >
+                        <Navigation
+                          className="h-3.5 w-3.5 text-[#2563EB]"
+                          aria-hidden="true"
+                        />
+                        <span>Preview Location</span>
+                      </Button>
+                    ) : null}
+
                     {existingRecord ? (
                       <div className="inline-flex items-center gap-1.5">
                         <StatusBadge
@@ -597,7 +625,9 @@ export function StudentAttendanceSection({
                       <Button
                         size="sm"
                         variant="primary"
-                        onClick={() => setCheckInClass(cls)}
+                        onClick={() =>
+                          setCheckInState({ item: cls, mode: 'auto' })
+                        }
                       >
                         {isOnline ? (
                           <>
@@ -880,10 +910,11 @@ export function StudentAttendanceSection({
       </div>
 
       <StudentCheckInModal
-        open={Boolean(checkInClass)}
-        onClose={() => setCheckInClass(null)}
-        classItem={checkInClass}
+        open={Boolean(checkInState)}
+        onClose={() => setCheckInState(null)}
+        classItem={checkInState?.item ?? null}
         trustedNowMs={trustedNowMs}
+        initialMode={checkInState?.mode ?? 'auto'}
       />
     </div>
   );

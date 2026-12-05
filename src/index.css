@@ -276,6 +276,21 @@
   }
 }
 
+@keyframes webdev-tick-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .animate-webdev-page {
   animation: webdev-page-enter 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -296,6 +311,10 @@
   animation: webdev-top-banner-enter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.animate-webdev-tick {
+  animation: webdev-tick-pop 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -305,7 +324,8 @@
   .animate-webdev-backdrop,
   .animate-webdev-modal,
   .animate-webdev-menu,
-  .animate-webdev-top-banner {
+  .animate-webdev-top-banner,
+  .animate-webdev-tick {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }

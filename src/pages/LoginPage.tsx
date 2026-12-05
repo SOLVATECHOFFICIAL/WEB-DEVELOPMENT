@@ -52,6 +52,7 @@ export function LoginPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [teacherSignupVisible, setTeacherSignupVisible] = useState(false);
   const [teacherModalOpen, setTeacherModalOpen] = useState(false);
+  const [closingTeacherModal, setClosingTeacherModal] = useState(false);
   const [showClosedNoticeFromClick, setShowClosedNoticeFromClick] =
     useState(false);
 
@@ -191,8 +192,14 @@ export function LoginPage() {
   };
 
   const closeTeacherModal = async () => {
-    await cancelTeacherSignupFlow();
-    setTeacherModalOpen(false);
+    if (closingTeacherModal) return;
+    setClosingTeacherModal(true);
+    try {
+      await cancelTeacherSignupFlow();
+      setTeacherModalOpen(false);
+    } finally {
+      setClosingTeacherModal(false);
+    }
   };
 
   return (
