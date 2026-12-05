@@ -37,16 +37,26 @@ export function aggregateGpsSamples(
   );
   if (valid.length === 0) return null;
 
+  // Prefer real hardware GPS fixes (<= 65 m) whenever available so coarse network/Wi-Fi pings never pull the pin off-site.
+  const precisePool = valid.filter((s) => s.accuracy <= 65);
+  const candidatePool = precisePool.length > 0 ? precisePool : valid;
+
   let minAccuracy = Infinity;
   let latestTimestamp = 0;
-  for (const s of valid) {
+  for (const s of candidatePool) {
     if (s.accuracy < minAccuracy) minAccuracy = s.accuracy;
     if (s.timestamp > latestTimestamp) latestTimestamp = s.timestamp;
   }
 
-  // Keep only the sharpest cluster of readings so coarse network fixes never pull down true GPS.
-  const clusterLimit = Math.max(minAccuracy * 2.2, minAccuracy + 15);
-  const sharpest = valid.filter((s) => s.accuracy <= clusterLimit);
+  // Keep only the sharpest cluster of readings (or most recent when coarse)
+  const clusterLimit = Math.max(minAccuracy * 1.8, minAccuracy + 12);
+  let sharpest = candidatePool.filter((s) => s.accuracy <= clusterLimit);
+  if (precisePool.length === 0 && sharpest.length > 2) {
+    // When only coarse network readings exist, favor the most recent fixes
+    sharpest = [...sharpest]
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .slice(0, 2);
+  }
 
   let weightSum = 0;
   let latSum = 0;

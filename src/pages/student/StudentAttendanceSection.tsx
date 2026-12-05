@@ -108,6 +108,9 @@ export function StudentAttendanceSection({
     item: ClassRecord;
     mode: StudentCheckInMode;
   } | null>(null);
+  const [attendanceBoxScope, setAttendanceBoxScope] = useState<'today' | 'all'>(
+    'today'
+  );
   const [activeTab, setActiveTab] = useState<StudentReportTab>('history');
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -152,19 +155,27 @@ export function StudentAttendanceSection({
   }, [cleanRecords]);
 
   const lagosToday = getLagosNow(trustedNowMs).date;
-  const todaysClasses = useMemo(() => {
+  const allNonCancelledNewest = useMemo(() => {
     return classes
-      .filter((c) => {
-        if (c.status === 'cancelled') return false;
-        const win = getAttendanceWindowState(c, trustedNowMs);
-        return c.scheduledDate === lagosToday || win.state === 'open';
-      })
+      .filter((c) => c.status !== 'cancelled')
       .sort((a, b) =>
         `${b.scheduledDate}T${b.startTime}|${b.createdAt || ''}`.localeCompare(
           `${a.scheduledDate}T${a.startTime}|${a.createdAt || ''}`
         )
       );
-  }, [classes, lagosToday, trustedNowMs]);
+  }, [classes]);
+
+  const todaysClasses = useMemo(() => {
+    return allNonCancelledNewest.filter((c) => {
+      const win = getAttendanceWindowState(c, trustedNowMs);
+      return c.scheduledDate === lagosToday || win.state === 'open';
+    });
+  }, [allNonCancelledNewest, lagosToday, trustedNowMs]);
+
+  const displayedAttendanceClasses =
+    attendanceBoxScope === 'all' || todaysClasses.length === 0
+      ? allNonCancelledNewest
+      : todaysClasses;
 
   const studentIdentity = useMemo(
     () => ({
@@ -281,7 +292,6 @@ export function StudentAttendanceSection({
       if (
         error instanceof AuthDomainError &&
         (error.code === 'OUTSIDE_CLASSROOM_RADIUS' ||
-          error.code === 'INSUFFICIENT_GPS_ACCURACY' ||
           error.code === 'STALE_GPS_READING')
       ) {
         showToast({
@@ -597,16 +607,36 @@ export function StudentAttendanceSection({
   return (
     <div className="space-y-6">
       <SectionCard
-        title="Today's Attendance"
-        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Mark Attendance stays gray until you are inside the green circle; tap Refresh or Preview Location to update, then tap green Mark Attendance to submit immediately.`}
+        title="Classes & Attendance"
+        description={`Full-color class boxes in ${PROGRAMME_TIMEZONE_LABEL} (newest first). Mark Attendance turns green inside the circle for instant check-in.`}
+        action={
+          allNonCancelledNewest.length > 0 ? (
+            <SegmentedFilter
+              ariaLabel="Filter top attendance class boxes"
+              value={
+                todaysClasses.length === 0 ? 'all' : attendanceBoxScope
+              }
+              onChange={(val) =>
+                setAttendanceBoxScope(val as 'today' | 'all')
+              }
+              options={[
+                { value: 'today', label: `Today (${todaysClasses.length})` },
+                {
+                  value: 'all',
+                  label: `All (${allNonCancelledNewest.length})`,
+                },
+              ]}
+            />
+          ) : undefined
+        }
       >
-        {todaysClasses.length === 0 ? (
+        {displayedAttendanceClasses.length === 0 ? (
           <p className="text-xs text-[#64748B]">
-            No class attendance sessions scheduled for today.
+            No class attendance sessions scheduled yet.
           </p>
         ) : (
           <div className="space-y-3">
-            {todaysClasses.map((cls) => {
+            {displayedAttendanceClasses.map((cls) => {
               const isOnline =
                 cls.attendanceType === 'online' ||
                 cls.deliveryMode === 'virtual';
@@ -632,27 +662,31 @@ export function StudentAttendanceSection({
                     className={`w-2 shrink-0 ${theme.sidebarClassName}`}
                     aria-hidden="true"
                   />
-                  <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-1">
+                  <div className="flex min-w-0 flex-1 flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-display text-sm font-bold text-[#102A43]">
+                        <p className="font-display text-base font-bold text-white drop-shadow-xs">
                           {cls.title}
                         </p>
-                        <StatusBadge
-                          label={theme.statusLabel}
-                          tone={theme.statusTone}
-                        />
-                        <StatusBadge
-                          label={isOnline ? 'Online' : 'Physical'}
-                          tone={isOnline ? 'info' : 'neutral'}
-                          withIcon={false}
-                        />
+                        <span className="inline-flex items-center rounded-md bg-white/95 px-2.5 py-0.5 text-xs font-bold text-[#102A43] shadow-xs">
+                          {theme.statusLabel}
+                        </span>
+                        <span className="inline-flex items-center rounded-md border border-white/30 bg-black/20 px-2 py-0.5 text-[11px] font-semibold text-white">
+                          {isOnline ? 'Online' : 'Physical'}
+                        </span>
                       </div>
-                      <p className="inline-flex items-center gap-1.5 text-xs text-[#64748B] tabular-nums">
-                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
-                          Window {cls.attendanceOpensAt || cls.startTime}–
-                          {cls.attendanceClosesAt || cls.endTime} WAT
+                      <p className={`inline-flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums ${theme.accentTextClassName}`}>
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{formatLagosDateDisplay(cls.scheduledDate)}</span>
+                        </span>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            Window {cls.attendanceOpensAt || cls.startTime}–
+                            {cls.attendanceClosesAt || cls.endTime} WAT
+                          </span>
                         </span>
                       </p>
                     </div>
@@ -676,21 +710,20 @@ export function StudentAttendanceSection({
 
                       {existingRecord ? (
                         <div className="inline-flex items-center gap-1.5">
-                          <StatusBadge
-                            label={
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-bold shadow-xs ${
                               existingRecord.status === 'present'
-                                ? 'Present'
-                                : 'Absent'
-                            }
-                            tone={
-                              existingRecord.status === 'present'
-                                ? 'success'
-                                : 'danger'
-                            }
-                          />
+                                ? 'bg-white text-[#15803D]'
+                                : 'bg-white text-[#DC2626]'
+                            }`}
+                          >
+                            {existingRecord.status === 'present'
+                              ? 'Present'
+                              : 'Absent'}
+                          </span>
                           {existingRecord.status === 'present' &&
                           existingRecord.excusedCorrection ? (
-                            <span className="inline-flex items-center rounded border border-[#DBEAFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#2563EB]">
+                            <span className="inline-flex items-center rounded border border-white/40 bg-black/25 px-2 py-1 text-[11px] font-semibold text-white">
                               Excused
                             </span>
                           ) : null}
@@ -699,12 +732,12 @@ export function StudentAttendanceSection({
                         isOnline ? (
                           <Button
                             size="sm"
-                            variant="primary"
+                            variant="outline"
                             onClick={() =>
                               setCheckInState({ item: cls, mode: 'auto' })
                             }
                           >
-                            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                            <KeyRound className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
                             <span>Mark Online Attendance</span>
                           </Button>
                         ) : (() => {
@@ -715,6 +748,11 @@ export function StudentAttendanceSection({
                               <Button
                                 size="sm"
                                 variant={zone.isInside ? 'success' : 'muted'}
+                                className={
+                                  zone.isInside
+                                    ? 'ring-2 ring-white shadow-md'
+                                    : ''
+                                }
                                 loading={isSubmitting}
                                 disabled={
                                   Boolean(submittingClassId) && !isSubmitting
@@ -748,14 +786,11 @@ export function StudentAttendanceSection({
                           );
                         })()
                       ) : (
-                        <StatusBadge
-                          label={
-                            win.state === 'before_open'
-                              ? `Opens ${cls.attendanceOpensAt || cls.startTime} WAT`
-                              : 'Window Closed'
-                          }
-                          tone={win.state === 'before_open' ? 'info' : 'neutral'}
-                        />
+                        <span className="inline-flex items-center rounded-md border border-white/30 bg-black/25 px-2.5 py-1 text-xs font-semibold text-white">
+                          {win.state === 'before_open'
+                            ? `Opens ${cls.attendanceOpensAt || cls.startTime} WAT`
+                            : 'Window Closed'}
+                        </span>
                       )}
                     </div>
                   </div>

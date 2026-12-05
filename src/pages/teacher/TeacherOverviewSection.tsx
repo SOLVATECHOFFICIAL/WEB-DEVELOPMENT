@@ -202,21 +202,20 @@ export function TeacherOverviewSection({
                         className={`w-2 shrink-0 ${theme.sidebarClassName}`}
                         aria-hidden="true"
                       />
-                      <div className="flex min-w-0 flex-1 flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex min-w-0 flex-1 flex-col gap-2 p-3.5 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
-                          <p className="font-display text-sm font-bold text-[#102A43] truncate">
+                          <p className="font-display text-sm font-bold text-white drop-shadow-xs truncate">
                             {item.title}
                           </p>
-                          <p className="mt-0.5 text-xs text-[#64748B] tabular-nums">
+                          <p className={`mt-0.5 text-xs font-medium tabular-nums ${theme.accentTextClassName}`}>
                             {formatLagosDateDisplay(item.scheduledDate)} · {item.startTime}–
                             {item.endTime} WAT · {modeLabel}
                           </p>
                         </div>
                         <div className="flex items-center gap-2.5 shrink-0">
-                          <StatusBadge
-                            label={theme.statusLabel}
-                            tone={theme.statusTone}
-                          />
+                          <span className="inline-flex items-center rounded-md bg-white/95 px-2.5 py-1 text-xs font-bold text-[#102A43] shadow-xs">
+                            {theme.statusLabel}
+                          </span>
                         </div>
                       </div>
                     </div>

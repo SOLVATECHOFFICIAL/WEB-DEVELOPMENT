@@ -40,7 +40,6 @@ import {
 import {
   AlertBanner,
   Button,
-  DataTable,
   EmptyState,
   FilterBar,
   FormInput,
@@ -51,7 +50,6 @@ import {
   StatCard,
   StatGrid,
   StatusBadge,
-  type DataColumn,
   type StatusTone,
 } from '../../components/ui';
 import { PROGRAMME_TRACKS } from '../../constants/academicCatalogue';
@@ -718,155 +716,205 @@ export function TeacherClassesSection({
     }
   };
 
-  const columns: Array<DataColumn<ClassRecord>> = [
-    {
-      key: 'class',
-      header: 'Class',
-      render: (row) => {
-        const isOnline =
-          row.attendanceType === 'online' || row.deliveryMode === 'virtual';
-        const theme = getClassCardVisualTheme(row, undefined, trustedNowMs);
-        return (
-          <div className="flex min-w-[190px] items-start gap-2.5">
-            <span
-              className={`mt-0.5 h-8 w-1.5 shrink-0 rounded-full ${theme.sidebarClassName}`}
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
+  const renderTeacherClassCard = (row: ClassRecord) => {
+    const perms = getClassLifecyclePermissions(row, trustedNowMs);
+    const isOnline =
+      row.attendanceType === 'online' || row.deliveryMode === 'virtual';
+    const theme = getClassCardVisualTheme(row, undefined, trustedNowMs);
+    const counts = attendanceCountsByClass.get(row.id);
+
+    return (
+      <div
+        key={row.id}
+        className={`flex min-w-0 max-w-full overflow-hidden rounded-xl transition-all duration-200 hover:shadow-md ${theme.cardClassName}`}
+      >
+        <div
+          className={`w-2 shrink-0 ${theme.sidebarClassName}`}
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1 p-5 sm:p-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 space-y-1">
               <button
                 type="button"
                 onClick={() => setDetailsClass(row)}
-                className="text-left font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
+                className="text-left font-display text-base font-bold text-white drop-shadow-xs transition-colors hover:underline cursor-pointer"
               >
                 {row.title}
               </button>
-              <p className="mt-0.5 text-xs text-[#64748B]">
+              <p className={`text-xs font-semibold ${theme.accentTextClassName}`}>
                 {row.subName ? `${row.subName} · ` : ''}
-                {isOnline ? 'Online' : 'Physical'}
-                {!isOnline && row.location ? ` · ${row.location}` : ''}
-                {!isOnline && row.attendanceRadiusMeters
-                  ? ` · ${row.attendanceRadiusMeters} m`
-                  : ''}
+                {isOnline ? 'Online Session' : 'Physical Session'}
               </p>
+              {row.description ? (
+                <p className="text-sm leading-relaxed text-white/90">
+                  {row.description}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="inline-flex items-center rounded-md bg-white/95 px-2.5 py-1 text-xs font-bold text-[#102A43] shadow-xs">
+                {theme.statusLabel}
+              </span>
             </div>
           </div>
-        );
-      },
-    },
-    {
-      key: 'schedule',
-      header: 'Schedule (WAT)',
-      render: (row) => (
-        <div className="whitespace-nowrap text-xs">
-          <p className="font-medium text-[#172033]">
-            {formatLagosDateDisplay(row.scheduledDate)}
-          </p>
-          <p className="text-[#64748B] tabular-nums">
-            {row.startTime}–{row.endTime}
-            {row.attendanceOpensAt && row.attendanceClosesAt
-              ? ` · Check-in ${row.attendanceOpensAt}–${row.attendanceClosesAt}`
-              : ''}
-          </p>
+
+          {perms.effectiveStatus === 'cancelled' && row.cancelledReason ? (
+            <p className="mt-3 rounded-lg border border-white/30 bg-black/25 px-3 py-2 text-xs text-rose-100">
+              <span className="font-semibold text-white">Cancelled:</span>{' '}
+              {row.cancelledReason}
+            </p>
+          ) : null}
+
+          <dl className="mt-4 grid gap-3 border-t border-white/25 pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className={theme.accentTextClassName}>Date</dt>
+              <dd className="mt-1 flex items-center gap-1.5 font-semibold text-white">
+                <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatLagosDateDisplay(row.scheduledDate)}</span>
+              </dd>
+            </div>
+
+            <div>
+              <dt className={theme.accentTextClassName}>Class Time</dt>
+              <dd className="mt-1 flex items-center gap-1.5 font-semibold text-white tabular-nums">
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {row.startTime} – {row.endTime} WAT
+                </span>
+              </dd>
+            </div>
+
+            <div>
+              <dt className={theme.accentTextClassName}>Attendance Window</dt>
+              <dd className="mt-1 font-semibold text-white tabular-nums">
+                {row.attendanceOpensAt || row.attendanceClosesAt
+                  ? `${row.attendanceOpensAt || '—'} – ${
+                      row.attendanceClosesAt || '—'
+                    } WAT`
+                  : 'Set on class'}
+              </dd>
+            </div>
+
+            <div>
+              <dt className={theme.accentTextClassName}>Attendance</dt>
+              <dd className="mt-1 flex flex-wrap items-center gap-2 font-semibold text-white tabular-nums">
+                <span>
+                  {counts
+                    ? `${counts.present} present · ${counts.absent} absent`
+                    : 'No records'}
+                </span>
+                <Link
+                  to={`/teacher/attendance?classId=${encodeURIComponent(row.id)}`}
+                  className="inline-flex items-center gap-1 rounded bg-white/20 px-1.5 py-0.5 text-[11px] font-semibold text-white hover:bg-white/30"
+                >
+                  <CheckSquare className="h-3 w-3" aria-hidden="true" />
+                  <span>View</span>
+                </Link>
+              </dd>
+            </div>
+          </dl>
+
+          <div
+            className={`mt-3 flex flex-col gap-3 rounded-lg px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${theme.innerPanelClassName}`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              {isOnline ? (
+                <MessageSquare
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-white"
+                  aria-hidden="true"
+                />
+              ) : (
+                <MapPin
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-white"
+                  aria-hidden="true"
+                />
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold text-white">
+                  {isOnline
+                    ? 'WhatsApp Online Class'
+                    : row.location || row.locationOrLink || 'Physical Classroom'}
+                </p>
+                {!isOnline && row.locationAddress ? (
+                  <p className="text-white/85">{row.locationAddress}</p>
+                ) : null}
+                <p className="text-white/85 tabular-nums">
+                  {isOnline
+                    ? row.whatsappInstructions ||
+                      'Generate 12-character attendance codes when the check-in window opens.'
+                    : `Permitted radius: ${
+                        row.attendanceRadiusMeters ||
+                        DEFAULT_ATTENDANCE_RADIUS_METERS
+                      } metres`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isOnline && perms.canManageAttendanceCodes ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setCodesModalClass(row)}
+                  className="border-white/50 bg-white/95 text-[#102A43] hover:bg-white shadow-xs"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+                  <span>Codes</span>
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setDetailsClass(row)}
+                className="border-white/50 bg-white/95 text-[#102A43] hover:bg-white shadow-xs"
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Details</span>
+              </Button>
+              {perms.canEdit ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openEditModal(row)}
+                  className="border-white/50 bg-white/95 text-[#102A43] hover:bg-white shadow-xs"
+                >
+                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Edit</span>
+                </Button>
+              ) : null}
+              {perms.canReschedule ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openRescheduleModal(row)}
+                  className="border-white/50 bg-white/95 text-[#102A43] hover:bg-white shadow-xs"
+                >
+                  <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Reschedule</span>
+                </Button>
+              ) : null}
+              {perms.canCancel ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setCancelReason('');
+                    setCancelTarget(row);
+                  }}
+                  className="ring-1 ring-white/60 shadow-xs"
+                >
+                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Cancel</span>
+                </Button>
+              ) : null}
+            </div>
+          </div>
         </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (row) => {
-        const theme = getClassCardVisualTheme(row, undefined, trustedNowMs);
-        return <StatusBadge label={theme.statusLabel} tone={theme.statusTone} />;
-      },
-    },
-    {
-      key: 'attendance',
-      header: 'Attendance',
-      render: (row) => {
-        const counts = attendanceCountsByClass.get(row.id);
-        return (
-          <div className="flex items-center gap-2 text-xs whitespace-nowrap">
-            <span className="text-[#64748B]">
-              {counts
-                ? `${counts.present} present · ${counts.absent} absent`
-                : 'No records'}
-            </span>
-            <Link
-              to={`/teacher/attendance?classId=${encodeURIComponent(row.id)}`}
-              className="inline-flex items-center gap-1 font-medium text-[#2563EB] hover:underline"
-            >
-              <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>View</span>
-            </Link>
-          </div>
-        );
-      },
-    },
-    {
-      key: 'actions',
-      header: 'Actions',
-      align: 'right',
-      render: (row) => {
-        const perms = getClassLifecyclePermissions(row, trustedNowMs);
-        const isOnline =
-          row.attendanceType === 'online' || row.deliveryMode === 'virtual';
-        return (
-          <div className="flex items-center justify-end gap-1.5">
-            {isOnline && perms.canManageAttendanceCodes ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setCodesModalClass(row)}
-              >
-                <KeyRound className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
-                <span>Codes</span>
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setDetailsClass(row)}
-            >
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Details</span>
-            </Button>
-            {perms.canEdit ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => openEditModal(row)}
-              >
-                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Edit</span>
-              </Button>
-            ) : null}
-            {perms.canReschedule ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => openRescheduleModal(row)}
-              >
-                <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Reschedule</span>
-              </Button>
-            ) : null}
-            {perms.canCancel ? (
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => {
-                  setCancelReason('');
-                  setCancelTarget(row);
-                }}
-              >
-                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Cancel</span>
-              </Button>
-            ) : null}
-          </div>
-        );
-      },
-    },
-  ];
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -1041,13 +1089,8 @@ export function TeacherClassesSection({
                   </button>
 
                   {isExpanded ? (
-                    <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:p-4">
-                      <DataTable
-                        columns={columns}
-                        data={group.classes}
-                        rowKey={(row) => row.id}
-                        caption={`Classes for ${formatLagosDateDisplay(group.date)}`}
-                      />
+                    <div className="space-y-3 border-t border-[#E2E8F0] bg-[#F8FAFC] p-3.5 sm:p-4">
+                      {group.classes.map((item) => renderTeacherClassCard(item))}
                     </div>
                   ) : null}
                 </div>
@@ -1057,36 +1100,38 @@ export function TeacherClassesSection({
         )
       ) : (
         <div className="space-y-6">
-          <DataTable
-            columns={columns}
-            data={visibleClasses}
-            rowKey={(row) => row.id}
-            loading={loading}
-            caption="Programme classes"
-            emptyState={
-              <EmptyState
-                icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
-                title={
-                  classes.length === 0
-                    ? 'No classes created yet'
-                    : 'No matching classes'
-                }
-                description={
-                  classes.length === 0
-                    ? 'Schedule your first physical or online class session.'
-                    : 'Adjust your filter or search term.'
-                }
-                action={
-                  classes.length === 0 ? (
-                    <Button onClick={openCreateModal}>
-                      <Plus className="h-4 w-4" aria-hidden="true" />
-                      <span>Create Class</span>
-                    </Button>
-                  ) : undefined
-                }
-              />
-            }
-          />
+          {loading ? (
+            <div className="space-y-3">
+              <div className="h-36 animate-pulse rounded-xl bg-slate-100" />
+              <div className="h-36 animate-pulse rounded-xl bg-slate-100" />
+            </div>
+          ) : visibleClasses.length === 0 ? (
+            <EmptyState
+              icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+              title={
+                classes.length === 0
+                  ? 'No classes created yet'
+                  : 'No matching classes'
+              }
+              description={
+                classes.length === 0
+                  ? 'Schedule your first physical or online class session.'
+                  : 'Adjust your filter or search term.'
+              }
+              action={
+                classes.length === 0 ? (
+                  <Button onClick={openCreateModal}>
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Create Class</span>
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <div className="grid gap-4">
+              {visibleClasses.map((item) => renderTeacherClassCard(item))}
+            </div>
+          )}
 
           {filter === 'upcoming' &&
           !searchTerm.trim() &&
@@ -1194,13 +1239,10 @@ export function TeacherClassesSection({
                     </button>
 
                     {isExpanded ? (
-                      <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:p-4">
-                        <DataTable
-                          columns={columns}
-                          data={latestGroup.classes}
-                          rowKey={(row) => row.id}
-                          caption={`Classes for ${formatLagosDateDisplay(latestGroup.date)}`}
-                        />
+                      <div className="space-y-3 border-t border-[#E2E8F0] bg-[#F8FAFC] p-3.5 sm:p-4">
+                        {latestGroup.classes.map((item) =>
+                          renderTeacherClassCard(item)
+                        )}
                       </div>
                     ) : null}
                   </div>

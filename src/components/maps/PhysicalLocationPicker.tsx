@@ -47,7 +47,7 @@ interface PlaceSearchResult {
   longitude: number;
 }
 
-const SAMPLE_DURATION_MS = 4500;
+const SAMPLE_DURATION_MS = 5500;
 const FALLBACK_LAT = 9.0765;
 const FALLBACK_LNG = 7.3986;
 
@@ -233,25 +233,51 @@ export function PhysicalLocationPicker({
       setManualAdjusted(false);
     };
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      (position) => {
-        const accuracy =
-          typeof position.coords.accuracy === 'number' &&
-          Number.isFinite(position.coords.accuracy) &&
-          position.coords.accuracy > 0
-            ? position.coords.accuracy
-            : 150;
-        readings.push({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          accuracy,
-          timestamp: Date.now(),
-        });
-        const sharpCount = readings.filter((r) => r.accuracy <= 15).length;
-        if (sharpCount >= 3) {
-          finalizeSampling();
-        }
+    const handleReading = (position: GeolocationPosition) => {
+      const accuracy =
+        typeof position.coords.accuracy === 'number' &&
+        Number.isFinite(position.coords.accuracy) &&
+        position.coords.accuracy > 0
+          ? position.coords.accuracy
+          : 150;
+      readings.push({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy,
+        timestamp: Date.now(),
+      });
+
+      const liveAggregate = aggregateGpsSamples(readings);
+      if (liveAggregate) {
+        setDraftLat(liveAggregate.latitude);
+        setDraftLng(liveAggregate.longitude);
+        setDraftHasPin(true);
+        setDraftAccuracy(liveAggregate.accuracy);
+        setSampleCount(liveAggregate.sampleCount);
+        setManualAdjusted(false);
+      }
+
+      const sharpCount = readings.filter((r) => r.accuracy <= 18).length;
+      const elapsedMs = performance.now() - startedAt;
+      if (sharpCount >= 3 || (sharpCount >= 2 && elapsedMs >= 2000)) {
+        finalizeSampling();
+      }
+    };
+
+    navigator.geolocation.getCurrentPosition(
+      handleReading,
+      (err) => {
+        lastGeoError = err;
       },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: SAMPLE_DURATION_MS,
+      }
+    );
+
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      handleReading,
       (err) => {
         lastGeoError = err;
         if (err.code === err.PERMISSION_DENIED) {

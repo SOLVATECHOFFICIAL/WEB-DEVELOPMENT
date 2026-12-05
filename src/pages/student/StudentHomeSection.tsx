@@ -229,35 +229,34 @@ export function StudentHomeSection({
                 <Link
                   key={cls.id}
                   to={theme.windowOpen && !rec ? '/student/attendance' : '/student/classes'}
-                  className={`group flex overflow-hidden rounded-xl transition-all hover:shadow-sm ${theme.cardClassName}`}
+                  className={`group flex overflow-hidden rounded-xl transition-all hover:shadow-md ${theme.cardClassName}`}
                 >
                   <div
                     className={`w-2 shrink-0 ${theme.sidebarClassName}`}
                     aria-hidden="true"
                   />
-                  <div className="min-w-0 flex-1 space-y-2 p-3.5">
+                  <div className="min-w-0 flex-1 space-y-2 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate font-display text-sm font-bold text-[#102A43] group-hover:text-[#2563EB]">
+                        <p className="truncate font-display text-sm font-bold text-white drop-shadow-xs group-hover:underline">
                           {cls.title}
                         </p>
-                        <p className="text-[11px] font-medium text-[#64748B]">
+                        <p className={`text-[11px] font-semibold ${theme.accentTextClassName}`}>
                           {cls.subName ? `${cls.subName} · ` : ''}
                           {formatAttendanceType(cls)} · {cls.instructorName}
                         </p>
                       </div>
-                      <StatusBadge
-                        label={theme.statusLabel}
-                        tone={theme.statusTone}
-                      />
+                      <span className="inline-flex items-center rounded-md bg-white/95 px-2 py-0.5 text-[11px] font-bold text-[#102A43] shadow-xs shrink-0">
+                        {theme.statusLabel}
+                      </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#475569] tabular-nums">
+                    <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums ${theme.accentTextClassName}`}>
                       <span className="inline-flex items-center gap-1">
-                        <Calendar className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
+                        <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{formatLagosDateDisplay(cls.scheduledDate)}</span>
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
+                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
                           {cls.startTime}–{cls.endTime} WAT
                         </span>

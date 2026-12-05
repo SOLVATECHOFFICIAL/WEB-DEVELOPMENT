@@ -255,7 +255,6 @@ export function StudentClassesSection({
       if (
         error instanceof AuthDomainError &&
         (error.code === 'OUTSIDE_CLASSROOM_RADIUS' ||
-          error.code === 'INSUFFICIENT_GPS_ACCURACY' ||
           error.code === 'STALE_GPS_READING')
       ) {
         showToast({
@@ -277,10 +276,30 @@ export function StudentClassesSection({
     }
   };
 
-  const renderAttendanceAction = (item: ClassRecord) => {
+  const renderAttendanceAction = (item: ClassRecord, onColoredBox = false) => {
     const record = attendanceByClassId.get(item.id);
     if (record) {
       const isPresent = record.status === 'present';
+      if (onColoredBox) {
+        return (
+          <div className="inline-flex items-center gap-1.5">
+            <span
+              className={`inline-flex items-center rounded-md px-3 py-1.5 text-xs font-bold shadow-xs ${
+                isPresent
+                  ? 'bg-white text-[#15803D]'
+                  : 'bg-white text-[#DC2626]'
+              }`}
+            >
+              {isPresent ? 'Present' : 'Absent'}
+            </span>
+            {isPresent && record.excusedCorrection ? (
+              <span className="inline-flex items-center rounded border border-white/40 bg-black/25 px-2 py-1 text-[11px] font-semibold text-white">
+                Excused
+              </span>
+            ) : null}
+          </div>
+        );
+      }
       return (
         <div className="inline-flex items-center gap-1.5">
           <StatusBadge
@@ -308,10 +327,13 @@ export function StudentClassesSection({
           <Button
             type="button"
             size="sm"
-            variant="primary"
+            variant={onColoredBox ? 'outline' : 'primary'}
             onClick={() => setCheckInState({ item, mode: 'auto' })}
           >
-            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+            <KeyRound
+              className={`h-3.5 w-3.5 ${onColoredBox ? 'text-[#2563EB]' : ''}`}
+              aria-hidden="true"
+            />
             <span>Mark Online Attendance</span>
           </Button>
         );
@@ -326,6 +348,11 @@ export function StudentClassesSection({
             type="button"
             size="sm"
             variant={zone.isInside ? 'success' : 'muted'}
+            className={
+              zone.isInside && onColoredBox
+                ? 'ring-2 ring-white shadow-md'
+                : ''
+            }
             loading={isSubmitting}
             disabled={Boolean(submittingClassId) && !isSubmitting}
             onClick={() => void handlePhysicalMarkClick(item)}
@@ -353,7 +380,13 @@ export function StudentClassesSection({
     }
 
     return (
-      <span className="text-xs font-medium text-[#64748B]">
+      <span
+        className={
+          onColoredBox
+            ? 'inline-flex items-center rounded-md border border-white/30 bg-black/25 px-2.5 py-1 text-xs font-semibold text-white'
+            : 'text-xs font-medium text-[#64748B]'
+        }
+      >
         {windowInfo.state === 'before_open'
           ? `Check-in opens at ${item.attendanceOpensAt || item.startTime} WAT`
           : 'Attendance window closed'}
@@ -404,7 +437,7 @@ export function StudentClassesSection({
     return (
       <div
         key={item.id}
-        className={`flex min-w-0 max-w-full overflow-hidden rounded-xl transition-all duration-200 hover:shadow-sm ${theme.cardClassName}`}
+        className={`flex min-w-0 max-w-full overflow-hidden rounded-xl transition-all duration-200 hover:shadow-md ${theme.cardClassName}`}
       >
         <div
           className={`w-2 shrink-0 ${theme.sidebarClassName}`}
@@ -416,167 +449,167 @@ export function StudentClassesSection({
               <button
                 type="button"
                 onClick={() => setSelectedClass(item)}
-                className="text-left font-display text-base font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
+                className="text-left font-display text-base font-bold text-white drop-shadow-xs transition-colors hover:underline cursor-pointer"
               >
                 {item.title}
               </button>
-              <p className="text-xs font-semibold text-[#2563EB]">
+              <p className={`text-xs font-semibold ${theme.accentTextClassName}`}>
                 {item.subName ? `${item.subName} · ` : ''}
                 {isOnline ? 'Online Session' : 'Physical Session'}
               </p>
               {item.description ? (
-                <p className="text-sm leading-relaxed text-[#475569]">
+                <p className="text-sm leading-relaxed text-white/90">
                   {item.description}
                 </p>
               ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <StatusBadge label={theme.statusLabel} tone={theme.statusTone} />
-            </div>
-          </div>
-
-        {effectiveStatus === 'cancelled' && item.cancelledReason ? (
-          <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-            <span className="font-semibold">Cancelled:</span>{' '}
-            {item.cancelledReason}
-          </p>
-        ) : null}
-
-        <dl className="mt-4 grid gap-3 border-t border-[#E2E8F0] pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <dt className="text-[#64748B]">Date</dt>
-            <dd className="mt-1 flex items-center gap-1.5 font-medium text-[#172033]">
-              <Calendar
-                className="h-3.5 w-3.5 text-[#64748B]"
-                aria-hidden="true"
-              />
-              <span>{formatLagosDateDisplay(item.scheduledDate)}</span>
-            </dd>
-          </div>
-
-          <div>
-            <dt className="text-[#64748B]">Class Time</dt>
-            <dd className="mt-1 flex items-center gap-1.5 font-medium text-[#172033] tabular-nums">
-              <Clock
-                className="h-3.5 w-3.5 text-[#64748B]"
-                aria-hidden="true"
-              />
-              <span>
-                {item.startTime} – {item.endTime} WAT
+              <span className="inline-flex items-center rounded-md bg-white/95 px-2.5 py-1 text-xs font-bold text-[#102A43] shadow-xs">
+                {theme.statusLabel}
               </span>
-            </dd>
+            </div>
           </div>
 
-          <div>
-            <dt className="text-[#64748B]">Attendance Window</dt>
-            <dd className="mt-1 font-medium text-[#172033] tabular-nums">
-              {item.attendanceOpensAt || item.attendanceClosesAt
-                ? `${item.attendanceOpensAt || '—'} – ${
-                    item.attendanceClosesAt || '—'
-                  } WAT`
-                : 'Set by instructor'}
-            </dd>
-          </div>
+          {effectiveStatus === 'cancelled' && item.cancelledReason ? (
+            <p className="mt-3 rounded-lg border border-white/30 bg-black/25 px-3 py-2 text-xs text-rose-100">
+              <span className="font-semibold text-white">Cancelled:</span>{' '}
+              {item.cancelledReason}
+            </p>
+          ) : null}
 
-          <div>
-            <dt className="text-[#64748B]">Instructor</dt>
-            <dd className="mt-1 font-medium text-[#172033]">
-              {item.instructorName || 'WEBDEV Instructor'}
-            </dd>
-          </div>
-        </dl>
+          <dl className="mt-4 grid gap-3 border-t border-white/25 pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <dt className={theme.accentTextClassName}>Date</dt>
+              <dd className="mt-1 flex items-center gap-1.5 font-semibold text-white">
+                <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{formatLagosDateDisplay(item.scheduledDate)}</span>
+              </dd>
+            </div>
 
-        {!isOnline ? (
-          <div className="mt-3 flex flex-col gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 text-xs text-[#172033] sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2 min-w-0">
-              <MapPin
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB]"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-semibold text-[#102A43]">
-                  {physicalLocation || 'Physical Classroom'}
-                </p>
-                {item.locationAddress ? (
-                  <p className="text-[#64748B]">{item.locationAddress}</p>
+            <div>
+              <dt className={theme.accentTextClassName}>Class Time</dt>
+              <dd className="mt-1 flex items-center gap-1.5 font-semibold text-white tabular-nums">
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {item.startTime} – {item.endTime} WAT
+                </span>
+              </dd>
+            </div>
+
+            <div>
+              <dt className={theme.accentTextClassName}>Attendance Window</dt>
+              <dd className="mt-1 font-semibold text-white tabular-nums">
+                {item.attendanceOpensAt || item.attendanceClosesAt
+                  ? `${item.attendanceOpensAt || '—'} – ${
+                      item.attendanceClosesAt || '—'
+                    } WAT`
+                  : 'Set by instructor'}
+              </dd>
+            </div>
+
+            <div>
+              <dt className={theme.accentTextClassName}>Instructor</dt>
+              <dd className="mt-1 font-semibold text-white">
+                {item.instructorName || 'WEBDEV Instructor'}
+              </dd>
+            </div>
+          </dl>
+
+          {!isOnline ? (
+            <div
+              className={`mt-3 flex flex-col gap-3 rounded-lg px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${theme.innerPanelClassName}`}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <MapPin
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-white"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-semibold text-white">
+                    {physicalLocation || 'Physical Classroom'}
+                  </p>
+                  {item.locationAddress ? (
+                    <p className="text-white/85">{item.locationAddress}</p>
+                  ) : null}
+                  <p className="text-white/85 tabular-nums">
+                    Permitted radius:{' '}
+                    {item.attendanceRadiusMeters ||
+                      DEFAULT_ATTENDANCE_RADIUS_METERS}{' '}
+                    metres
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {renderAttendanceAction(item, true)}
+                {renderPreviewLocationButton(item)}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelectedClass(item)}
+                >
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Class Details</span>
+                </Button>
+
+                {directionsUrl && effectiveStatus !== 'cancelled' ? (
+                  <a
+                    href={directionsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] hover:bg-white/90"
+                  >
+                    <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Go to Classroom</span>
+                  </a>
                 ) : null}
-                <p className="text-[#64748B] tabular-nums">
-                  Permitted radius:{' '}
-                  {item.attendanceRadiusMeters ||
-                    DEFAULT_ATTENDANCE_RADIUS_METERS}{' '}
-                  metres
-                </p>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {renderAttendanceAction(item)}
-              {renderPreviewLocationButton(item)}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setSelectedClass(item)}
-              >
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Class Details</span>
-              </Button>
-
-              {directionsUrl && effectiveStatus !== 'cancelled' ? (
-                <a
-                  href={directionsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-blue-100"
+          ) : (
+            <div
+              className={`mt-3 flex flex-col gap-3 rounded-lg px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${theme.innerPanelClassName}`}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <MessageSquare
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-white"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-semibold text-white">
+                    WhatsApp Online Class
+                  </p>
+                  <p className="text-white/90">
+                    {item.whatsappInstructions ||
+                      'Join using the official WhatsApp class link when the session opens.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {renderAttendanceAction(item, true)}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelectedClass(item)}
                 >
-                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Go to Classroom</span>
-                </a>
-              ) : null}
-            </div>
-          </div>
-        ) : (
-          <div className="mt-3 flex flex-col gap-3 rounded-lg border border-blue-200 bg-[#EFF6FF] px-3.5 py-3 text-xs text-[#1E40AF] sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2 min-w-0">
-              <MessageSquare
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB]"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-semibold text-[#102A43]">
-                  WhatsApp Online Class
-                </p>
-                <p>
-                  {item.whatsappInstructions ||
-                    'Join using the official WhatsApp class link when the session opens.'}
-                </p>
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Details</span>
+                </Button>
+                {joinUrl && effectiveStatus !== 'cancelled' ? (
+                  <a
+                    href={joinUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-white/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] hover:bg-white/90"
+                  >
+                    <span>Join on WhatsApp</span>
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                ) : null}
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {renderAttendanceAction(item)}
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setSelectedClass(item)}
-              >
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Details</span>
-              </Button>
-              {joinUrl && effectiveStatus !== 'cancelled' ? (
-                <a
-                  href={joinUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-white px-3 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-blue-50"
-                >
-                  <span>Join on WhatsApp</span>
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                </a>
-              ) : null}
-            </div>
-          </div>
-        )}
+          )}
         </div>
       </div>
     );

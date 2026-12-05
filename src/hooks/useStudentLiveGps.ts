@@ -141,12 +141,13 @@ export function captureStrictStudentGps(
 
       const elapsed = Date.now() - startedAt;
       const verySharp = samples.filter((s) => s.accuracy <= 20).length;
+      const sharp = samples.filter((s) => s.accuracy <= 45).length;
 
       if (
         verySharp >= 2 ||
-        (verySharp >= 1 && elapsed >= 700) ||
-        (samples.length >= 2 && elapsed >= 1400) ||
-        (samples.length >= 1 && elapsed >= 2200)
+        (verySharp >= 1 && elapsed >= 1200) ||
+        (sharp >= 3 && elapsed >= 1800) ||
+        (samples.length >= 1 && elapsed >= 3200)
       ) {
         finish();
       }
@@ -161,7 +162,7 @@ export function captureStrictStudentGps(
       },
       {
         enableHighAccuracy: true,
-        maximumAge: 5_000,
+        maximumAge: 0,
         timeout: Math.max(4_000, durationMs - 500),
       }
     );
@@ -320,7 +321,7 @@ export function useStudentLiveGps(autoSeedIfGranted = false) {
     };
   }, [autoSeedIfGranted]);
 
-  const refresh = useCallback(() => refreshSharedStudentGps(2800), []);
+  const refresh = useCallback(() => refreshSharedStudentGps(3800), []);
 
   return {
     ...snapshot,
