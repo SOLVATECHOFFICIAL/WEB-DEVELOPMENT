@@ -74,7 +74,7 @@ export function Modal({
       <div
         className={`animate-webdev-modal relative z-10 flex max-h-[86dvh] w-full flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-2xl ${SIZE_CLASSES[size]}`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] px-5 py-4 sm:px-6">
+        <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="min-w-0">
             <h2
               id={titleId}
@@ -83,7 +83,7 @@ export function Modal({
               {title}
             </h2>
             {description ? (
-              <p className="mt-1 text-xs leading-relaxed text-[#64748B]">
+              <p className="mt-1 text-xs leading-relaxed text-[#64748B] break-words">
                 {description}
               </p>
             ) : null}
@@ -98,10 +98,10 @@ export function Modal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 sm:px-6">{children}</div>
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-6">{children}</div>
 
         {footer ? (
-          <div className="flex flex-col-reverse gap-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5 sm:flex-row sm:justify-end sm:px-6">
+          <div className="flex flex-col-reverse flex-wrap gap-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3.5 sm:flex-row sm:justify-end sm:px-6">
             {footer}
           </div>
         ) : null}

@@ -146,7 +146,7 @@ export function LoginPage() {
       if (maintenanceMode && accountState.role !== 'TEACHER_ADMIN') {
         await signOutUser();
         setFeedback(
-          'Maintenance mode is currently active. Only Teacher Admins can sign in right now.'
+          'Scheduled system maintenance is currently active. Only authorized administrators may sign in at this time.'
         );
         return;
       }
@@ -242,8 +242,8 @@ export function LoginPage() {
             <div className="mb-5 space-y-3">
               <AlertBanner
                 tone="warning"
-                title="Maintenance Mode Active"
-                message="The site is temporarily down while maintenance is underway. Only authorized Teacher Admins can sign in right now."
+                title="Scheduled System Maintenance"
+                message="The portal is temporarily unavailable while scheduled maintenance is underway. Only authorized administrators may sign in at this time."
               />
               {user && role !== 'TEACHER_ADMIN' ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">

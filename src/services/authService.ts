@@ -12,7 +12,7 @@ import {
   updatePassword,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
 import { getFirebaseConfigStatus } from '../config/firebaseConfig';
 import { normalizeEmail } from '../config/accessControl';
@@ -64,6 +64,7 @@ async function cleanupUnauthorizedTeacherGoogleAccount(
 
 export interface ResolvedAccountState {
   role: UserRole;
+  canManageTeachers: boolean;
   studentStatus: StudentAccountStatus | null;
   studentId?: string;
   statusReason?: string;
@@ -213,48 +214,9 @@ export async function updateTeacherSignupSetting(
     return parsed.data;
   }
 
-  if (
-    (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
-      parsed.code === 'API_UNAVAILABLE') &&
-    db
-  ) {
-    const settingsRef = doc(db, 'applicationSettings', 'programme');
-    const existingSnap = await getDoc(settingsRef);
-    const seatsFull =
-      existingSnap.exists() && existingSnap.data()?.teacherSeatsFull === true;
-    if (seatsFull && teacherSignupEnabled) {
-      throw new AuthDomainError(
-        'TEACHER_LIMIT_REACHED',
-        'All 3 Teacher Admin accounts are already registered. Teacher sign-up cannot be re-enabled.'
-      );
-    }
-
-    const now = new Date().toISOString();
-    const nextValue = seatsFull ? false : Boolean(teacherSignupEnabled);
-    await setDoc(
-      settingsRef,
-      {
-        id: 'programme',
-        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
-        teacherSignupEnabled: nextValue,
-        updatedAt: now,
-        updatedByUid: auth.currentUser.uid,
-      },
-      { merge: true }
-    );
-
-    return {
-      teacherSignupEnabled: nextValue,
-      seatsFull,
-      maxTeachers: 3,
-      adminConfigured: false,
-      updatedAt: now,
-    };
-  }
-
   throw new AuthDomainError(
     parsed.code || 'teacher-setting-update-failed',
-    parsed.error || 'Failed to update teacher sign-up visibility.'
+    parsed.error || 'Failed to update instructor registration visibility.'
   );
 }
 
@@ -320,11 +282,16 @@ export async function mutateTeacherAdminEmail(params: {
   );
 }
 
+export interface TeacherAuthorizationStatus {
+  authorized: boolean;
+  canManageTeachers: boolean;
+}
+
 export async function verifyTeacherAuthorization(
   firebaseUser: User
-): Promise<boolean> {
+): Promise<TeacherAuthorizationStatus> {
   if (!firebaseUser.emailVerified) {
-    return false;
+    return { authorized: false, canManageTeachers: false };
   }
 
   try {
@@ -340,15 +307,19 @@ export async function verifyTeacherAuthorization(
     const parsed = await parseApiResponse<{
       authorized?: boolean;
       provisioned?: boolean;
+      canManageTeachers?: boolean;
       role?: string;
     }>(response);
 
     if (parsed.ok && parsed.data) {
-      return (
+      const authorized =
         parsed.data.authorized === true &&
         parsed.data.provisioned === true &&
-        parsed.data.role === 'TEACHER_ADMIN'
-      );
+        parsed.data.role === 'TEACHER_ADMIN';
+      return {
+        authorized,
+        canManageTeachers: authorized && parsed.data.canManageTeachers === true,
+      };
     }
 
     reportRuntimeIssue(
@@ -380,7 +351,7 @@ export async function verifyTeacherAuthorization(
         teacherProfileDoc.data()?.active === true &&
         teacherProfileDoc.data()?.role === 'TEACHER_ADMIN'
       ) {
-        return true;
+        return { authorized: true, canManageTeachers: false };
       }
     } catch (err) {
       reportRuntimeIssue(
@@ -388,13 +359,13 @@ export async function verifyTeacherAuthorization(
         'firestore-rules',
         'Firestore teacher verification read failed',
         err,
-        'Check firestore.rules for authorizedTeachers/{email} and teacherProfiles/{uid}.'
+        'Verify permissions for authorizedTeachers and teacherProfiles collections.'
       );
-      return false;
+      return { authorized: false, canManageTeachers: false };
     }
   }
 
-  return false;
+  return { authorized: false, canManageTeachers: false };
 }
 
 async function syncStudentVerificationState(
@@ -486,10 +457,11 @@ async function syncStudentVerificationState(
 export async function resolveAccountState(
   firebaseUser: User
 ): Promise<ResolvedAccountState> {
-  const isAuthorizedTeacher = await verifyTeacherAuthorization(firebaseUser);
-  if (isAuthorizedTeacher) {
+  const teacherAuth = await verifyTeacherAuthorization(firebaseUser);
+  if (teacherAuth.authorized) {
     return {
       role: 'TEACHER_ADMIN',
+      canManageTeachers: teacherAuth.canManageTeachers,
       studentStatus: null,
     };
   }
@@ -499,6 +471,7 @@ export async function resolveAccountState(
 
   return {
     role: 'STUDENT',
+    canManageTeachers: false,
     studentStatus,
     studentId,
     statusReason,
@@ -516,9 +489,13 @@ export async function loginStudentWithEmail(
     password
   );
 
-  const isTeacher = await verifyTeacherAuthorization(credential.user);
-  if (isTeacher) {
-    return { role: 'TEACHER_ADMIN', studentStatus: null };
+  const teacherAuth = await verifyTeacherAuthorization(credential.user);
+  if (teacherAuth.authorized) {
+    return {
+      role: 'TEACHER_ADMIN',
+      canManageTeachers: teacherAuth.canManageTeachers,
+      studentStatus: null,
+    };
   }
 
   const { studentStatus, studentId, statusReason } =
@@ -526,6 +503,7 @@ export async function loginStudentWithEmail(
 
   return {
     role: 'STUDENT',
+    canManageTeachers: false,
     studentStatus,
     studentId,
     statusReason,
@@ -549,9 +527,10 @@ async function completeTeacherGoogleSignIn(
   const { auth: firebaseAuth } = assertFirebaseInitialized();
 
   const alreadyAuthorized = await verifyTeacherAuthorization(firebaseUser);
-  if (alreadyAuthorized) {
+  if (alreadyAuthorized.authorized) {
     return {
       role: 'TEACHER_ADMIN',
+      canManageTeachers: alreadyAuthorized.canManageTeachers,
       studentStatus: null,
     };
   }
@@ -585,13 +564,15 @@ async function completeTeacherGoogleSignIn(
       ok: false,
       status: 0,
       code: 'API_UNAVAILABLE',
-      error: `Failed to reach POST /api/teacher/provision: ${msg}`,
+      error: `Unable to reach the administrator verification service: ${msg}`,
     };
   }
 
   if (parsed.ok) {
+    const verified = await verifyTeacherAuthorization(firebaseUser);
     return {
       role: 'TEACHER_ADMIN',
+      canManageTeachers: verified.canManageTeachers,
       studentStatus: null,
     };
   }
@@ -599,19 +580,20 @@ async function completeTeacherGoogleSignIn(
   if (parsed.code && TEACHER_REJECTION_CODES.has(parsed.code)) {
     const rejectionMessage =
       parsed.code === 'UNAUTHORIZED_TEACHER'
-        ? 'This Gmail account is not an authorized teacher account. All sign-in details for this attempt have been cleared so you can register as a student later.'
+        ? 'This Gmail account is not authorized as an instructor account. Temporary session details have been cleared.'
         : parsed.code === 'STUDENT_CANNOT_BECOME_TEACHER'
-          ? 'This Gmail account is registered as a student, not an authorized teacher account. Use Student Sign In instead.'
+          ? 'This Gmail account is registered as a student, not an authorized instructor account. Please sign in as a student.'
           : parsed.error ||
-            'This Gmail account could not access the teacher dashboard.';
+            'This Gmail account could not access the instructor dashboard.';
 
     await cleanupUnauthorizedTeacherGoogleAccount(firebaseUser, rejectionMessage);
   }
 
   const fallbackAuthorized = await verifyTeacherAuthorization(firebaseUser);
-  if (fallbackAuthorized) {
+  if (fallbackAuthorized.authorized) {
     return {
       role: 'TEACHER_ADMIN',
+      canManageTeachers: fallbackAuthorized.canManageTeachers,
       studentStatus: null,
     };
   }
@@ -620,7 +602,7 @@ async function completeTeacherGoogleSignIn(
   throw new AuthDomainError(
     parsed.code || 'API_UNAVAILABLE',
     parsed.error ||
-      `Teacher provisioning failed (HTTP ${parsed.status}) on POST /api/teacher/provision.`
+      `Instructor verification could not be completed (status ${parsed.status}).`
   );
 }
 
@@ -763,10 +745,12 @@ export async function completeTeacherSignupWithPassword(
     }
 
     // Re-authenticate cleanly using the new email + password credentials
-    await signInWithEmailAndPassword(firebaseAuth, email, password);
+    const signedIn = await signInWithEmailAndPassword(firebaseAuth, email, password);
+    const verified = await verifyTeacherAuthorization(signedIn.user);
 
     return {
       role: 'TEACHER_ADMIN',
+      canManageTeachers: verified.canManageTeachers,
       studentStatus: null,
     };
   } finally {

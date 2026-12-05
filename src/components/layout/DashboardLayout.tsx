@@ -393,8 +393,8 @@ export function DashboardLayout({
                     aria-hidden="true"
                   />
                   <p className="leading-relaxed">
-                    <span className="font-semibold">Maintenance Mode is ON.</span>{' '}
-                    Public and student pages are shut down showing the maintenance sheet. Only Sign In and the Teacher portal are open.
+                    <span className="font-semibold">Maintenance Mode is active.</span>{' '}
+                    Public and student portals currently display the scheduled maintenance notice while Sign In and the administrative workspace remain accessible.
                   </p>
                 </div>
                 {location.pathname !== '/teacher/settings' ? (
@@ -402,7 +402,7 @@ export function DashboardLayout({
                     to="/teacher/settings"
                     className="inline-flex shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
                   >
-                    Turn Off in Settings
+                    Manage in Settings
                   </Link>
                 ) : null}
               </div>

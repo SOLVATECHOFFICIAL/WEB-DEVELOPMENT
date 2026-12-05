@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { CheckCircle2, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { AlertBanner, Button, FormInput } from '../ui';
-import { getFirebaseConfigStatus } from '../../config/firebaseConfig';
 import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import {
@@ -45,11 +44,8 @@ export function TeacherSignupFlow({
     setErrorMessage(null);
 
     if (!firebaseConfigured) {
-      const missing = getFirebaseConfigStatus().missingFields;
       setErrorMessage(
-        missing.length > 0
-          ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
-          : 'Firebase client SDK failed to initialize.'
+        'Administrator onboarding is temporarily unavailable while portal configuration completes. Please try again shortly.'
       );
       return;
     }
@@ -134,7 +130,7 @@ export function TeacherSignupFlow({
           Set a password for this Teacher account. You will use your email and this password on the main Sign In page.
         </p>
 
-        <div className="relative">
+        <div className="relative min-w-0">
           <FormInput
             label="Create Password"
             name="teacherPassword"
@@ -151,13 +147,13 @@ export function TeacherSignupFlow({
             type="button"
             onClick={() => setShowPassword((prev) => !prev)}
             aria-label={showPassword ? 'Hide password' : 'Show password'}
-            className="absolute right-1.5 top-[30px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
+            className="absolute right-1.5 top-[28px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
           >
             {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
         </div>
 
-        <div className="relative">
+        <div className="relative min-w-0">
           <FormInput
             label="Confirm Password"
             name="teacherConfirmPassword"
@@ -173,7 +169,7 @@ export function TeacherSignupFlow({
             type="button"
             onClick={() => setShowConfirmPassword((prev) => !prev)}
             aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-            className="absolute right-1.5 top-[30px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
+            className="absolute right-1.5 top-[28px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
           >
             {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>

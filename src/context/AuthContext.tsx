@@ -24,6 +24,7 @@ interface SavedDeviceAccount {
   uid: string;
   email: string;
   role: UserRole;
+  canManageTeachers?: boolean;
   studentStatus: StudentAccountStatus | null;
   studentId?: string;
   statusReason?: string;
@@ -46,6 +47,8 @@ function readSavedDeviceAccount(uid: string): SavedDeviceAccount | null {
       uid: parsed.uid,
       email: typeof parsed.email === 'string' ? parsed.email : '',
       role: parsed.role,
+      canManageTeachers:
+        parsed.role === 'TEACHER_ADMIN' && parsed.canManageTeachers === true,
       studentStatus: parsed.studentStatus ?? null,
       studentId: parsed.studentId,
       statusReason: parsed.statusReason,
@@ -81,6 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const firebaseConfigured = isFirebaseConfigured();
   const [user, setUser] = useState<User | null>(null);
   const [role, setRole] = useState<UserRole | null>(null);
+  const [canManageTeachers, setCanManageTeachers] = useState<boolean>(false);
   const [studentStatus, setStudentStatus] = useState<StudentAccountStatus | null>(null);
   const [studentId, setStudentId] = useState<string | undefined>(undefined);
   const [statusReason, setStatusReason] = useState<string | undefined>(undefined);
@@ -95,6 +99,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearSavedDeviceAccount();
       setUser(null);
       setRole(null);
+      setCanManageTeachers(false);
       setStudentStatus(null);
       setStudentId(undefined);
       setStatusReason(undefined);
@@ -106,6 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (cached) {
       setUser(firebaseUser);
       setRole(cached.role);
+      setCanManageTeachers(Boolean(cached.canManageTeachers));
       setStudentStatus(cached.studentStatus);
       setStudentId(cached.studentId);
       setStatusReason(cached.statusReason);
@@ -116,6 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const resolved = await resolveAccountState(firebaseUser);
       setUser(firebaseUser);
       setRole(resolved.role);
+      setCanManageTeachers(resolved.canManageTeachers);
       setStudentStatus(resolved.studentStatus);
       setStudentId(resolved.studentId);
       setStatusReason(resolved.statusReason);
@@ -123,6 +130,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         uid: firebaseUser.uid,
         email: firebaseUser.email || '',
         role: resolved.role,
+        canManageTeachers: resolved.canManageTeachers,
         studentStatus: resolved.studentStatus,
         studentId: resolved.studentId,
         statusReason: resolved.statusReason,
@@ -138,12 +146,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(firebaseUser);
       if (cached) {
         setRole(cached.role);
+        setCanManageTeachers(Boolean(cached.canManageTeachers));
         setStudentStatus(cached.studentStatus);
         setStudentId(cached.studentId);
         setStatusReason(cached.statusReason);
         setAuthError(getReadableAuthError(error));
       } else {
         setRole('STUDENT');
+        setCanManageTeachers(false);
         setStudentStatus(
           firebaseUser.emailVerified
             ? 'AWAITING_APPROVAL'
@@ -243,6 +253,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (auth.currentUser && accountState) {
       setUser(auth.currentUser);
       setRole(accountState.role);
+      setCanManageTeachers(accountState.canManageTeachers);
       setStudentStatus(accountState.studentStatus);
       setStudentId(accountState.studentId);
       setStatusReason(accountState.statusReason);
@@ -250,6 +261,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         uid: auth.currentUser.uid,
         email: auth.currentUser.email || '',
         role: accountState.role,
+        canManageTeachers: accountState.canManageTeachers,
         studentStatus: accountState.studentStatus,
         studentId: accountState.studentId,
         statusReason: accountState.statusReason,
@@ -298,12 +310,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       authError,
       isTeacher: role === 'TEACHER_ADMIN',
       isStudent: role === 'STUDENT',
+      canManageTeachers: role === 'TEACHER_ADMIN' && canManageTeachers,
       refreshSession,
       signOutUser,
     }),
     [
       user,
       role,
+      canManageTeachers,
       studentStatus,
       studentId,
       statusReason,

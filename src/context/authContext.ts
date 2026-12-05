@@ -14,6 +14,7 @@ export interface AuthContextValue {
   authError: string | null;
   isTeacher: boolean;
   isStudent: boolean;
+  canManageTeachers: boolean;
   refreshSession: () => Promise<void>;
   signOutUser: () => Promise<void>;
 }

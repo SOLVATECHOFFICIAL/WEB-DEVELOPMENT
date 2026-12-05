@@ -7,12 +7,18 @@ import {
 } from './repoServerConfig.js';
 
 export const MAX_TEACHER_ACCOUNTS = 3;
+export const SUPERTECH_OFFICIAL_EMAIL = 'solvatechofficial@gmail.com';
 export const BOOTSTRAP_TEACHER_EMAIL =
   GITHUB_REPO_SERVER_CONFIG.AUTHORIZED_TEACHER_EMAILS;
+
+export function isSupertechOfficialEmail(email: string | null | undefined): boolean {
+  return (email ?? '').trim().toLowerCase() === SUPERTECH_OFFICIAL_EMAIL;
+}
 
 export interface TeacherVerificationResult {
   authorized: boolean;
   provisioned: boolean;
+  canManageTeachers: boolean;
   role: 'TEACHER_ADMIN' | 'STUDENT';
   uid: string;
   email: string;
@@ -32,6 +38,10 @@ export async function isEmailAllowlisted(
   normalizedEmail: string,
   idToken?: string
 ): Promise<boolean> {
+  if (normalizedEmail === SUPERTECH_OFFICIAL_EMAIL) {
+    return true;
+  }
+
   const envAllowlist = getConfiguredTeacherEmails();
   if (envAllowlist.includes(normalizedEmail)) {
     return true;
@@ -199,6 +209,7 @@ export async function verifyTeacherFromIdToken(
     return {
       authorized: false,
       provisioned: false,
+      canManageTeachers: false,
       role: 'STUDENT',
       uid: user.uid,
       email: user.email,
@@ -213,6 +224,7 @@ export async function verifyTeacherFromIdToken(
     return {
       authorized: false,
       provisioned: false,
+      canManageTeachers: false,
       role: 'STUDENT',
       uid: user.uid,
       email: user.email,
@@ -224,6 +236,7 @@ export async function verifyTeacherFromIdToken(
 
   const provisioned = await checkProvisionedTeacherProfile(user.uid, idToken);
   const authorized = allowlisted && provisioned;
+  const canManageTeachers = authorized && isSupertechOfficialEmail(user.email);
 
   if (authorized) {
     const admin = getAdminServices();
@@ -239,6 +252,7 @@ export async function verifyTeacherFromIdToken(
   return {
     authorized,
     provisioned,
+    canManageTeachers,
     role: authorized ? 'TEACHER_ADMIN' : 'STUDENT',
     uid: user.uid,
     email: user.email,

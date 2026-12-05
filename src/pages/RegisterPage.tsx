@@ -30,9 +30,9 @@ import { submitStudentRegistration } from '../services/registrationService';
 import { getReadableAuthError } from '../utils/firebaseErrors';
 
 const REGISTRATION_STEPS = [
-  { id: 1, label: 'Personal & Account' },
-  { id: 2, label: 'Academic Placement' },
-  { id: 3, label: 'Review & Submit' },
+  { id: 1, label: 'Personal & Account', shortLabel: 'Personal' },
+  { id: 2, label: 'Academic Placement', shortLabel: 'Academic' },
+  { id: 3, label: 'Review & Submit', shortLabel: 'Review' },
 ] as const;
 
 interface RegistrationFormValues {
@@ -400,7 +400,7 @@ export function RegisterPage() {
             {/* Multi-Section Step Bar */}
             <div
               aria-label="Registration sections"
-              className="mb-6 grid grid-cols-3 gap-2 rounded-xl border border-[#E2E8F0] bg-white p-2"
+              className="mb-6 grid min-w-0 grid-cols-3 gap-1.5 rounded-xl border border-[#E2E8F0] bg-white p-1.5 sm:gap-2 sm:p-2"
             >
               {REGISTRATION_STEPS.map((step) => {
                 const active = activeStep === step.id;
@@ -409,7 +409,7 @@ export function RegisterPage() {
                     key={step.id}
                     type="button"
                     onClick={() => setActiveStep(step.id)}
-                    className={`flex min-h-[44px] flex-col items-start justify-center rounded-lg px-3 py-2 text-left transition-colors cursor-pointer sm:flex-row sm:items-center sm:gap-2 ${
+                    className={`flex min-h-[44px] min-w-0 flex-col items-start justify-center rounded-lg px-2 py-2 text-left transition-colors cursor-pointer sm:flex-row sm:items-center sm:gap-2 sm:px-3 ${
                       active
                         ? 'bg-[#EFF6FF] text-[#2563EB]'
                         : 'text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#172033]'
@@ -418,7 +418,10 @@ export function RegisterPage() {
                     <span className="font-mono text-xs font-semibold tabular-nums">
                       0{step.id}
                     </span>
-                    <span className="text-xs font-medium truncate max-w-full">
+                    <span className="text-xs font-medium truncate max-w-full sm:hidden">
+                      {step.shortLabel}
+                    </span>
+                    <span className="hidden text-xs font-medium truncate max-w-full sm:inline">
                       {step.label}
                     </span>
                   </button>
@@ -502,8 +505,8 @@ export function RegisterPage() {
                     />
                   </div>
 
-                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                    <div className="relative">
+                  <div className="mt-4 grid min-w-0 gap-4 sm:grid-cols-2">
+                    <div className="relative min-w-0">
                       <FormInput
                         label="Password"
                         name="password"
@@ -521,7 +524,7 @@ export function RegisterPage() {
                         type="button"
                         onClick={() => setShowPassword((prev) => !prev)}
                         aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-1.5 top-[30px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
+                        className="absolute right-1.5 top-[28px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
                       >
                         {showPassword ? (
                           <EyeOff className="h-4 w-4" />
@@ -531,7 +534,7 @@ export function RegisterPage() {
                       </button>
                     </div>
 
-                    <div className="relative">
+                    <div className="relative min-w-0">
                       <FormInput
                         label="Confirm Password"
                         name="confirmPassword"
@@ -550,7 +553,7 @@ export function RegisterPage() {
                         aria-label={
                           showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
                         }
-                        className="absolute right-1.5 top-[30px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
+                        className="absolute right-1.5 top-[28px] inline-flex h-10 w-10 items-center justify-center rounded-md text-[#64748B] hover:text-[#172033] cursor-pointer"
                       >
                         {showConfirmPassword ? (
                           <EyeOff className="h-4 w-4" />

@@ -175,6 +175,7 @@ export function createApiApp(): express.Express {
       res.status(200).json({
         authorized: result.authorized,
         provisioned: result.provisioned,
+        canManageTeachers: result.canManageTeachers,
         role: result.role,
       });
     } catch (error) {

@@ -6,8 +6,10 @@ import { HttpRouteError } from './registrationHandlers.js';
 import { getResolvedServerProjectId } from './repoServerConfig.js';
 import {
   MAX_TEACHER_ACCOUNTS,
+  SUPERTECH_OFFICIAL_EMAIL,
   getConfiguredTeacherEmails,
   isEmailAllowlisted,
+  isSupertechOfficialEmail,
   verifyFirebaseUserFromIdToken,
   verifyTeacherFromIdToken,
 } from './teacherAuth.js';
@@ -233,15 +235,35 @@ export async function handleCheckTeacherEligibility(idToken: string): Promise<{
     throw new HttpRouteError(
       403,
       'TEACHER_SIGNUP_DISABLED',
-      'Teacher sign-up is currently turned off. Ask an active Teacher Admin to turn Allow Teacher Sign-up ON in Settings.'
+      'Instructor registration is currently closed. Please contact the primary administrator to enable onboarding.'
     );
   }
 
-  if (currentCount >= MAX_TEACHER_ACCOUNTS) {
+  const activeEmails = new Set(
+    activeTeacherDocs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        const raw =
+          typeof d?.normalizedEmail === 'string'
+            ? d.normalizedEmail
+            : typeof d?.email === 'string'
+              ? d.email
+              : '';
+        return raw.trim().toLowerCase();
+      })
+      .filter(Boolean)
+  );
+  const primarySeatReserved = !activeEmails.has(SUPERTECH_OFFICIAL_EMAIL) ? 1 : 0;
+  const effectiveOccupiedSeats =
+    user.email === SUPERTECH_OFFICIAL_EMAIL
+      ? currentCount
+      : currentCount + primarySeatReserved;
+
+  if (effectiveOccupiedSeats >= MAX_TEACHER_ACCOUNTS) {
     throw new HttpRouteError(
       403,
       'TEACHER_LIMIT_REACHED',
-      'All 3 Teacher Admin seats are already filled.'
+      'All instructor seats are already allocated.'
     );
   }
 
@@ -360,15 +382,35 @@ export async function handleProvisionTeacher(
       throw new HttpRouteError(
         403,
         'TEACHER_SIGNUP_DISABLED',
-        'Teacher sign-up is currently turned off. Ask an active Teacher Admin to turn Allow Teacher Sign-up ON in Settings.'
+        'Instructor registration is currently closed. Please contact the primary administrator to enable onboarding.'
       );
     }
 
-    if (currentCount >= MAX_TEACHER_ACCOUNTS) {
+    const activeEmails = new Set(
+      activeTeacherDocs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          const raw =
+            typeof d?.normalizedEmail === 'string'
+              ? d.normalizedEmail
+              : typeof d?.email === 'string'
+                ? d.email
+                : '';
+          return raw.trim().toLowerCase();
+        })
+        .filter(Boolean)
+    );
+    const primarySeatReserved = !activeEmails.has(SUPERTECH_OFFICIAL_EMAIL) ? 1 : 0;
+    const effectiveOccupiedSeats =
+      user.email === SUPERTECH_OFFICIAL_EMAIL
+        ? currentCount
+        : currentCount + primarySeatReserved;
+
+    if (effectiveOccupiedSeats >= MAX_TEACHER_ACCOUNTS) {
       throw new HttpRouteError(
         403,
         'TEACHER_LIMIT_REACHED',
-        'All 3 Teacher Admin seats are already filled.'
+        'All instructor seats are already allocated.'
       );
     }
 
@@ -491,11 +533,15 @@ export async function handleUpdateTeacherSignupSetting(
 ): Promise<TeacherSignupStatusResponse & { updatedAt: string }> {
   const { db } = requireAdmin();
   const teacher = await verifyTeacherFromIdToken(idToken);
-  if (!teacher.authorized || teacher.role !== 'TEACHER_ADMIN') {
+  if (
+    !teacher.authorized ||
+    teacher.role !== 'TEACHER_ADMIN' ||
+    !isSupertechOfficialEmail(teacher.email)
+  ) {
     throw new HttpRouteError(
       403,
-      'UNAUTHORIZED_TEACHER',
-      'Only an authorized Teacher Admin can change teacher sign-up visibility.'
+      'FORBIDDEN_TEACHER_MANAGEMENT',
+      'Only the primary administrator can change instructor registration visibility.'
     );
   }
   const now = new Date().toISOString();
@@ -607,11 +653,15 @@ export async function handleListTeacherAdmins(
 ): Promise<TeacherAdminsResponse> {
   const { db } = requireAdmin();
   const caller = await verifyTeacherFromIdToken(idToken);
-  if (!caller.authorized || caller.role !== 'TEACHER_ADMIN') {
+  if (
+    !caller.authorized ||
+    caller.role !== 'TEACHER_ADMIN' ||
+    !isSupertechOfficialEmail(caller.email)
+  ) {
     throw new HttpRouteError(
       403,
-      'UNAUTHORIZED_TEACHER',
-      'Only authorized Teacher Admins can view admin access settings.'
+      'FORBIDDEN_TEACHER_MANAGEMENT',
+      'Only the primary administrator can view instructor access settings.'
     );
   }
 
@@ -621,7 +671,9 @@ export async function handleListTeacherAdmins(
     db.collection('applicationSettings').doc('programme').get(),
   ]);
 
-  const envEmails = getConfiguredTeacherEmails();
+  const envEmails = Array.from(
+    new Set([SUPERTECH_OFFICIAL_EMAIL, ...getConfiguredTeacherEmails()])
+  );
   const envSet = new Set(envEmails);
   const entryMap = new Map<string, TeacherAdminEntry>();
 
@@ -730,11 +782,15 @@ export async function handleMutateTeacherAdmin(
 ): Promise<TeacherAdminsResponse> {
   const { db, rtdb } = requireAdmin();
   const caller = await verifyTeacherFromIdToken(idToken);
-  if (!caller.authorized || caller.role !== 'TEACHER_ADMIN') {
+  if (
+    !caller.authorized ||
+    caller.role !== 'TEACHER_ADMIN' ||
+    !isSupertechOfficialEmail(caller.email)
+  ) {
     throw new HttpRouteError(
       403,
-      'UNAUTHORIZED_TEACHER',
-      'Only authorized Teacher Admins can manage admin emails.'
+      'FORBIDDEN_TEACHER_MANAGEMENT',
+      'Only the primary administrator can manage instructor access.'
     );
   }
 
@@ -746,18 +802,20 @@ export async function handleMutateTeacherAdmin(
     typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
 
   if (!action) {
-    throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Invalid admin action.');
+    throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Invalid administrative action.');
   }
 
   if (!email || !ADMIN_EMAIL_REGEX.test(email)) {
     throw new HttpRouteError(
       400,
       'VALIDATION_ERROR',
-      'Enter a valid Google or Gmail email address.'
+      'Enter a valid Google email address.'
     );
   }
 
-  const envEmails = getConfiguredTeacherEmails();
+  const envEmails = Array.from(
+    new Set([SUPERTECH_OFFICIAL_EMAIL, ...getConfiguredTeacherEmails()])
+  );
   const now = new Date().toISOString();
 
   if (action === 'ADD') {
@@ -868,11 +926,11 @@ export async function handleMutateTeacherAdmin(
   }
 
   // action === 'REMOVE'
-  if (email === caller.email) {
+  if (email === caller.email || isSupertechOfficialEmail(email)) {
     throw new HttpRouteError(
       400,
       'CANNOT_REMOVE_SELF',
-      'You cannot remove your own Teacher Admin access.'
+      'The primary administrator account cannot be removed.'
     );
   }
 
@@ -880,7 +938,7 @@ export async function handleMutateTeacherAdmin(
     throw new HttpRouteError(
       400,
       'ENV_ALLOWLIST_LOCKED',
-      'This email is configured in server environment settings (AUTHORIZED_TEACHER_EMAILS). Remove it there to revoke access.'
+      'This email is configured in server environment settings and cannot be removed here.'
     );
   }
 

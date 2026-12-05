@@ -921,7 +921,7 @@ export function TeacherClassesSection({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <p className="text-sm text-[#64748B]">
-            Create and manage shared WEBDEV classes across all Teacher Admins.
+            Create and schedule physical and online WEBDEV class sessions.
           </p>
           <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#102A43]">
             <Clock className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
@@ -1564,7 +1564,7 @@ export function TeacherClassesSection({
         title={editingClass ? 'Edit Class' : 'Create Class'}
         description={
           editingClass
-            ? 'Update shared class details. Students are notified automatically if schedule or venue details change.'
+            ? 'Update class details. Enrolled students are notified automatically if schedule or venue details change.'
             : `Schedule a new WEBDEV class in ${PROGRAMME_TIMEZONE_LABEL}. Multiple classes per day are supported.`
         }
         size="lg"

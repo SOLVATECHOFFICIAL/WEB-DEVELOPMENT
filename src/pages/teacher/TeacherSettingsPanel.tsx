@@ -28,6 +28,7 @@ import {
   StatusBadge,
 } from '../../components/ui';
 import { PROGRAMME_BRAND } from '../../constants/programme';
+import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import { useMaintenanceMode } from '../../hooks/useMaintenanceMode';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
@@ -53,6 +54,7 @@ export function TeacherSettingsPanel({
 }: {
   sharedSettings?: ApplicationSettings | null;
 }) {
+  const { canManageTeachers } = useAuth();
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const { showLoader, progress } = useSmoothLoading(loading);
@@ -158,17 +160,25 @@ export function TeacherSettingsPanel({
     let active = true;
     const init = async () => {
       try {
-        const [regStatus, teacherStatus, adminsData] = await Promise.all([
-          fetchRegistrationStatus(),
-          fetchTeacherSignupStatus(),
-          fetchTeacherAdmins().catch(() => null),
-        ]);
-        if (!active) return;
-        setRegistrationOpen(regStatus.registrationOpen);
-        setTeacherSignupEnabled(teacherStatus.teacherSignupEnabled);
-        setTeacherSeatsFull(teacherStatus.seatsFull);
-        if (adminsData) {
-          setTeacherAdmins(adminsData);
+        const regPromise = fetchRegistrationStatus();
+        if (canManageTeachers) {
+          const [regStatus, teacherStatus, adminsData] = await Promise.all([
+            regPromise,
+            fetchTeacherSignupStatus(),
+            fetchTeacherAdmins().catch(() => null),
+          ]);
+          if (!active) return;
+          setRegistrationOpen(regStatus.registrationOpen);
+          setTeacherSignupEnabled(teacherStatus.teacherSignupEnabled);
+          setTeacherSeatsFull(teacherStatus.seatsFull);
+          if (adminsData) {
+            setTeacherAdmins(adminsData);
+          }
+        } else {
+          const regStatus = await regPromise;
+          if (!active) return;
+          setRegistrationOpen(regStatus.registrationOpen);
+          setTeacherAdmins(null);
         }
       } catch (err) {
         if (active) {
@@ -184,7 +194,7 @@ export function TeacherSettingsPanel({
     return () => {
       active = false;
     };
-  }, []);
+  }, [canManageTeachers]);
 
   const handleSavePreferences = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -261,11 +271,11 @@ export function TeacherSettingsPanel({
       showToast({
         tone: updated.maintenanceMode ? 'warning' : 'success',
         title: updated.maintenanceMode
-          ? 'Maintenance Mode turned ON'
-          : 'Maintenance Mode turned OFF',
+          ? 'Maintenance Mode activated'
+          : 'Portal access restored',
         description: updated.maintenanceMode
-          ? 'All public and student pages are shut down with the maintenance notice.'
-          : 'The entire site is live again for students and visitors.',
+          ? 'Student and public routes now display the scheduled maintenance notice.'
+          : 'The portal is now accessible to students and visitors.',
       });
     } catch (err) {
       setError(getReadableAuthError(err));
@@ -287,11 +297,11 @@ export function TeacherSettingsPanel({
       showToast({
         tone: updated.teacherSignupEnabled ? 'info' : 'success',
         title: updated.teacherSignupEnabled
-          ? 'Teacher sign-up turned ON'
-          : 'Teacher sign-up turned OFF',
+          ? 'Instructor onboarding enabled'
+          : 'Instructor onboarding closed',
         description: updated.teacherSignupEnabled
-          ? 'Authorized instructors can complete Google setup.'
-          : 'Teacher sign-up is hidden from public pages.',
+          ? 'Pre-authorized instructors may now complete account setup.'
+          : 'Instructor sign-up is hidden from public sign-in pages.',
       });
     } catch (err) {
       setError(getReadableAuthError(err));
@@ -368,26 +378,26 @@ export function TeacherSettingsPanel({
       {error ? <AlertBanner tone="error" message={error} /> : null}
 
       <SectionCard
-        title="Site Maintenance Mode"
-        description="Shut down the public and student site across all browsers while instructors fix something."
+        title="Portal Maintenance Mode"
+        description="Pause public and student portal access across all devices during scheduled system maintenance."
         action={
           <StatusBadge
-            label={maintenanceMode ? 'Maintenance ON' : 'Site Live (OFF)'}
+            label={maintenanceMode ? 'Maintenance Active' : 'Portal Operational'}
             tone={maintenanceMode ? 'warning' : 'success'}
           />
         }
       >
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1 text-sm text-[#64748B]">
+          <div className="min-w-0 space-y-1 text-sm text-[#64748B]">
             <p className="font-medium text-[#172033]">
               {maintenanceMode
-                ? 'Maintenance Mode is ON across the board.'
-                : 'Maintenance Mode is OFF (Site is live).'}
+                ? 'Scheduled Maintenance Mode is currently active.'
+                : 'Portal services are operating normally.'}
             </p>
             <p className="text-xs leading-relaxed">
               {maintenanceMode
-                ? 'Every visitor and student sees a blank page with the maintenance notice. Only the Sign In page and Teacher Admin portal stay open so any authorized teacher can turn it back OFF.'
-                : 'Turn Maintenance Mode ON to take the site down with a small maintenance notice while keeping Sign In available for teachers.'}
+                ? 'Students and visitors see the scheduled maintenance notice. Sign In and Administrative Controls remain available so access can be restored once updates finish.'
+                : 'Activate Maintenance Mode to temporarily pause student and public access while keeping administrative sign-in available.'}
             </p>
             {maintenanceUpdatedByEmail ? (
               <p className="text-[11px] text-[#64748B]">
@@ -406,79 +416,81 @@ export function TeacherSettingsPanel({
             {maintenanceMode ? (
               <>
                 <Power className="h-4 w-4" aria-hidden="true" />
-                <span>Turn Maintenance Mode OFF</span>
+                <span>Restore Portal Access</span>
               </>
             ) : (
               <>
                 <Wrench className="h-4 w-4" aria-hidden="true" />
-                <span>Turn Maintenance Mode ON</span>
+                <span>Activate Maintenance Mode</span>
               </>
             )}
           </Button>
         </div>
       </SectionCard>
 
-      <SectionCard
-        title="Allow Teacher Sign-up"
-        description="Control whether authorized instructors can join via Google setup."
-        action={
-          teacherSeatsFull ? (
-            <StatusBadge label="3 of 3 Seats Filled" tone="neutral" />
-          ) : (
-            <StatusBadge
-              label={teacherSignupEnabled ? 'ON' : 'OFF'}
-              tone={teacherSignupEnabled ? 'info' : 'success'}
-            />
-          )
-        }
-      >
-        {teacherSeatsFull ? (
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs leading-relaxed text-[#64748B]">
-            All {PROGRAMME_BRAND.maxTeacherAccounts} Teacher Admin seats are filled. Existing instructors can continue signing in anytime.
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1 text-sm text-[#64748B]">
-              <p className="font-medium text-[#172033]">
-                {teacherSignupEnabled
-                  ? 'Teacher sign-up is ON'
-                  : 'Teacher sign-up is OFF'}
-              </p>
-              <p className="text-xs leading-relaxed">
-                {teacherSignupEnabled
-                  ? 'Pre-authorized Gmail accounts (up to 3 total) can complete setup. Turn OFF when done.'
-                  : 'Hidden from all public pages. Existing Teacher Admins can still sign in anytime.'}
-              </p>
+      {canManageTeachers ? (
+        <SectionCard
+          title="Instructor Onboarding Access"
+          description="Control whether pre-authorized instructors can complete Google account verification."
+          action={
+            teacherSeatsFull ? (
+              <StatusBadge label="3 of 3 Seats Filled" tone="neutral" />
+            ) : (
+              <StatusBadge
+                label={teacherSignupEnabled ? 'Enabled' : 'Disabled'}
+                tone={teacherSignupEnabled ? 'info' : 'success'}
+              />
+            )
+          }
+        >
+          {teacherSeatsFull ? (
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs leading-relaxed text-[#64748B]">
+              All {PROGRAMME_BRAND.maxTeacherAccounts} instructor administrator seats are allocated. Existing instructors can continue signing in anytime.
             </div>
+          ) : (
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-1 text-sm text-[#64748B]">
+                <p className="font-medium text-[#172033]">
+                  {teacherSignupEnabled
+                    ? 'Instructor onboarding is enabled'
+                    : 'Instructor onboarding is disabled'}
+                </p>
+                <p className="text-xs leading-relaxed">
+                  {teacherSignupEnabled
+                    ? 'Pre-authorized email accounts (up to 3 total) can complete setup. Disable once onboarding is complete.'
+                    : 'Hidden from all public sign-in pages. Existing instructors can continue signing in normally.'}
+                </p>
+              </div>
 
-            <div className="flex items-center gap-3 shrink-0">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={teacherSignupEnabled}
-                aria-label="Allow Teacher Sign-up"
-                disabled={updatingTeacher}
-                onClick={() => setConfirmTeacherOpen(true)}
-                className={`relative inline-flex h-11 w-20 shrink-0 cursor-pointer items-center rounded-full border p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60 ${
-                  teacherSignupEnabled
-                    ? 'border-[#2563EB] bg-[#2563EB]'
-                    : 'border-[#CBD5E1] bg-[#E2E8F0]'
-                }`}
-              >
-                <span
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-full bg-white text-[11px] font-bold shadow-xs transition-transform ${
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={teacherSignupEnabled}
+                  aria-label="Instructor Onboarding Access"
+                  disabled={updatingTeacher}
+                  onClick={() => setConfirmTeacherOpen(true)}
+                  className={`relative inline-flex h-11 w-20 shrink-0 cursor-pointer items-center rounded-full border p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60 ${
                     teacherSignupEnabled
-                      ? 'translate-x-9 text-[#2563EB]'
-                      : 'translate-x-0 text-[#64748B]'
+                      ? 'border-[#2563EB] bg-[#2563EB]'
+                      : 'border-[#CBD5E1] bg-[#E2E8F0]'
                   }`}
                 >
-                  {teacherSignupEnabled ? 'ON' : 'OFF'}
-                </span>
-              </button>
+                  <span
+                    className={`inline-flex h-8 w-8 items-center justify-center rounded-full bg-white text-[11px] font-bold shadow-xs transition-transform ${
+                      teacherSignupEnabled
+                        ? 'translate-x-9 text-[#2563EB]'
+                        : 'translate-x-0 text-[#64748B]'
+                    }`}
+                  >
+                    {teacherSignupEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-      </SectionCard>
+          )}
+        </SectionCard>
+      ) : null}
 
       <SectionCard
         title="Student Registration Availability"
@@ -513,12 +525,12 @@ export function TeacherSettingsPanel({
             {registrationOpen ? (
               <>
                 <Lock className="h-4 w-4" aria-hidden="true" />
-                <span>Turn Registration OFF</span>
+                <span>Close Registration</span>
               </>
             ) : (
               <>
                 <LockOpen className="h-4 w-4" aria-hidden="true" />
-                <span>Turn Registration ON</span>
+                <span>Open Registration</span>
               </>
             )}
           </Button>
@@ -652,159 +664,163 @@ export function TeacherSettingsPanel({
         </form>
       </SectionCard>
 
-      <SectionCard
-        title="Teacher Admin Access & Emails"
-        description={`Authorize up to ${PROGRAMME_BRAND.maxTeacherAccounts} Google accounts as equal Teacher Admins.`}
-        action={
-          teacherAdmins ? (
-            <StatusBadge
-              label={`${teacherAdmins.reservedSeatsCount} of ${teacherAdmins.maxTeachers} Seats Allocated`}
-              tone={
-                teacherAdmins.remainingSeats === 0 ? 'neutral' : 'info'
-              }
-            />
-          ) : (
-            <ShieldCheck className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
-          )
-        }
-      >
-        <div className="space-y-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
-              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div className="space-y-1 text-sm">
-              <p className="font-medium text-[#172033]">
-                Up to {PROGRAMME_BRAND.maxTeacherAccounts} equal Teacher Admin seats
-              </p>
-              <p className="text-xs leading-relaxed text-[#64748B]">
-                Add an instructor&apos;s Gmail below. While Allow Teacher Sign-up is ON, they can tap the &ldquo;Teacher&rdquo; button on the Sign In page to verify their Gmail and set a login password, then sign in anytime with email and password.
-              </p>
-            </div>
-          </div>
-
-          <form
-            onSubmit={(e) => void handleAddAdminEmail(e)}
-            className="flex flex-col gap-2.5 sm:flex-row sm:items-end"
-          >
-            <div className="flex-1">
-              <FormInput
-                label="Add Teacher Admin Email"
-                name="adminEmail"
-                type="email"
-                placeholder="colleague@gmail.com"
-                value={adminEmailInput}
-                onChange={(e) => setAdminEmailInput(e.target.value)}
-                disabled={
-                  mutatingAdmin ||
-                  (teacherAdmins !== null && teacherAdmins.remainingSeats === 0)
+      {canManageTeachers ? (
+        <SectionCard
+          title="Instructor Access & Authorized Emails"
+          description={`Authorize up to ${PROGRAMME_BRAND.maxTeacherAccounts} Google accounts as equal instructors.`}
+          action={
+            teacherAdmins ? (
+              <StatusBadge
+                label={`${teacherAdmins.reservedSeatsCount} of ${teacherAdmins.maxTeachers} Seats Allocated`}
+                tone={
+                  teacherAdmins.remainingSeats === 0 ? 'neutral' : 'info'
                 }
               />
+            ) : (
+              <ShieldCheck className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+            )
+          }
+        >
+          <div className="space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
+                <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="space-y-1 text-sm">
+                <p className="font-medium text-[#172033]">
+                  Up to {PROGRAMME_BRAND.maxTeacherAccounts} authorized instructor seats
+                </p>
+                <p className="text-xs leading-relaxed text-[#64748B]">
+                  Authorize an instructor&apos;s Google email below. While instructor onboarding is enabled, they can verify via the &ldquo;Teacher&rdquo; option on the Sign In page and set a password.
+                </p>
+              </div>
             </div>
-            <Button
-              type="submit"
-              loading={mutatingAdmin}
-              disabled={
-                !adminEmailInput.trim() ||
-                (teacherAdmins !== null && teacherAdmins.remainingSeats === 0)
-              }
-              className="shrink-0"
+
+            <form
+              onSubmit={(e) => void handleAddAdminEmail(e)}
+              className="flex flex-col gap-2.5 sm:flex-row sm:items-end"
             >
-              <UserPlus className="h-4 w-4" aria-hidden="true" />
-              <span>Add Admin Email</span>
-            </Button>
-          </form>
+              <div className="min-w-0 flex-1">
+                <FormInput
+                  label="Add Authorized Instructor Email"
+                  name="adminEmail"
+                  type="email"
+                  placeholder="instructor@gmail.com"
+                  value={adminEmailInput}
+                  onChange={(e) => setAdminEmailInput(e.target.value)}
+                  disabled={
+                    mutatingAdmin ||
+                    (teacherAdmins !== null && teacherAdmins.remainingSeats === 0)
+                  }
+                />
+              </div>
+              <Button
+                type="submit"
+                loading={mutatingAdmin}
+                disabled={
+                  !adminEmailInput.trim() ||
+                  (teacherAdmins !== null && teacherAdmins.remainingSeats === 0)
+                }
+                className="shrink-0"
+              >
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                <span>Authorize Instructor</span>
+              </Button>
+            </form>
 
-          {teacherAdmins &&
-          teacherAdmins.admins.some((entry) => entry.status === 'PENDING') &&
-          !teacherSignupEnabled &&
-          !teacherSeatsFull ? (
-            <AlertBanner
-              tone="info"
-              message="Pending admin emails need Allow Teacher Sign-up turned ON above so they can verify via the Teacher button and create their password."
-            />
-          ) : null}
+            {teacherAdmins &&
+            teacherAdmins.admins.some((entry) => entry.status === 'PENDING') &&
+            !teacherSignupEnabled &&
+            !teacherSeatsFull ? (
+              <AlertBanner
+                tone="info"
+                message="Pending instructor accounts require Instructor Onboarding Access to be enabled above before they can complete password setup."
+              />
+            ) : null}
 
-          {teacherAdmins && teacherAdmins.admins.length > 0 ? (
-            <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]">
-              {teacherAdmins.admins.map((entry) => (
-                <div
-                  key={entry.email}
-                  className="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-medium text-[#172033]">
-                        {entry.displayName || entry.email}
-                      </span>
-                      <StatusBadge
-                        label={
-                          entry.status === 'ACTIVE'
-                            ? 'Active'
-                            : 'Pending Sign-In'
-                        }
-                        tone={
-                          entry.status === 'ACTIVE' ? 'success' : 'warning'
-                        }
-                      />
-                      {entry.isSelf ? (
-                        <StatusBadge label="You" tone="info" />
-                      ) : null}
-                      {entry.source === 'ENV' ? (
-                        <StatusBadge label="Primary Config" tone="neutral" />
+            {teacherAdmins && teacherAdmins.admins.length > 0 ? (
+              <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]">
+                {teacherAdmins.admins.map((entry) => (
+                  <div
+                    key={entry.email}
+                    className="flex flex-col gap-2 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-medium text-[#172033]">
+                          {entry.displayName || entry.email}
+                        </span>
+                        <StatusBadge
+                          label={
+                            entry.status === 'ACTIVE'
+                              ? 'Active'
+                              : 'Pending Sign-In'
+                          }
+                          tone={
+                            entry.status === 'ACTIVE' ? 'success' : 'warning'
+                          }
+                        />
+                        {entry.isSelf ? (
+                          <StatusBadge label="Primary Account" tone="info" />
+                        ) : null}
+                        {entry.source === 'ENV' && !entry.isSelf ? (
+                          <StatusBadge label="Configured" tone="neutral" />
+                        ) : null}
+                      </div>
+                      {entry.displayName ? (
+                        <p className="mt-0.5 truncate text-xs text-[#64748B]">
+                          {entry.email}
+                        </p>
                       ) : null}
                     </div>
-                    {entry.displayName ? (
-                      <p className="mt-0.5 truncate text-xs text-[#64748B]">
-                        {entry.email}
-                      </p>
+
+                    {!entry.isSelf && entry.source !== 'ENV' ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={mutatingAdmin}
+                        onClick={() => setAdminToRemove(entry)}
+                        className="shrink-0 text-red-600 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remove</span>
+                      </Button>
                     ) : null}
                   </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </SectionCard>
+      ) : null}
 
-                  {!entry.isSelf && entry.source !== 'ENV' ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={mutatingAdmin}
-                      onClick={() => setAdminToRemove(entry)}
-                      className="shrink-0 text-red-600 hover:bg-red-50 hover:text-red-700"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Remove</span>
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      </SectionCard>
-
-      <ConfirmDialog
-        open={confirmTeacherOpen}
-        onClose={() => {
-          if (!updatingTeacher) setConfirmTeacherOpen(false);
-        }}
-        onConfirm={() => void handleConfirmTeacherSignupToggle()}
-        tone={teacherSignupEnabled ? 'danger' : 'primary'}
-        title={
-          teacherSignupEnabled
-            ? 'Turn Allow Teacher Sign-up OFF?'
-            : 'Turn Allow Teacher Sign-up ON?'
-        }
-        message={
-          teacherSignupEnabled
-            ? 'This hides teacher sign-up from public pages. Existing Teacher Admins can still sign in anytime.'
-            : 'This allows pre-authorized instructors (up to 3 total) to complete setup.'
-        }
-        confirmLabel={
-          teacherSignupEnabled
-            ? 'Turn Teacher Sign-up OFF'
-            : 'Turn Teacher Sign-up ON'
-        }
-        loading={updatingTeacher}
-      />
+      {canManageTeachers ? (
+        <ConfirmDialog
+          open={confirmTeacherOpen}
+          onClose={() => {
+            if (!updatingTeacher) setConfirmTeacherOpen(false);
+          }}
+          onConfirm={() => void handleConfirmTeacherSignupToggle()}
+          tone={teacherSignupEnabled ? 'danger' : 'primary'}
+          title={
+            teacherSignupEnabled
+              ? 'Disable Instructor Onboarding?'
+              : 'Enable Instructor Onboarding?'
+          }
+          message={
+            teacherSignupEnabled
+              ? 'This hides instructor onboarding from public sign-in pages. Existing instructors can continue signing in normally.'
+              : 'This allows pre-authorized instructors (up to 3 total) to complete Google verification and account setup.'
+          }
+          confirmLabel={
+            teacherSignupEnabled
+              ? 'Disable Onboarding'
+              : 'Enable Onboarding'
+          }
+          loading={updatingTeacher}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={confirmRegOpen}
@@ -838,38 +854,40 @@ export function TeacherSettingsPanel({
         tone={maintenanceMode ? 'primary' : 'danger'}
         title={
           maintenanceMode
-            ? 'Turn Maintenance Mode OFF?'
-            : 'Turn Maintenance Mode ON?'
+            ? 'Restore Portal Access?'
+            : 'Activate Maintenance Mode?'
         }
         message={
           maintenanceMode
-            ? 'This will immediately reopen the entire website for students and public visitors across all devices.'
-            : 'This will immediately shut down all public and student pages and show a small maintenance notice. Only the Sign In page and Teacher portal will remain open so any teacher can turn it back OFF.'
+            ? 'This will immediately reopen the portal for students and visitors across all devices.'
+            : 'This will temporarily suspend public and student pages and display the scheduled maintenance notice. Sign In and the administrative portal remain accessible to restore service.'
         }
         confirmLabel={
           maintenanceMode
-            ? 'Turn Maintenance Mode OFF'
-            : 'Turn Maintenance Mode ON'
+            ? 'Restore Portal Access'
+            : 'Activate Maintenance Mode'
         }
         loading={updatingMaintenance}
       />
 
-      <ConfirmDialog
-        open={adminToRemove !== null}
-        onClose={() => {
-          if (!mutatingAdmin) setAdminToRemove(null);
-        }}
-        onConfirm={() => void handleConfirmRemoveAdmin()}
-        tone="danger"
-        title="Remove Teacher Admin Email?"
-        message={
-          adminToRemove
-            ? `Remove ${adminToRemove.email} from Teacher Admin access? They will immediately lose instructor privileges.`
-            : ''
-        }
-        confirmLabel="Remove Admin"
-        loading={mutatingAdmin}
-      />
+      {canManageTeachers ? (
+        <ConfirmDialog
+          open={adminToRemove !== null}
+          onClose={() => {
+            if (!mutatingAdmin) setAdminToRemove(null);
+          }}
+          onConfirm={() => void handleConfirmRemoveAdmin()}
+          tone="danger"
+          title="Revoke Instructor Access?"
+          message={
+            adminToRemove
+              ? `Remove ${adminToRemove.email} from authorized instructor access? Their administrative privileges will be revoked immediately.`
+              : ''
+          }
+          confirmLabel="Revoke Access"
+          loading={mutatingAdmin}
+        />
+      ) : null}
     </div>
   );
 }

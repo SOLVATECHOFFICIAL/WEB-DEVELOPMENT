@@ -20,6 +20,7 @@ import { buildAttendanceReport } from '../../../shared/attendanceAnalytics';
 import { classifyClasses } from '../../services/studentService';
 import { useTrustedNow } from '../../hooks/useTrustedNow';
 import { formatLagosDateDisplay } from '../../../shared/classSchedule';
+import { useAuth } from '../../context/authContext';
 import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import type {
   AnnouncementRecord,
@@ -58,6 +59,7 @@ export function TeacherOverviewSection({
   teacherCount = 1,
   loading,
 }: TeacherOverviewSectionProps) {
+  const { canManageTeachers } = useAuth();
   const approvedCount = useMemo(
     () => profiles.filter((item) => item.accountStatus === 'APPROVED').length,
     [profiles]
@@ -134,14 +136,14 @@ export function TeacherOverviewSection({
 
   return (
     <div className="space-y-6">
-      {!loading && teacherSignupEnabled && !teacherSeatsFull ? (
+      {canManageTeachers && !loading && teacherSignupEnabled && !teacherSeatsFull ? (
         <div className="flex flex-col gap-3 rounded-xl border border-blue-200 bg-[#EFF6FF] p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="text-xs leading-relaxed text-[#1E40AF]">
             <p className="font-semibold text-[#102A43]">
-              Allow Teacher Sign-up is currently ON
+              Instructor onboarding is currently enabled
             </p>
             <p className="mt-0.5">
-              Turn Allow Teacher Sign-up OFF in Settings once authorized instructor onboarding is complete.
+              Disable Instructor Onboarding Access in Settings once pre-authorized setup is complete.
             </p>
           </div>
           <Link
@@ -328,7 +330,7 @@ export function TeacherOverviewSection({
 
           <SectionCard
             title="Recent Activity"
-            description="Protected audit log across all Teacher Admins."
+            description="Verified administrative audit log."
             action={
               <Link
                 to="/teacher/participants"
@@ -416,7 +418,11 @@ export function TeacherOverviewSection({
 
       <SectionCard
         title="Institution & Attendance Statistics"
-        description="Live summary across registered participants, instructors, classes, and attendance records."
+        description={
+          canManageTeachers
+            ? 'Live summary across registered participants, instructors, classes, and attendance records.'
+            : 'Live summary across registered participants, classes, and attendance records.'
+        }
         action={
           <Link
             to="/teacher/reports"
@@ -427,7 +433,11 @@ export function TeacherOverviewSection({
           </Link>
         }
       >
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div
+          className={`grid grid-cols-2 gap-3 sm:grid-cols-3 ${
+            canManageTeachers ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+          }`}
+        >
           <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
             <p className="text-[11px] font-medium text-[#64748B]">
               Registered Students
@@ -439,15 +449,17 @@ export function TeacherOverviewSection({
               {institutionOverview.approvedStudents} approved
             </p>
           </div>
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Registered Teachers
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
-              {Math.max(teacherCount, institutionOverview.totalTeachers)}
-            </p>
-            <p className="text-[11px] text-[#64748B]">Authorized admins</p>
-          </div>
+          {canManageTeachers ? (
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <p className="text-[11px] font-medium text-[#64748B]">
+                Registered Instructors
+              </p>
+              <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
+                {Math.max(teacherCount, institutionOverview.totalTeachers)}
+              </p>
+              <p className="text-[11px] text-[#64748B]">Authorized admins</p>
+            </div>
+          ) : null}
           <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
             <p className="text-[11px] font-medium text-[#64748B]">
               Total Classes

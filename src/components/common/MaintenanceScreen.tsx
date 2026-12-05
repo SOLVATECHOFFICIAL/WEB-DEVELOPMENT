@@ -21,8 +21,8 @@ export function MaintenanceScreen() {
   return (
     <div className="flex min-h-screen w-full items-center justify-center bg-[#F8FAFC] px-4 py-8 text-[#172033]">
       <SeoHead
-        title="Site Under Maintenance"
-        description="The site is temporarily down while maintenance is underway."
+        title="Scheduled System Maintenance"
+        description="Scheduled system maintenance is currently underway."
         noIndex
       />
 
@@ -36,10 +36,10 @@ export function MaintenanceScreen() {
         </div>
 
         <h1 className="font-display mt-4 text-lg font-bold text-[#102A43]">
-          Site Under Maintenance
+          Scheduled System Maintenance
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-[#475569]">
-          We are currently fixing something on the site and it is temporarily down. Please check back shortly.
+          Scheduled system maintenance is currently underway. Public and student access will resume shortly.
         </p>
 
         <div className="mt-5 flex flex-wrap items-center justify-center gap-3 border-t border-[#E2E8F0] pt-4 text-xs">

@@ -132,7 +132,7 @@ const TEACHER_SECTION_META: Record<
 };
 
 export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
-  const { user } = useAuth();
+  const { user, canManageTeachers } = useAuth();
   const navigate = useNavigate();
   const { showToast } = useToast();
   const meta = TEACHER_SECTION_META[section];
@@ -260,22 +260,24 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
 
     void syncExistingPushTokenIfGranted().catch(() => undefined);
 
-    void fetchTeacherSignupStatus()
-      .then((status) => {
-        if (!active) return;
-        setTeacherSeatsFull(status.seatsFull);
-        if (typeof status.teacherCount === 'number' && status.teacherCount > 0) {
-          setTeacherCount(status.teacherCount);
-        }
-      })
-      .catch((err) => {
-        reportRuntimeIssue(
-          'teacher-signup-status-refresh',
-          'api',
-          'Failed to fetch teacher signup status',
-          err
-        );
-      });
+    if (canManageTeachers) {
+      void fetchTeacherSignupStatus()
+        .then((status) => {
+          if (!active) return;
+          setTeacherSeatsFull(status.seatsFull);
+          if (typeof status.teacherCount === 'number' && status.teacherCount > 0) {
+            setTeacherCount(status.teacherCount);
+          }
+        })
+        .catch((err) => {
+          reportRuntimeIssue(
+            'teacher-signup-status-refresh',
+            'api',
+            'Failed to fetch teacher signup status',
+            err
+          );
+        });
+    }
 
     void syncClosedClassAbsences().catch((err) => {
       reportRuntimeIssue(
@@ -300,7 +302,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       unsubForegroundPush();
       unsubSwNav();
     };
-  }, [user, navigate, showToast]);
+  }, [user, canManageTeachers, navigate, showToast]);
 
   const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
   const unreadCount = notificationsLoaded

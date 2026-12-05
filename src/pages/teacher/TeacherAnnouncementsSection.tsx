@@ -399,7 +399,7 @@ export function TeacherAnnouncementsSection({
           if (!saving) setModalOpen(false);
         }}
         title={editingItem ? 'Edit Announcement' : 'New Announcement'}
-        description="Shared across all authorized Teacher Admins."
+        description="Publish official announcements for programme participants."
         size="md"
         footer={
           <>

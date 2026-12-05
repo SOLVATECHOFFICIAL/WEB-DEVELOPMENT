@@ -61,9 +61,9 @@ export function SectionCard({
             <p className="mt-0.5 text-xs text-[#64748B]">{description}</p>
           ) : null}
         </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
+        {action ? <div className="min-w-0 max-w-full shrink-0">{action}</div> : null}
       </div>
-      <div className={noBodyPadding ? '' : 'p-5 sm:p-6'}>{children}</div>
+      <div className={noBodyPadding ? '' : 'p-4 sm:p-6'}>{children}</div>
     </Card>
   );
 }

@@ -11,7 +11,13 @@ import {
 
 function resolveBuildSiteUrl(): string {
   const raw = resolveEnvThenRepoConfig(
-    [process.env.VITE_SITE_URL, process.env.URL, process.env.DEPLOY_PRIME_URL],
+    [
+      process.env.VITE_SITE_URL,
+      process.env.URL,
+      process.env.DEPLOY_PRIME_URL,
+      process.env.VERCEL_PROJECT_PRODUCTION_URL,
+      process.env.VERCEL_URL,
+    ],
     GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL
   ).replace(/\/+$/, '');
   if (!raw) return '';
@@ -36,12 +42,6 @@ function siteSeoPlugin(): Plugin {
             'content="/og-image.png"',
             `content="${siteUrl}/og-image.png"`
           );
-      } else {
-        updated = updated
-          .replace(/<link rel="canonical"[^>]*>\n?/i, '')
-          .replace(/<meta property="og:url"[^>]*>\n?/i, '')
-          .replace(/"url": "__WEBDEV_SITE_URL__\/",\n?\s*/g, '')
-          .replace(/__WEBDEV_SITE_URL__/g, '');
       }
 
       const token = resolveEnvThenRepoConfig(
@@ -57,13 +57,12 @@ function siteSeoPlugin(): Plugin {
       );
     },
     closeBundle() {
+      if (!siteUrl) return;
       for (const fileName of ['robots.txt', 'sitemap.xml']) {
         const targetPath = path.join(outDir, fileName);
         if (!fs.existsSync(targetPath)) continue;
         const content = fs.readFileSync(targetPath, 'utf-8');
-        const nextContent = siteUrl
-          ? content.replace(/__WEBDEV_SITE_URL__/g, siteUrl)
-          : content.replace(/__WEBDEV_SITE_URL__/g, '');
+        const nextContent = content.replace(/__WEBDEV_SITE_URL__/g, siteUrl);
         fs.writeFileSync(targetPath, nextContent, 'utf-8');
       }
     },

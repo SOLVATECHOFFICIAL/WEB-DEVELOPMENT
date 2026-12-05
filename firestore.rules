@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Authentication & Trusted Teacher Admin Helpers
+    // Authentication, Primary Admin & Trusted Instructor Helpers
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
@@ -20,7 +20,11 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
-    function isInitialTeacher() {
+    function isValidDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128;
+    }
+
+    function isSuperAdmin() {
       return hasVerifiedEmail()
         && request.auth.token.email.lower() == 'solvatechofficial@gmail.com';
     }
@@ -39,7 +43,7 @@ service cloud.firestore {
     }
 
     function isTeacher() {
-      return isProvisionedTeacher() && (isInitialTeacher() || isListedTeacher());
+      return isProvisionedTeacher() && (isSuperAdmin() || isListedTeacher());
     }
 
     function isOwner(uid) {
@@ -51,19 +55,24 @@ service cloud.firestore {
         || get(/databases/$(database)/documents/applicationSettings/programme).data.registrationOpen == true;
     }
 
+    function isCurrentUserApprovedStudent() {
+      return hasVerifiedEmail()
+        && exists(/databases/$(database)/documents/studentProfiles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/studentProfiles/$(request.auth.uid)).data.accountStatus == 'APPROVED';
+    }
+
     function isApprovedStudent(uid) {
-      return isOwner(uid)
-        && hasVerifiedEmail()
-        && exists(/databases/$(database)/documents/studentProfiles/$(uid))
-        && get(/databases/$(database)/documents/studentProfiles/$(uid)).data.accountStatus == 'APPROVED';
+      return isOwner(uid) && isCurrentUserApprovedStudent();
     }
 
     // =========================================================================
-    // Trusted Teacher Allowlist (managed via Console / trusted Admin SDK only)
+    // Trusted Instructor Allowlist
+    // Only the user checking their own email or Supertech Official (Primary Admin)
+    // may inspect an allowlist document. All writes are backend-only.
     // =========================================================================
     match /authorizedTeachers/{teacherEmail} {
-      allow get: if hasVerifiedEmail() && (
-        request.auth.token.email.lower() == teacherEmail || isTeacher()
+      allow get: if isValidDocId(teacherEmail) && hasVerifiedEmail() && (
+        request.auth.token.email.lower() == teacherEmail || isSuperAdmin()
       );
       allow list: if false;
       allow write: if false;
@@ -73,17 +82,20 @@ service cloud.firestore {
     // System Counters, Student ID Allocations & Audit Logs (Backend Admin Only)
     // =========================================================================
     match /systemCounters/{counterId} {
-      allow read: if isTeacher();
+      allow get: if isValidDocId(counterId) && isTeacher();
+      allow list: if isTeacher();
       allow write: if false;
     }
 
     match /studentIdAllocations/{studentId} {
-      allow read: if isTeacher();
+      allow get: if isValidDocId(studentId) && isTeacher();
+      allow list: if isTeacher();
       allow write: if false;
     }
 
     match /auditLogs/{logId} {
-      allow read: if isTeacher();
+      allow get: if isValidDocId(logId) && isTeacher();
+      allow list: if isTeacher();
       allow write: if false;
     }
 
@@ -91,39 +103,49 @@ service cloud.firestore {
     // Core Account Metadata: users/{uid}
     // =========================================================================
     match /users/{uid} {
-      allow get: if isOwner(uid) || isTeacher();
+      allow get: if isValidDocId(uid) && (isOwner(uid) || isTeacher());
       allow list: if isTeacher();
 
-      allow create: if isOwner(uid)
+      allow create: if isValidDocId(uid)
+        && isOwner(uid)
         && isRegistrationOpen()
         && request.resource.data.uid == uid
         && !('password' in request.resource.data)
         && !('confirmPassword' in request.resource.data)
         && !('studentId' in request.resource.data)
         && request.resource.data.role == 'STUDENT'
-        && request.resource.data.accountStatus in ['EMAIL_VERIFICATION_PENDING', 'AWAITING_APPROVAL'];
+        && request.resource.data.accountStatus in ['EMAIL_VERIFICATION_PENDING', 'AWAITING_APPROVAL']
+        && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 160));
 
-      // Owners can never escalate role, issue studentId, or self-approve.
-      // Only allowed owner status transition: EMAIL_VERIFICATION_PENDING -> AWAITING_APPROVAL after verification.
-      allow update: if isTeacher() || (
-        isOwner(uid)
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.role == resource.data.role
-        && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
-        && !('password' in request.resource.data)
-        && !('confirmPassword' in request.resource.data)
-        && (
-          request.resource.data.accountStatus == resource.data.accountStatus
-          || (
-            resource.data.accountStatus == 'EMAIL_VERIFICATION_PENDING'
-            && request.resource.data.accountStatus == 'AWAITING_APPROVAL'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'emailVerified', 'updatedAt'])
-            && hasVerifiedEmail()
-          )
-          || (
-            isApprovedStudent(uid)
-            && request.resource.data.accountStatus == resource.data.accountStatus
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+      // Owners cannot escalate role, issue studentId, or self-approve.
+      // Only Supertech Official / backend Admin SDK can provision TEACHER_ADMIN roles.
+      allow update: if isValidDocId(uid) && (
+        (
+          isTeacher()
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.role != 'TEACHER_ADMIN'
+        )
+        || (
+          isOwner(uid)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
+          && !('password' in request.resource.data)
+          && !('confirmPassword' in request.resource.data)
+          && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 160))
+          && (
+            request.resource.data.accountStatus == resource.data.accountStatus
+            || (
+              resource.data.accountStatus == 'EMAIL_VERIFICATION_PENDING'
+              && request.resource.data.accountStatus == 'AWAITING_APPROVAL'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'emailVerified', 'updatedAt'])
+              && hasVerifiedEmail()
+            )
+            || (
+              isApprovedStudent(uid)
+              && request.resource.data.accountStatus == resource.data.accountStatus
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
           )
         )
       );
@@ -135,56 +157,75 @@ service cloud.firestore {
     // Student Profiles: studentProfiles/{uid}
     // =========================================================================
     match /studentProfiles/{uid} {
-      allow get: if isOwner(uid) || isTeacher();
+      allow get: if isValidDocId(uid) && (isOwner(uid) || isTeacher());
       allow list: if isTeacher();
 
-      // Only allowed during open registration; cannot pre-assign APPROVED or studentId.
-      allow create: if isOwner(uid)
+      allow create: if isValidDocId(uid)
+        && isOwner(uid)
         && isRegistrationOpen()
         && request.resource.data.uid == uid
         && !('password' in request.resource.data)
         && !('confirmPassword' in request.resource.data)
         && !('studentId' in request.resource.data)
+        && request.resource.data.firstName is string
+        && request.resource.data.firstName.size() > 0
+        && request.resource.data.firstName.size() <= 80
+        && request.resource.data.surname is string
+        && request.resource.data.surname.size() > 0
+        && request.resource.data.surname.size() <= 80
         && request.resource.data.accountStatus in ['EMAIL_VERIFICATION_PENDING', 'AWAITING_APPROVAL'];
 
-      // Owners cannot modify studentId, approval, rejection, suspension, email, or academic placement.
-      // Approved active students may update only permitted personal fields (names & WhatsApp number).
-      allow update: if isTeacher() || (
-        isOwner(uid)
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
-        && !('password' in request.resource.data)
-        && !('confirmPassword' in request.resource.data)
-        && (
-          (
-            resource.data.accountStatus == 'EMAIL_VERIFICATION_PENDING'
-            && request.resource.data.accountStatus == 'AWAITING_APPROVAL'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])
-            && hasVerifiedEmail()
-          )
-          || (
-            isApprovedStudent(uid)
-            && request.resource.data.accountStatus == resource.data.accountStatus
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'firstName',
-              'middleName',
-              'surname',
-              'fullName',
-              'whatsappNumber',
-              'updatedAt'
-            ])
+      allow update: if isValidDocId(uid) && (
+        isTeacher()
+        || (
+          isOwner(uid)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
+          && !('password' in request.resource.data)
+          && !('confirmPassword' in request.resource.data)
+          && (
+            (
+              resource.data.accountStatus == 'EMAIL_VERIFICATION_PENDING'
+              && request.resource.data.accountStatus == 'AWAITING_APPROVAL'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])
+              && hasVerifiedEmail()
+            )
+            || (
+              isApprovedStudent(uid)
+              && request.resource.data.accountStatus == resource.data.accountStatus
+              && request.resource.data.firstName is string
+              && request.resource.data.firstName.size() > 0
+              && request.resource.data.firstName.size() <= 80
+              && request.resource.data.surname is string
+              && request.resource.data.surname.size() > 0
+              && request.resource.data.surname.size() <= 80
+              && request.resource.data.fullName is string
+              && request.resource.data.fullName.size() > 0
+              && request.resource.data.fullName.size() <= 200
+              && request.resource.data.whatsappNumber is string
+              && request.resource.data.whatsappNumber.size() >= 10
+              && request.resource.data.whatsappNumber.size() <= 25
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'firstName',
+                'middleName',
+                'surname',
+                'fullName',
+                'whatsappNumber',
+                'updatedAt'
+              ])
+            )
           )
         )
       );
 
-      allow delete: if isTeacher();
+      allow delete: if isValidDocId(uid) && isTeacher();
     }
 
     // =========================================================================
     // Teacher Profiles: teacherProfiles/{uid} (Backend Admin Provisioning Only)
     // =========================================================================
     match /teacherProfiles/{uid} {
-      allow get: if isOwner(uid) && isTeacher();
+      allow get: if isValidDocId(uid) && isOwner(uid) && isTeacher();
       allow list: if false;
       allow create, update, delete: if false;
     }
@@ -193,42 +234,57 @@ service cloud.firestore {
     // Programme Applications: applications/{applicationId}
     // =========================================================================
     match /applications/{applicationId} {
-      allow get: if isTeacher() || (
-        isSignedIn() && resource.data.studentUid == request.auth.uid
+      allow get: if isValidDocId(applicationId) && (
+        isTeacher() || (isSignedIn() && resource.data.studentUid == request.auth.uid)
       );
       allow list: if isTeacher();
 
-      allow create: if isSignedIn()
+      allow create: if isValidDocId(applicationId)
+        && isSignedIn()
         && isRegistrationOpen()
         && request.resource.data.studentUid == request.auth.uid
         && !('studentId' in request.resource.data)
         && request.resource.data.status in ['EMAIL_VERIFICATION_PENDING', 'AWAITING_APPROVAL'];
 
-      allow update: if isTeacher() || (
-        isSignedIn()
-        && resource.data.studentUid == request.auth.uid
-        && resource.data.status == 'EMAIL_VERIFICATION_PENDING'
-        && request.resource.data.status == 'AWAITING_APPROVAL'
-        && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
-        && hasVerifiedEmail()
+      allow update: if isValidDocId(applicationId) && (
+        isTeacher()
+        || (
+          isSignedIn()
+          && resource.data.studentUid == request.auth.uid
+          && resource.data.status == 'EMAIL_VERIFICATION_PENDING'
+          && request.resource.data.status == 'AWAITING_APPROVAL'
+          && request.resource.data.get('studentId', null) == resource.data.get('studentId', null)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && hasVerifiedEmail()
+        )
       );
 
-      allow delete: if isTeacher();
+      allow delete: if isValidDocId(applicationId) && isTeacher();
     }
 
     // =========================================================================
     // Application Settings: applicationSettings/{settingId}
+    // Only Supertech Official (or backend Admin SDK) may modify instructor
+    // onboarding visibility (teacherSignupEnabled). Seat caps are server-only.
     // =========================================================================
     match /applicationSettings/{settingId} {
-      allow get: if settingId == 'programme' || settingId == 'publicProgramme' || isSignedIn();
+      allow get: if isValidDocId(settingId) && (
+        settingId == 'programme' || settingId == 'publicProgramme' || isSignedIn()
+      );
       allow list: if isTeacher();
-      allow create: if isTeacher()
+      allow create: if isValidDocId(settingId)
+        && isTeacher()
         && !('teacherSeatsFull' in request.resource.data)
-        && !('maxTeachers' in request.resource.data);
-      allow update: if isTeacher()
+        && !('maxTeachers' in request.resource.data)
+        && (isSuperAdmin() || !('teacherSignupEnabled' in request.resource.data));
+      allow update: if isValidDocId(settingId)
+        && isTeacher()
         && request.resource.data.get('teacherSeatsFull', false) == resource.data.get('teacherSeatsFull', false)
-        && request.resource.data.get('maxTeachers', null) == resource.data.get('maxTeachers', null);
+        && request.resource.data.get('maxTeachers', null) == resource.data.get('maxTeachers', null)
+        && (
+          isSuperAdmin()
+          || request.resource.data.get('teacherSignupEnabled', null) == resource.data.get('teacherSignupEnabled', null)
+        );
       allow delete: if false;
     }
 
@@ -236,39 +292,51 @@ service cloud.firestore {
     // Academic Catalogue
     // =========================================================================
     match /academicCatalogues/{catalogueId} {
-      allow read: if true;
-      allow write: if isTeacher();
+      allow get: if isValidDocId(catalogueId);
+      allow list: if true;
+      allow write: if isValidDocId(catalogueId) && isTeacher();
     }
 
     // =========================================================================
     // Programme Classes, Attendance, Announcements, Notifications & Reports
     // =========================================================================
     match /classes/{classId} {
-      allow read: if isTeacher() || isApprovedStudent(request.auth.uid);
-      allow create, update: if isTeacher()
+      allow get: if isValidDocId(classId) && (isTeacher() || isCurrentUserApprovedStudent());
+      allow list: if isTeacher() || isCurrentUserApprovedStudent();
+      allow create, update: if isValidDocId(classId)
+        && isTeacher()
         && request.resource.data.title is string
         && request.resource.data.title.size() > 0
         && request.resource.data.title.size() <= 160
         && request.resource.data.scheduledDate is string
+        && request.resource.data.scheduledDate.size() >= 8
+        && request.resource.data.scheduledDate.size() <= 32
         && request.resource.data.startTime is string
+        && request.resource.data.startTime.size() >= 4
+        && request.resource.data.startTime.size() <= 16
         && request.resource.data.endTime is string
-        && request.resource.data.status in ['scheduled', 'live', 'rescheduled', 'completed', 'cancelled'];
+        && request.resource.data.endTime.size() >= 4
+        && request.resource.data.endTime.size() <= 16
+        && request.resource.data.status in ['scheduled', 'live', 'rescheduled', 'completed', 'cancelled']
+        && (!('description' in request.resource.data) || (request.resource.data.description is string && request.resource.data.description.size() <= 4000))
+        && (!('location' in request.resource.data) || (request.resource.data.location is string && request.resource.data.location.size() <= 240));
       allow delete: if false;
     }
 
     match /attendance/{recordId} {
-      allow get: if isTeacher() || (
-        isApprovedStudent(request.auth.uid)
-        && resource.data.studentUid == request.auth.uid
+      allow get: if isValidDocId(recordId) && (
+        isTeacher()
+        || (isCurrentUserApprovedStudent() && resource.data.studentUid == request.auth.uid)
       );
       allow list: if isTeacher() || (
-        isApprovedStudent(request.auth.uid)
+        isCurrentUserApprovedStudent()
         && resource.data.studentUid == request.auth.uid
       );
-      // Created exclusively by trusted backend after GPS / 12-char code / closed-window verification
+      // Created exclusively by trusted backend after GPS / verification-code / closed-window processing
       allow create: if false;
-      // Only verified Teacher Admins may convert an Absent record to Present (Excused)
-      allow update: if isTeacher()
+      // Only verified Instructors may convert an Absent record to Present (Excused)
+      allow update: if isValidDocId(recordId)
+        && isTeacher()
         && resource.data.status == 'absent'
         && request.resource.data.status == 'present'
         && request.resource.data.excusedCorrection == true
@@ -289,7 +357,8 @@ service cloud.firestore {
     }
 
     match /attendanceCodes/{codeId} {
-      allow read: if isTeacher();
+      allow get: if isValidDocId(codeId) && isTeacher();
+      allow list: if isTeacher();
       allow write: if false;
     }
 
@@ -298,10 +367,15 @@ service cloud.firestore {
     }
 
     match /announcements/{announcementId} {
-      allow read: if isTeacher() || (
-        isApprovedStudent(request.auth.uid) && resource.data.published == true
+      allow get: if isValidDocId(announcementId) && (
+        isTeacher()
+        || (isCurrentUserApprovedStudent() && resource.data.published == true)
       );
-      allow create, update: if isTeacher()
+      allow list: if isTeacher() || (
+        isCurrentUserApprovedStudent() && resource.data.published == true
+      );
+      allow create, update: if isValidDocId(announcementId)
+        && isTeacher()
         && request.resource.data.title is string
         && request.resource.data.title.size() > 0
         && request.resource.data.title.size() <= 200
@@ -311,38 +385,47 @@ service cloud.firestore {
         && request.resource.data.published is bool
         && (!('pinned' in request.resource.data) || request.resource.data.pinned is bool)
         && (!('category' in request.resource.data) || request.resource.data.category in ['general', 'schedule', 'attendance', 'programme']);
-      allow delete: if isTeacher();
+      allow delete: if isValidDocId(announcementId) && isTeacher();
     }
 
     match /notifications/{notificationId} {
-      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create, delete: if isTeacher();
-      allow update: if isSignedIn()
+      allow get: if isValidDocId(notificationId) && isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, delete: if isValidDocId(notificationId) && isTeacher();
+      allow update: if isValidDocId(notificationId)
+        && isSignedIn()
         && resource.data.userId == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt'])
         && request.resource.data.read == true;
     }
 
     match /notificationPreferences/{uid} {
-      allow get: if isOwner(uid) || isTeacher();
+      allow get: if isValidDocId(uid) && (isOwner(uid) || isTeacher());
       allow list: if false;
-      allow create, update: if isOwner(uid)
+      allow create, update: if isValidDocId(uid)
+        && isOwner(uid)
         && request.resource.data.userId == uid
         && request.resource.data.essentialAccountAlerts == true
         && request.resource.data.announcements is bool
         && request.resource.data.classes is bool
         && request.resource.data.attendance is bool
-        && request.resource.data.pushEnabled is bool;
+        && request.resource.data.pushEnabled is bool
+        && (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64));
       allow delete: if false;
     }
 
     match /reports/{reportId} {
-      allow read, write: if isTeacher();
+      allow get: if isValidDocId(reportId) && isTeacher();
+      allow list: if isTeacher();
+      allow write: if isValidDocId(reportId) && isTeacher();
     }
 
     match /fcmTokens/{tokenId} {
-      allow read, delete: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create, update: if isSignedIn()
+      allow get: if isValidDocId(tokenId) && isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow delete: if isValidDocId(tokenId) && isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create, update: if isValidDocId(tokenId)
+        && isSignedIn()
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.token is string
         && request.resource.data.token.size() >= 10

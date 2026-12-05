@@ -703,7 +703,7 @@ export function TeacherAttendanceSection({
       {todayAndActiveClasses.length > 0 ? (
         <SectionCard
           title="Today's Classes & Active Attendance Sessions"
-          description={`Live attendance progress in ${PROGRAMME_TIMEZONE_LABEL}. Shared across all instructors.`}
+          description={`Live attendance monitoring in ${PROGRAMME_TIMEZONE_LABEL}.`}
         >
           <div className="space-y-3">
             {todayAndActiveClasses.map((cls) => {

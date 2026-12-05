@@ -1,17 +1,15 @@
-import { useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import {
   ArrowRight,
   FileSpreadsheet,
   GraduationCap,
   KeyRound,
-  LogOut,
   MapPin,
 } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
-import { AppLoadingScreen, WebdevMarkLoader } from '../components/ui/Loading';
+import { AppLoadingScreen } from '../components/ui/Loading';
 import { useAuth } from '../context/authContext';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
@@ -39,17 +37,14 @@ const ABOUT_CARDS = [
 ] as const;
 
 export function AboutPage() {
-  const navigate = useNavigate();
   const {
     user,
     role,
     loading: authLoading,
     loadingProgress,
-    signOutUser,
   } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
-  const [signingOut, setSigningOut] = useState(false);
 
   const isSignedIn = !authLoading && Boolean(user && role);
   const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
@@ -74,17 +69,6 @@ export function AboutPage() {
       ? undefined
       : { registrationClosedNotice: true };
 
-  const handleSignOut = async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    try {
-      await signOutUser();
-      navigate('/login', { replace: true });
-    } finally {
-      setSigningOut(false);
-    }
-  };
-
   return (
     <PublicLayout>
       <SeoHead
@@ -108,47 +92,20 @@ export function AboutPage() {
             </p>
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
-              {isSignedIn ? (
-                <>
-                  <Link
-                    to={dashboardPath}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-sm shadow-[#2563EB]/25 transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
-                  >
-                    <span>Open Dashboard</span>
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                  </Link>
-                  <button
-                    type="button"
-                    disabled={signingOut}
-                    onClick={() => void handleSignOut()}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-bold text-[#102A43] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#DC2626] hover:text-[#DC2626] disabled:pointer-events-none disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {signingOut ? (
-                      <WebdevMarkLoader size="xs" />
-                    ) : (
-                      <LogOut className="h-4 w-4" aria-hidden="true" />
-                    )}
-                    <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <Link
-                    to="/login"
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-sm shadow-[#2563EB]/25 transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
-                  >
-                    <span>Sign In</span>
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                  </Link>
-                  <Link
-                    to={registerTarget}
-                    state={registerState}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-bold text-[#102A43] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0"
-                  >
-                    Register
-                  </Link>
-                </>
-              )}
+              <Link
+                to="/login"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-sm shadow-[#2563EB]/25 transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+              >
+                <span>Sign In</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+              <Link
+                to={registerTarget}
+                state={registerState}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-bold text-[#102A43] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0"
+              >
+                Register
+              </Link>
               <ShareWebsiteButton path="/about" variant="outline" label="Share" />
             </div>
           </div>

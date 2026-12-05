@@ -148,7 +148,7 @@ export async function assertSiteNotInMaintenance(): Promise<void> {
     throw new HttpRouteError(
       503,
       'SITE_MAINTENANCE',
-      'The site is currently down for maintenance while instructors fix something. Please try again shortly.'
+      'Scheduled system maintenance is currently underway. Please try again shortly.'
     );
   }
 }
@@ -249,7 +249,7 @@ export async function handleSubmitRegistration(
       throw new HttpRouteError(
         503,
         'SITE_MAINTENANCE',
-        'The site is currently down for maintenance. Please try again later.'
+        'Scheduled system maintenance is currently underway. Please try again shortly.'
       );
     }
     if (settingsSnap.exists && settingsSnap.data()?.registrationOpen === false) {
@@ -761,7 +761,7 @@ export async function handleUpdateMaintenanceSetting(
     throw new HttpRouteError(
       403,
       'UNAUTHORIZED_TEACHER',
-      'Only authorized Teacher Admins can turn maintenance mode on or off.'
+      'Only authorized administrators may modify system maintenance settings.'
     );
   }
 

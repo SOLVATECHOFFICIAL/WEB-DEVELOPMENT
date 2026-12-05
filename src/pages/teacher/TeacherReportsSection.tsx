@@ -95,7 +95,7 @@ export function TeacherReportsSection({
   teacherCount = 1,
   loading,
 }: TeacherReportsSectionProps) {
-  const { user } = useAuth();
+  const { user, canManageTeachers } = useAuth();
   const { showToast } = useToast();
   const trustedNowMs = useTrustedNow();
 
@@ -786,8 +786,8 @@ export function TeacherReportsSection({
               setCurrentPage(1);
             }}
             options={[
-              { value: 'all', label: 'Institution-Wide (Admin)' },
-              { value: 'assigned', label: 'My Assigned Classes (Teacher)' },
+              { value: 'all', label: 'All Classes' },
+              { value: 'assigned', label: 'My Classes' },
             ]}
           />
           <Button
@@ -837,7 +837,11 @@ export function TeacherReportsSection({
         <StatCard
           label="Students (Approved / Registered)"
           value={`${report.overview.approvedStudents} / ${report.overview.totalRegisteredStudents}`}
-          helper={`${report.overview.totalTeachers} registered teacher${report.overview.totalTeachers === 1 ? '' : 's'}`}
+          helper={
+            canManageTeachers
+              ? `${report.overview.totalTeachers} registered instructor${report.overview.totalTeachers === 1 ? '' : 's'}`
+              : 'Active participant cohort'
+          }
           icon={<Users className="h-5 w-5" aria-hidden="true" />}
           loading={loading}
         />
@@ -1002,32 +1006,38 @@ export function TeacherReportsSection({
         </div>
 
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <FormSelect
-            label="Teacher / Instructor"
-            value={scope === 'assigned' && user?.uid ? user.uid : selectedTeacherUid}
-            disabled={scope === 'assigned'}
-            onChange={(e) => {
-              setSelectedTeacherUid(e.target.value);
-              setCurrentPage(1);
-            }}
-            options={
-              scope === 'assigned' && user?.uid
-                ? [
-                    {
-                      value: user.uid,
-                      label: `${user.displayName || user.email || 'You'} (Assigned Scope)`,
-                    },
-                  ]
-                : [
-                    { value: 'ALL', label: 'All Instructors' },
-                    ...report.filterOptions.teachers.map((t) => ({
-                      value: t.uid,
-                      label: t.label,
-                    })),
-                  ]
-            }
-          />
-          <div className="sm:col-span-1 lg:col-span-3 flex flex-col justify-end">
+          {canManageTeachers ? (
+            <FormSelect
+              label="Teacher / Instructor"
+              value={scope === 'assigned' && user?.uid ? user.uid : selectedTeacherUid}
+              disabled={scope === 'assigned'}
+              onChange={(e) => {
+                setSelectedTeacherUid(e.target.value);
+                setCurrentPage(1);
+              }}
+              options={
+                scope === 'assigned' && user?.uid
+                  ? [
+                      {
+                        value: user.uid,
+                        label: `${user.displayName || user.email || 'You'} (Assigned Scope)`,
+                      },
+                    ]
+                  : [
+                      { value: 'ALL', label: 'All Instructors' },
+                      ...report.filterOptions.teachers.map((t) => ({
+                        value: t.uid,
+                        label: t.label,
+                      })),
+                    ]
+              }
+            />
+          ) : null}
+          <div
+            className={`${
+              canManageTeachers ? 'sm:col-span-1 lg:col-span-3' : 'sm:col-span-2 lg:col-span-4'
+            } flex flex-col justify-end min-w-0`}
+          >
             <SearchInput
               value={searchTerm}
               onChange={(val) => {
@@ -1078,7 +1088,7 @@ export function TeacherReportsSection({
               },
               {
                 value: 'departments',
-                label: `Depts & Instructors`,
+                label: canManageTeachers ? 'Depts & Instructors' : 'Departments',
               },
               {
                 value: 'periods',
@@ -1178,7 +1188,7 @@ export function TeacherReportsSection({
               />
             </div>
 
-            {scope === 'all' ? (
+            {canManageTeachers && scope === 'all' ? (
               <div className="space-y-3">
                 <h3 className="font-display text-sm font-semibold text-[#102A43]">
                   Attendance by Instructor
