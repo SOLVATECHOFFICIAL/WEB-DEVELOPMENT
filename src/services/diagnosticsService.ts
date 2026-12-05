@@ -151,7 +151,23 @@ export async function collectSiteDiagnostics(): Promise<SiteDiagnosticsReport> {
     (field) => CLIENT_FIELD_TO_ENV[field]
   );
 
+  const isOnline =
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  const isLocalHost =
+    hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+
   const issues: DiagnosticIssue[] = [];
+
+  if (!isOnline) {
+    issues.push({
+      id: 'browser-offline',
+      area: 'runtime',
+      title: 'Browser reports no internet connection (offline)',
+      detail: 'navigator.onLine is false.',
+      action:
+        'Reconnect to the internet (this PWA loaded cached files offline), then click Re-check.',
+    });
+  }
 
   if (!clientStatus.configured || !isFirebaseReady) {
     issues.push({
@@ -177,6 +193,16 @@ export async function collectSiteDiagnostics(): Promise<SiteDiagnosticsReport> {
             detail: `[${error.code}] Failed to read applicationSettings/programme: ${error.message}`,
             action:
               'Deploy firestore.rules to your Firebase project so applicationSettings/programme allows public get, and verify user/teacher rules.',
+          });
+        } else if (error.code === 'unavailable') {
+          issues.push({
+            id: 'client-firestore-error',
+            area: 'firestore-rules',
+            title: 'Client Firestore connection failed',
+            detail: `[${error.code}] ${error.message}`,
+            action: isOnline
+              ? 'Check if a VPN, firewall, or adblocker is blocking firestore.googleapis.com, or confirm Cloud Firestore is created in your Firebase project.'
+              : 'Your browser is offline. Reconnect to the internet and click Re-check.',
           });
         } else {
           issues.push({
@@ -211,8 +237,9 @@ export async function collectSiteDiagnostics(): Promise<SiteDiagnosticsReport> {
         area: 'api',
         title: `Backend /api/diagnostics returned HTTP ${res.status}`,
         detail: parsed.error || 'Unable to parse /api/diagnostics response.',
-        action:
-          'Verify the Express server (server.ts) is running and /api/* routes are not returning index.html.',
+        action: isLocalHost
+          ? 'Verify the Express server (server.ts) is running and /api/* routes are not returning index.html.'
+          : `Check Netlify Functions logs for ${origin}/api/diagnostics and verify server environment variables.`,
       });
     }
   } catch (error) {
@@ -221,7 +248,11 @@ export async function collectSiteDiagnostics(): Promise<SiteDiagnosticsReport> {
       area: 'api',
       title: 'Backend API server is unreachable',
       detail: error instanceof Error ? error.message : String(error),
-      action: 'Ensure the Node/Express dev server is running on port 3000.',
+      action: isLocalHost
+        ? 'Ensure the Node/Express dev server is running on port 3000.'
+        : !isOnline
+          ? 'Your browser is offline. Reconnect to the internet and click Re-check.'
+          : `Unable to reach ${origin}/api/diagnostics. Check your internet connection, VPN/adblocker, or hard-refresh to clear an old Service Worker cache.`,
     });
   }
 

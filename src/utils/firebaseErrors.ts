@@ -75,6 +75,8 @@ export function getReadableAuthError(error: unknown): string {
         return `[${error.code}] Sign-in popup/storage is not supported in this browser/iframe environment. Open the app directly in a full browser tab.`;
       case 'auth/requires-recent-login':
         return `[${error.code}] Please sign in again to continue.`;
+      case 'auth/argument-error':
+        return `[${error.code}] Invalid Firebase Auth argument or missing popupRedirectResolver (${error.message}).`;
       case 'permission-denied':
         return `[permission-denied] Firestore Security Rules rejected this request: ${error.message}. Deploy firestore.rules or check user/teacher permissions.`;
       case 'failed-precondition':

@@ -123,6 +123,28 @@ export default defineConfig({
       },
     }),
   ],
+  resolve: {
+    dedupe: ['react', 'react-dom', 'react-router-dom'],
+  },
+  optimizeDeps: {
+    include: [
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-runtime',
+      'react/jsx-dev-runtime',
+      'react-router-dom',
+      'lucide-react',
+      'firebase/app',
+      'firebase/auth',
+      'firebase/database',
+      'firebase/firestore',
+      'firebase/messaging',
+      'jspdf',
+      'jspdf-autotable',
+      'write-excel-file/browser',
+    ],
+  },
   build: {
     rollupOptions: {
       output: {

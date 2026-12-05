@@ -1,5 +1,6 @@
 import {
   GoogleAuthProvider,
+  browserPopupRedirectResolver,
   deleteUser,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -631,7 +632,11 @@ export async function loginTeacherWithGoogle(): Promise<ResolvedAccountState> {
 
   teacherAuthFlowActive = true;
   try {
-    const credential = await signInWithPopup(firebaseAuth, provider);
+    const credential = await signInWithPopup(
+      firebaseAuth,
+      provider,
+      browserPopupRedirectResolver
+    );
     return await completeTeacherGoogleSignIn(credential.user);
   } finally {
     teacherAuthFlowActive = false;
@@ -661,7 +666,11 @@ export async function signupTeacherWithGoogle(): Promise<ResolvedAccountState> {
 
   teacherAuthFlowActive = true;
   try {
-    const credential = await signInWithPopup(firebaseAuth, provider);
+    const credential = await signInWithPopup(
+      firebaseAuth,
+      provider,
+      browserPopupRedirectResolver
+    );
     return await completeTeacherGoogleSignIn(credential.user);
   } finally {
     teacherAuthFlowActive = false;
