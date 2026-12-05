@@ -18,9 +18,27 @@ if (typeof document !== 'undefined') {
     passive: false,
   });
   document.addEventListener(
+    'touchstart',
+    (event: TouchEvent) => {
+      if (event.touches && event.touches.length > 1) {
+        event.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+  document.addEventListener(
     'touchmove',
     (event: TouchEvent) => {
       if (event.touches && event.touches.length > 1) {
+        event.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+  document.addEventListener(
+    'wheel',
+    (event: WheelEvent) => {
+      if (event.ctrlKey) {
         event.preventDefault();
       }
     },

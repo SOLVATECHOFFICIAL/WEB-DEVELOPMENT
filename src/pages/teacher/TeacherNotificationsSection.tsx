@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowUpRight, Bell, CheckCheck } from 'lucide-react';
 import { PushNotificationSettingsCard } from '../../components/notifications/PushNotificationSettingsCard';
+import { AppearanceSettingsCard } from '../../components/theme/ThemeControls';
 import {
   Button,
   Card,
@@ -153,7 +154,10 @@ export function TeacherNotificationsSection({
       </div>
 
       {tab === 'preferences' ? (
-        <PushNotificationSettingsCard roleLabel="Teacher Admin" />
+        <div className="space-y-6">
+          <PushNotificationSettingsCard roleLabel="Teacher Admin" />
+          <AppearanceSettingsCard />
+        </div>
       ) : (
         <>
           <PushNotificationSettingsCard roleLabel="Teacher Admin" compact />

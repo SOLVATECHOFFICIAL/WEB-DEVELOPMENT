@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <title>WEBDEV - Smart Attendance Management System</title>
     <meta
@@ -81,9 +81,11 @@
         margin: 0;
         padding: 0;
         width: 100%;
+        max-width: 100vw;
         min-height: 100dvh;
         overflow-x: clip;
-        touch-action: manipulation;
+        overscroll-behavior-x: none;
+        touch-action: pan-x pan-y;
         -webkit-text-size-adjust: 100%;
         text-size-adjust: 100%;
       }

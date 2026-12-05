@@ -15,7 +15,7 @@ export function ScreenBorderFrame() {
   return (
     <div
       aria-hidden="true"
-      className="webdev-screen-border-frame pointer-events-none fixed inset-0 z-[9999]"
+      className="webdev-screen-border-frame pointer-events-none fixed inset-0 z-[99999]"
     >
       <div className="webdev-screen-border-ring" />
       <div className="webdev-screen-border-sweep" />

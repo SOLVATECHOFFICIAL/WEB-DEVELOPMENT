@@ -21,6 +21,7 @@ import {
   getClassLifecyclePermissions,
   getLagosNow,
 } from '../../../shared/classSchedule';
+import { ClassAttendanceQuickModal } from '../../components/attendance/ClassAttendanceQuickModal';
 import { OnlineAttendanceCodesModal } from '../../components/attendance/OnlineAttendanceCodesModal';
 import {
   AlertBanner,
@@ -92,7 +93,9 @@ export function TeacherAttendanceSection({
   const [statusFilter, setStatusFilter] = useState<AttendanceFilter>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Online code manager modal
+  // Quick class attendance popup & online code manager modal
+  const [quickRecordsClass, setQuickRecordsClass] =
+    useState<ClassRecord | null>(null);
   const [codesModalClass, setCodesModalClass] = useState<ClassRecord | null>(
     null
   );
@@ -582,10 +585,7 @@ export function TeacherAttendanceSection({
             <Button
               size="sm"
               variant="outline"
-              onClick={() => {
-                handleClassChange(row.classItem.id);
-                setViewTab('records');
-              }}
+              onClick={() => setQuickRecordsClass(row.classItem)}
             >
               <span>Records</span>
             </Button>
@@ -793,10 +793,7 @@ export function TeacherAttendanceSection({
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => {
-                          handleClassChange(cls.id);
-                          setViewTab('records');
-                        }}
+                        onClick={() => setQuickRecordsClass(cls)}
                         className="border-white/50 bg-white/95 text-[#102A43] hover:bg-white shadow-xs"
                       >
                         <span>View Records</span>
@@ -1068,6 +1065,14 @@ export function TeacherAttendanceSection({
         onClose={() => setCodesModalClass(null)}
         classItem={codesModalClass}
         codes={attendanceCodes}
+      />
+
+      <ClassAttendanceQuickModal
+        open={Boolean(quickRecordsClass)}
+        classItem={quickRecordsClass}
+        attendance={attendance}
+        profiles={profiles}
+        onClose={() => setQuickRecordsClass(null)}
       />
     </div>
   );

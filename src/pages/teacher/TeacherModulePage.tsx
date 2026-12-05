@@ -358,6 +358,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
               classes={classes}
               attendance={attendance}
               attendanceCodes={attendanceCodes}
+              profiles={profiles}
               settings={settings}
               loading={false}
             />

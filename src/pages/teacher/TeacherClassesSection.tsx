@@ -1,5 +1,4 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
 import {
   Calendar,
   CalendarClock,
@@ -31,6 +30,7 @@ import {
   validateClassSchedule,
   type EffectiveClassStatus,
 } from '../../../shared/classSchedule';
+import { ClassAttendanceQuickModal } from '../../components/attendance/ClassAttendanceQuickModal';
 import { OnlineAttendanceCodesModal } from '../../components/attendance/OnlineAttendanceCodesModal';
 import { OpenStreetMapPreview } from '../../components/maps/OpenStreetMapPreview';
 import {
@@ -62,6 +62,7 @@ import type {
   AttendanceRecord,
   ClassRecord,
   OnlineAttendanceCodeRecord,
+  StudentProfile,
 } from '../../types/programme';
 import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
@@ -70,6 +71,7 @@ interface TeacherClassesSectionProps {
   classes: ClassRecord[];
   attendance: AttendanceRecord[];
   attendanceCodes?: OnlineAttendanceCodeRecord[];
+  profiles?: StudentProfile[];
   settings: ApplicationSettings | null;
   loading: boolean;
 }
@@ -174,6 +176,7 @@ export function TeacherClassesSection({
   classes,
   attendance,
   attendanceCodes = [],
+  profiles = [],
   settings,
   loading,
 }: TeacherClassesSectionProps) {
@@ -186,8 +189,10 @@ export function TeacherClassesSection({
     () => new Set()
   );
 
-  // Class details & online code modals
+  // Class details, quick attendance & online code modals
   const [detailsClass, setDetailsClass] = useState<ClassRecord | null>(null);
+  const [attendanceModalClass, setAttendanceModalClass] =
+    useState<ClassRecord | null>(null);
   const [codesModalClass, setCodesModalClass] = useState<ClassRecord | null>(
     null
   );
@@ -805,13 +810,14 @@ export function TeacherClassesSection({
                     ? `${counts.present} present · ${counts.absent} absent`
                     : 'No records'}
                 </span>
-                <Link
-                  to={`/teacher/attendance?classId=${encodeURIComponent(row.id)}`}
-                  className="inline-flex items-center gap-1 rounded bg-white/20 px-1.5 py-0.5 text-[11px] font-semibold text-white hover:bg-white/30"
+                <button
+                  type="button"
+                  onClick={() => setAttendanceModalClass(row)}
+                  className="inline-flex items-center gap-1 rounded bg-white/20 px-1.5 py-0.5 text-[11px] font-semibold text-white hover:bg-white/30 cursor-pointer"
                 >
                   <CheckSquare className="h-3 w-3" aria-hidden="true" />
                   <span>View</span>
-                </Link>
+                </button>
               </dd>
             </div>
           </dl>
@@ -1302,13 +1308,18 @@ export function TeacherClassesSection({
             );
             return (
               <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                <Link
-                  to={`/teacher/attendance?classId=${encodeURIComponent(detailsClass.id)}`}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const target = detailsClass;
+                    setDetailsClass(null);
+                    setAttendanceModalClass(target);
+                  }}
                 >
                   <CheckSquare className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
                   <span>Attendance Records</span>
-                </Link>
+                </Button>
                 <div className="flex flex-wrap items-center gap-2">
                   {(detailsClass.attendanceType === 'online' ||
                     detailsClass.deliveryMode === 'virtual') &&
@@ -2177,6 +2188,14 @@ export function TeacherClassesSection({
         onClose={() => setCodesModalClass(null)}
         classItem={codesModalClass}
         codes={attendanceCodes}
+      />
+
+      <ClassAttendanceQuickModal
+        open={Boolean(attendanceModalClass)}
+        classItem={attendanceModalClass}
+        attendance={attendance}
+        profiles={profiles}
+        onClose={() => setAttendanceModalClass(null)}
       />
     </div>
   );
