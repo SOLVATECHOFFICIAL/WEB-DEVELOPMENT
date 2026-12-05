@@ -22,7 +22,7 @@
     "eslint-plugin-react-refresh": "^0.5.8",
     "express": "^4.21.2",
     "firebase": "^13.4.0",
-    "firebase-admin": "^14.5.1",
+    "firebase-admin": "13.7.0",
     "globals": "^17.15.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
