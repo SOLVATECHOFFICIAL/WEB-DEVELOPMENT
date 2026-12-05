@@ -7,6 +7,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import {
+  MAX_STUDENT_GPS_ACCURACY_METERS,
   calculateDistanceMeters,
   getAttendanceWindowState,
   isValidOnlineCodeFormat,
@@ -67,18 +68,23 @@ function StudentCheckInContent({
   const [codeInput, setCodeInput] = useState('');
 
   const watchRef = useRef<number | null>(null);
+  const liveGpsRef = useRef(liveGps);
+
+  useEffect(() => {
+    liveGpsRef.current = liveGps;
+  }, [liveGps]);
 
   // Trigger an initial strong GPS refresh on opening preview if no recent GPS reading exists yet
   useEffect(() => {
     if (isOnline || !hasCoordinates) return;
-    if (!liveGps || Date.now() - liveGps.timestamp > 10_000) {
+    if (!liveGpsRef.current || Date.now() - liveGpsRef.current.timestamp > 10_000) {
       void refresh();
     }
     // Only trigger when preview opens for this class
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [classItem.id, isOnline, hasCoordinates]);
 
-  // Keep live dot updating smoothly on the map while Preview is open
+  // Keep live dot updating smoothly on the map while Preview is open (never restart watchPosition on each reading)
   useEffect(() => {
     if (
       isOnline ||
@@ -96,12 +102,13 @@ function StudentCheckInContent({
           Number.isFinite(pos.coords.accuracy) &&
           pos.coords.accuracy > 0
             ? pos.coords.accuracy
-            : 150;
+            : 250;
 
+        const current = liveGpsRef.current;
         if (
-          liveGps &&
-          Date.now() - liveGps.timestamp < 12_000 &&
-          liveGps.accuracy <= 40 &&
+          current &&
+          Date.now() - current.timestamp < 12_000 &&
+          current.accuracy <= 40 &&
           accuracy > 100
         ) {
           return;
@@ -119,7 +126,7 @@ function StudentCheckInContent({
       {
         enableHighAccuracy: true,
         maximumAge: 0,
-        timeout: 10_000,
+        timeout: 15_000,
       }
     );
 
@@ -129,7 +136,7 @@ function StudentCheckInContent({
         watchRef.current = null;
       }
     };
-  }, [isOnline, hasCoordinates, liveGps]);
+  }, [isOnline, hasCoordinates]);
 
   const zoneStatus = getClassZoneStatus(classItem, liveGps);
   const movementDeltaMeters =
@@ -375,7 +382,14 @@ function StudentCheckInContent({
           </Button>
         </div>
 
-        {gpsError ? <AlertBanner tone="warning" message={gpsError} /> : null}
+        {gpsError && !zoneStatus.hasGps ? (
+          <AlertBanner tone="warning" message={gpsError} />
+        ) : zoneStatus.hasGps && !zoneStatus.isAccurate ? (
+          <AlertBanner
+            tone="warning"
+            message={`GPS signal is ±${zoneStatus.accuracyMeters} m (coarse Wi-Fi/network estimate; needs ≤ ${MAX_STUDENT_GPS_ACCURACY_METERS} m GPS lock). Turn on phone GPS outdoors or near a window and tap Refresh My Location.`}
+          />
+        ) : null}
 
         {hasCoordinates ? (
           <div className="overflow-hidden rounded-xl border border-[#CBD5E1]">

@@ -5,9 +5,9 @@ import {
 } from './classSchedule.js';
 
 export const DEFAULT_PHYSICAL_RADIUS_METERS = DEFAULT_ATTENDANCE_RADIUS_METERS;
-export const MAX_STUDENT_GPS_ACCURACY_METERS = 65;
+export const MAX_STUDENT_GPS_ACCURACY_METERS = 90;
 export const IDEAL_GPS_ACCURACY_METERS = 30;
-export const MAX_GPS_READING_AGE_MS = 20_000;
+export const MAX_GPS_READING_AGE_MS = 30_000;
 
 export interface GpsReadingSample {
   latitude: number;

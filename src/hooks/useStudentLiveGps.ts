@@ -84,7 +84,7 @@ export function formatGeolocationError(err: unknown): Error {
  * and computes an inverse-variance weighted fix.
  */
 export function captureStrictStudentGps(
-  durationMs = 2800
+  durationMs = 6500
 ): Promise<AggregatedGpsSample> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -96,6 +96,7 @@ export function captureStrictStudentGps(
       return;
     }
 
+    const startedAt = Date.now();
     const samples: GpsReadingSample[] = [];
     let lastError: GeolocationPositionError | null = null;
     let watchId: number | null = null;
@@ -115,7 +116,7 @@ export function captureStrictStudentGps(
           lastError
             ? formatGeolocationError(lastError)
             : new Error(
-                'No GPS fix received. Turn on GPS / High Accuracy and move near a window.'
+                'No GPS fix received yet. Turn on Location / GPS and tap Refresh.'
               )
         );
         return;
@@ -123,30 +124,55 @@ export function captureStrictStudentGps(
       resolve(aggregated);
     };
 
+    const recordPosition = (pos: GeolocationPosition) => {
+      if (settled) return;
+      const accuracy =
+        typeof pos.coords.accuracy === 'number' &&
+        Number.isFinite(pos.coords.accuracy) &&
+        pos.coords.accuracy > 0
+          ? pos.coords.accuracy
+          : 250;
+
+      samples.push({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy,
+        timestamp: Date.now(),
+      });
+
+      const elapsed = Date.now() - startedAt;
+      const verySharp = samples.filter((s) => s.accuracy <= 20).length;
+      const solid = samples.filter((s) => s.accuracy <= 35).length;
+      const usable = samples.filter(
+        (s) => s.accuracy <= MAX_STUDENT_GPS_ACCURACY_METERS
+      ).length;
+
+      if (
+        verySharp >= 2 ||
+        (verySharp >= 1 && elapsed >= 900) ||
+        solid >= 3 ||
+        (usable >= 1 && elapsed >= 3000)
+      ) {
+        finish();
+      }
+    };
+
     const timer = window.setTimeout(finish, durationMs);
 
-    watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const accuracy =
-          typeof pos.coords.accuracy === 'number' &&
-          Number.isFinite(pos.coords.accuracy) &&
-          pos.coords.accuracy > 0
-            ? pos.coords.accuracy
-            : 150;
-
-        samples.push({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          accuracy,
-          timestamp: Date.now(),
-        });
-
-        const verySharp = samples.filter((s) => s.accuracy <= 15).length;
-        const solid = samples.filter((s) => s.accuracy <= 25).length;
-        if (verySharp >= 2 || solid >= 3) {
-          finish();
-        }
+    navigator.geolocation.getCurrentPosition(
+      recordPosition,
+      (err) => {
+        lastError = err;
       },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 5_000,
+        timeout: Math.max(4_000, durationMs - 500),
+      }
+    );
+
+    watchId = navigator.geolocation.watchPosition(
+      recordPosition,
       (err) => {
         lastError = err;
         if (err.code === err.PERMISSION_DENIED) {
@@ -156,7 +182,7 @@ export function captureStrictStudentGps(
       {
         enableHighAccuracy: true,
         maximumAge: 0,
-        timeout: durationMs + 3000,
+        timeout: durationMs + 3_000,
       }
     );
   });
@@ -172,12 +198,13 @@ export function pushSharedGpsReading(sample: AggregatedGpsSample) {
 }
 
 export async function refreshSharedStudentGps(
-  durationMs = 2800
+  durationMs = 6500
 ): Promise<AggregatedGpsSample | null> {
   if (activeCapturePromise) {
     return activeCapturePromise;
   }
 
+  const refreshStartedAt = Date.now();
   setSharedState((prev) => ({
     ...prev,
     refreshing: true,
@@ -190,6 +217,11 @@ export async function refreshSharedStudentGps(
       return sample;
     })
     .catch((err) => {
+      const currentLive = sharedState.liveGps;
+      // If background watchPosition already pushed a newer fix during capture, keep it instead of showing a timeout error.
+      if (currentLive && currentLive.timestamp >= refreshStartedAt) {
+        return currentLive;
+      }
       setSharedState((prev) => ({
         ...prev,
         gpsError: getReadableAuthError(err),

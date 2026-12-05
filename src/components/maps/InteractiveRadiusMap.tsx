@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Layers } from 'lucide-react';
-import { calculateDistanceMeters } from '../../../shared/attendance';
+import {
+  MAX_STUDENT_GPS_ACCURACY_METERS,
+  calculateDistanceMeters,
+} from '../../../shared/attendance';
 import { DEFAULT_ATTENDANCE_RADIUS_METERS } from '../../../shared/classSchedule';
 
 export interface MapSecondaryPoint {
@@ -78,9 +81,19 @@ function createTargetPinIcon(
   });
 }
 
-function createSecondaryPinIcon(insideZone: boolean): L.DivIcon {
-  const color = insideZone ? '#16A34A' : '#DC2626';
-  const halo = insideZone ? 'rgba(22,163,74,0.25)' : 'rgba(220,38,38,0.25)';
+function createSecondaryPinIcon(state: 'inside' | 'outside' | 'coarse'): L.DivIcon {
+  const color =
+    state === 'inside'
+      ? '#16A34A'
+      : state === 'coarse'
+        ? '#D97706'
+        : '#DC2626';
+  const halo =
+    state === 'inside'
+      ? 'rgba(22,163,74,0.25)'
+      : state === 'coarse'
+        ? 'rgba(217,119,6,0.25)'
+        : 'rgba(220,38,38,0.25)';
   return L.divIcon({
     className: 'webdev-map-secondary-pin',
     iconSize: [26, 26],
@@ -113,13 +126,19 @@ function createSecondaryPinIcon(insideZone: boolean): L.DivIcon {
   });
 }
 
-function createPillLabelIcon(text: string, tone: 'blue' | 'green' | 'red'): L.DivIcon {
+function createPillLabelIcon(text: string, tone: 'blue' | 'green' | 'red' | 'amber'): L.DivIcon {
   const bg =
-    tone === 'green' ? '#16A34A' : tone === 'red' ? '#DC2626' : '#102A43';
+    tone === 'green'
+      ? '#16A34A'
+      : tone === 'red'
+        ? '#DC2626'
+        : tone === 'amber'
+          ? '#D97706'
+          : '#102A43';
   return L.divIcon({
     className: 'webdev-map-distance-pill',
-    iconSize: [112, 22],
-    iconAnchor: [56, 11],
+    iconSize: [124, 22],
+    iconAnchor: [62, 11],
     html: `<div style="
       display:inline-flex;
       align-items:center;
@@ -282,12 +301,24 @@ export function InteractiveRadiusMap({
           secPoint.longitude
         );
         const dist = Math.round(rawDist);
-        const isInside = dist <= currentRadius;
+        const hasCoarseGps =
+          typeof secPoint.accuracyMeters === 'number' &&
+          Number.isFinite(secPoint.accuracyMeters) &&
+          secPoint.accuracyMeters > MAX_STUDENT_GPS_ACCURACY_METERS;
+        const isInside = !hasCoarseGps && dist <= currentRadius;
         const metersOutside = Math.max(0, dist - currentRadius);
-        const lineColor = isInside ? '#16A34A' : '#DC2626';
+        const lineColor = isInside
+          ? '#16A34A'
+          : hasCoarseGps
+            ? '#D97706'
+            : '#DC2626';
 
         secMarker.setLatLng([secPoint.latitude, secPoint.longitude]);
-        secMarker.setIcon(createSecondaryPinIcon(isInside));
+        secMarker.setIcon(
+          createSecondaryPinIcon(
+            isInside ? 'inside' : hasCoarseGps ? 'coarse' : 'outside'
+          )
+        );
         if (!map.hasLayer(secMarker)) secMarker.addTo(map);
 
         if (
@@ -303,7 +334,7 @@ export function InteractiveRadiusMap({
           map.removeLayer(secAcc);
         }
 
-        if (!isInside && rawDist > 0) {
+        if (dist > currentRadius && rawDist > 0) {
           const fractionToCircleEdge = Math.min(1, currentRadius / rawDist);
           const edgeLat =
             centerLat + (secPoint.latitude - centerLat) * fractionToCircleEdge;
@@ -315,7 +346,7 @@ export function InteractiveRadiusMap({
             [secPoint.latitude, secPoint.longitude],
             [edgeLat, edgeLng],
           ]);
-          distLine.setStyle({ color: '#DC2626', weight: 3.5 });
+          distLine.setStyle({ color: lineColor, weight: 3.5 });
           if (!map.hasLayer(distLine)) distLine.addTo(map);
 
           innerGuide.setLatLngs([
@@ -333,7 +364,10 @@ export function InteractiveRadiusMap({
           ];
           distLabel.setLatLng(outsideMid);
           distLabel.setIcon(
-            createPillLabelIcon(`${metersOutside} m outside`, 'red')
+            createPillLabelIcon(
+              `${metersOutside} m outside`,
+              hasCoarseGps ? 'amber' : 'red'
+            )
           );
           if (!map.hasLayer(distLabel)) distLabel.addTo(map);
         } else {
@@ -344,7 +378,7 @@ export function InteractiveRadiusMap({
             [centerLat, centerLng],
             [secPoint.latitude, secPoint.longitude],
           ]);
-          distLine.setStyle({ color: '#16A34A', weight: 3 });
+          distLine.setStyle({ color: lineColor, weight: 3 });
           if (!map.hasLayer(distLine)) distLine.addTo(map);
 
           const lineMid: [number, number] = [
@@ -353,7 +387,12 @@ export function InteractiveRadiusMap({
           ];
           distLabel.setLatLng(lineMid);
           distLabel.setIcon(
-            createPillLabelIcon(`Inside (${dist} m)`, 'green')
+            createPillLabelIcon(
+              hasCoarseGps
+                ? `Weak GPS (±${Math.round(secPoint.accuracyMeters!)} m)`
+                : `Inside (${dist} m)`,
+              hasCoarseGps ? 'amber' : 'green'
+            )
           );
           if (!map.hasLayer(distLabel)) distLabel.addTo(map);
         }
@@ -449,7 +488,7 @@ export function InteractiveRadiusMap({
     });
 
     const secondaryMarker = L.marker([latitude, longitude], {
-      icon: createSecondaryPinIcon(true),
+      icon: createSecondaryPinIcon('inside'),
       interactive: false,
     });
     const secondaryAccuracy = L.circle([latitude, longitude], {
@@ -712,19 +751,30 @@ export function InteractiveRadiusMap({
           <span>{baseLayer === 'street' ? 'Satellite' : 'Street Map'}</span>
         </button>
 
-        {measuredDistanceMeters !== null ? (
-          <span
-            className={`rounded-md px-2 py-0.5 text-[10px] font-bold text-white shadow-xs tabular-nums ${
-              measuredDistanceMeters <= radiusMeters
-                ? 'bg-[#16A34A]'
-                : 'bg-[#DC2626]'
-            }`}
-          >
-            {measuredDistanceMeters <= radiusMeters
+        {measuredDistanceMeters !== null ? (() => {
+          const hasCoarseGps =
+            typeof secondaryPoint?.accuracyMeters === 'number' &&
+            Number.isFinite(secondaryPoint.accuracyMeters) &&
+            secondaryPoint.accuracyMeters > MAX_STUDENT_GPS_ACCURACY_METERS;
+          const badgeTone = hasCoarseGps
+            ? 'bg-[#D97706]'
+            : measuredDistanceMeters <= radiusMeters
+              ? 'bg-[#16A34A]'
+              : 'bg-[#DC2626]';
+          const badgeLabel = hasCoarseGps
+            ? `Weak GPS ±${Math.round(secondaryPoint!.accuracyMeters!)} m (~${measuredDistanceMeters} / ${radiusMeters} m)`
+            : measuredDistanceMeters <= radiusMeters
               ? `Inside circle (${measuredDistanceMeters} / ${radiusMeters} m)`
-              : `${measuredDistanceMeters - radiusMeters} m outside (${measuredDistanceMeters} / ${radiusMeters} m)`}
-          </span>
-        ) : null}
+              : `${measuredDistanceMeters - radiusMeters} m outside (${measuredDistanceMeters} / ${radiusMeters} m)`;
+
+          return (
+            <span
+              className={`rounded-md px-2 py-0.5 text-[10px] font-bold text-white shadow-xs tabular-nums ${badgeTone}`}
+            >
+              {badgeLabel}
+            </span>
+          );
+        })() : null}
       </div>
     </div>
   );
