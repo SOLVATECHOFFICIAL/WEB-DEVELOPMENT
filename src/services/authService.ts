@@ -457,6 +457,53 @@ async function syncStudentVerificationState(
 export async function resolveAccountState(
   firebaseUser: User
 ): Promise<ResolvedAccountState> {
+  try {
+    const idToken = await firebaseUser.getIdToken();
+    const response = await fetch('/api/auth/session', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      cache: 'no-store',
+    });
+
+    const parsed = await parseApiResponse<{
+      role?: 'TEACHER_ADMIN' | 'STUDENT' | 'NONE';
+      canManageTeachers?: boolean;
+      studentStatus?: string | null;
+      studentId?: string | null;
+      statusReason?: string | null;
+    }>(response);
+
+    if (parsed.ok && parsed.data) {
+      if (parsed.data.role === 'TEACHER_ADMIN') {
+        return {
+          role: 'TEACHER_ADMIN',
+          canManageTeachers: parsed.data.canManageTeachers === true,
+          studentStatus: null,
+        };
+      }
+
+      const fallbackStatus: StudentAccountStatus = firebaseUser.emailVerified
+        ? 'AWAITING_APPROVAL'
+        : 'EMAIL_VERIFICATION_PENDING';
+      const resolvedStatus =
+        parsed.data.studentStatus && parsed.data.studentStatus !== 'NONE'
+          ? (parsed.data.studentStatus as StudentAccountStatus)
+          : fallbackStatus;
+
+      return {
+        role: 'STUDENT',
+        canManageTeachers: false,
+        studentStatus: resolvedStatus,
+        studentId: parsed.data.studentId || undefined,
+        statusReason: parsed.data.statusReason || undefined,
+      };
+    }
+  } catch {
+    // Fall back to direct verification below
+  }
+
   const teacherAuth = await verifyTeacherAuthorization(firebaseUser);
   if (teacherAuth.authorized) {
     return {
@@ -489,25 +536,7 @@ export async function loginStudentWithEmail(
     password
   );
 
-  const teacherAuth = await verifyTeacherAuthorization(credential.user);
-  if (teacherAuth.authorized) {
-    return {
-      role: 'TEACHER_ADMIN',
-      canManageTeachers: teacherAuth.canManageTeachers,
-      studentStatus: null,
-    };
-  }
-
-  const { studentStatus, studentId, statusReason } =
-    await syncStudentVerificationState(credential.user);
-
-  return {
-    role: 'STUDENT',
-    canManageTeachers: false,
-    studentStatus,
-    studentId,
-    statusReason,
-  };
+  return resolveAccountState(credential.user);
 }
 
 export const loginWithEmailPassword = loginStudentWithEmail;

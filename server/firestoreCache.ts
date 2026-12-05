@@ -19,31 +19,77 @@ export interface CachedFcmTokenDoc {
   token: string;
 }
 
-const CLASSES_TTL_MS = 2 * 60_000;
-const ANNOUNCEMENTS_TTL_MS = 2 * 60_000;
-const AUDIT_LOGS_TTL_MS = 60_000;
-const USER_NOTIFICATIONS_TTL_MS = 2 * 60_000;
-const FCM_TOKENS_TTL_MS = 5 * 60_000;
-const STUDENTS_TTL_MS = 3 * 60_000;
-const TEACHERS_TTL_MS = 10 * 60_000;
-const SETTINGS_TTL_MS = 60_000;
-const PREFS_TTL_MS = 5 * 60_000;
+const CLASSES_TTL_MS = 5 * 60_000;
+const ANNOUNCEMENTS_TTL_MS = 5 * 60_000;
+const AUDIT_LOGS_TTL_MS = 2 * 60_000;
+const USER_NOTIFICATIONS_TTL_MS = 3 * 60_000;
+const FCM_TOKENS_TTL_MS = 10 * 60_000;
+const STUDENTS_TTL_MS = 15 * 60_000;
+const STUDENT_UID_TTL_MS = 5 * 60_000;
+const TEACHERS_TTL_MS = 15 * 60_000;
+const AUTHORIZED_TEACHERS_TTL_MS = 15 * 60_000;
+const SETTINGS_TTL_MS = 10 * 60_000;
+const ATTENDANCE_TTL_MS = 10 * 60_000;
+const STUDENT_ATTENDANCE_TTL_MS = 5 * 60_000;
+const ATTENDANCE_CODES_TTL_MS = 10 * 60_000;
+const PREFS_TTL_MS = 10 * 60_000;
 const RTDB_MIRROR_MAX_AGE_MS = 15 * 60_000;
+const FORCE_REFRESH_MIN_AGE_MS = 3_000;
 
 let classesCache: { items: Array<CachedDoc>; fetchedAt: number } | null = null;
+let classesInFlight: Promise<Array<CachedDoc>> | null = null;
+
 let announcementsCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
   null;
+let announcementsInFlight: Promise<Array<CachedDoc>> | null = null;
+
 let auditLogsCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
   null;
-let approvedStudentsCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
+let auditLogsInFlight: Promise<Array<CachedDoc>> | null = null;
+
+let allStudentsCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
   null;
-let activeTeachersCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
+let allStudentsInFlight: Promise<Array<CachedDoc>> | null = null;
+
+const studentProfileByUidCache = new Map<
+  string,
+  { exists: boolean; data: Record<string, unknown> | undefined; fetchedAt: number }
+>();
+
+let allTeachersCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
   null;
+let allTeachersInFlight: Promise<Array<CachedDoc>> | null = null;
+
+let authorizedTeachersCache: {
+  items: Array<CachedDoc>;
+  fetchedAt: number;
+} | null = null;
+let authorizedTeachersInFlight: Promise<Array<CachedDoc>> | null = null;
+
 let programmeSettingsCache: {
   exists: boolean;
   data: Record<string, unknown> | undefined;
   fetchedAt: number;
 } | null = null;
+let programmeSettingsInFlight: Promise<{
+  exists: boolean;
+  data: Record<string, unknown> | undefined;
+}> | null = null;
+
+let allAttendanceCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
+  null;
+let allAttendanceInFlight: Promise<Array<CachedDoc>> | null = null;
+
+const studentAttendanceCache = new Map<
+  string,
+  { items: Array<CachedDoc>; fetchedAt: number }
+>();
+
+let attendanceCodesCache: {
+  items: Array<CachedDoc>;
+  fetchedAt: number;
+} | null = null;
+let attendanceCodesInFlight: Promise<Array<CachedDoc>> | null = null;
 
 const userPrefsCache = new Map<
   string,
@@ -63,8 +109,49 @@ const userFcmTokensCache = new Map<
 const sentReminderKeys = new Set<string>();
 const MAX_SENT_KEYS = 2500;
 
+const reportCacheInvalidators = new Set<() => void>();
+
+export function registerReportCacheInvalidator(fn: () => void): void {
+  reportCacheInvalidators.add(fn);
+}
+
+export function invalidateServerReportCache(): void {
+  for (const fn of reportCacheInvalidators) {
+    try {
+      fn();
+    } catch {
+      // Ignore invalidation callback errors
+    }
+  }
+}
+
+export function signalLiveDashboardField(
+  rtdb: Database | null | undefined,
+  fields: Record<string, unknown>
+): void {
+  if (!rtdb) return;
+  void rtdb
+    .ref('liveDashboard')
+    .update(fields)
+    .catch(() => undefined);
+}
+
+function isCacheValid(
+  fetchedAt: number,
+  ttlMs: number,
+  forceRefresh: boolean,
+  now = Date.now()
+): boolean {
+  const age = now - fetchedAt;
+  if (forceRefresh) {
+    return age < FORCE_REFRESH_MIN_AGE_MS;
+  }
+  return age < ttlMs;
+}
+
 export function invalidateClassesCache(): void {
   classesCache = null;
+  invalidateServerReportCache();
 }
 
 export function invalidateAnnouncementsCache(): void {
@@ -75,16 +162,45 @@ export function invalidateAuditLogsCache(): void {
   auditLogsCache = null;
 }
 
+export function invalidateStudentProfilesCache(uid?: string): void {
+  allStudentsCache = null;
+  if (uid) {
+    studentProfileByUidCache.delete(uid);
+  } else {
+    studentProfileByUidCache.clear();
+  }
+  invalidateServerReportCache();
+}
+
 export function invalidateApprovedStudentsCache(): void {
-  approvedStudentsCache = null;
+  invalidateStudentProfilesCache();
 }
 
 export function invalidateActiveTeachersCache(): void {
-  activeTeachersCache = null;
+  allTeachersCache = null;
+  invalidateServerReportCache();
+}
+
+export function invalidateAuthorizedTeachersCache(): void {
+  authorizedTeachersCache = null;
 }
 
 export function invalidateProgrammeSettingsCache(): void {
   programmeSettingsCache = null;
+}
+
+export function invalidateAttendanceCache(uid?: string): void {
+  allAttendanceCache = null;
+  if (uid) {
+    studentAttendanceCache.delete(uid);
+  } else {
+    studentAttendanceCache.clear();
+  }
+  invalidateServerReportCache();
+}
+
+export function invalidateAttendanceCodesCache(): void {
+  attendanceCodesCache = null;
 }
 
 export function invalidateUserPrefsCache(uid?: string): void {
@@ -196,29 +312,38 @@ export async function getCachedClasses(
 ): Promise<Array<CachedDoc>> {
   const now = Date.now();
   if (
-    !forceRefresh &&
     classesCache &&
-    now - classesCache.fetchedAt < CLASSES_TTL_MS
+    isCacheValid(classesCache.fetchedAt, CLASSES_TTL_MS, forceRefresh, now)
   ) {
     return classesCache.items;
   }
 
-  if (!forceRefresh && supporterRtdb) {
-    const mirrored = await readGlobalRtdbMirror(supporterRtdb, 'classes');
-    if (mirrored) {
-      classesCache = { items: mirrored, fetchedAt: now };
-      return mirrored;
-    }
+  if (classesInFlight) {
+    return classesInFlight;
   }
 
-  const snap = await db.collection('classes').get();
-  const items = snap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    data: docSnap.data() as Record<string, unknown>,
-  }));
-  classesCache = { items, fetchedAt: now };
-  writeGlobalRtdbMirror(supporterRtdb, 'classes', items);
-  return items;
+  classesInFlight = (async () => {
+    if (!forceRefresh && supporterRtdb) {
+      const mirrored = await readGlobalRtdbMirror(supporterRtdb, 'classes');
+      if (mirrored) {
+        classesCache = { items: mirrored, fetchedAt: Date.now() };
+        return mirrored;
+      }
+    }
+
+    const snap = await db.collection('classes').get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    classesCache = { items, fetchedAt: Date.now() };
+    writeGlobalRtdbMirror(supporterRtdb, 'classes', items);
+    return items;
+  })().finally(() => {
+    classesInFlight = null;
+  });
+
+  return classesInFlight;
 }
 
 export async function getCachedAnnouncements(
@@ -228,51 +353,65 @@ export async function getCachedAnnouncements(
 ): Promise<Array<CachedDoc>> {
   const now = Date.now();
   if (
-    !forceRefresh &&
     announcementsCache &&
-    now - announcementsCache.fetchedAt < ANNOUNCEMENTS_TTL_MS
+    isCacheValid(
+      announcementsCache.fetchedAt,
+      ANNOUNCEMENTS_TTL_MS,
+      forceRefresh,
+      now
+    )
   ) {
     return announcementsCache.items;
   }
 
-  if (!forceRefresh && supporterRtdb) {
-    const mirrored = await readGlobalRtdbMirror(
-      supporterRtdb,
-      'announcements'
-    );
-    if (mirrored) {
-      announcementsCache = { items: mirrored, fetchedAt: now };
-      return mirrored;
-    }
+  if (announcementsInFlight) {
+    return announcementsInFlight;
   }
 
-  const snap = await db.collection('announcements').get();
-  const items = snap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    data: docSnap.data() as Record<string, unknown>,
-  }));
-  items.sort((a, b) => {
-    const aData = a.data;
-    const bData = b.data;
-    const keyA =
-      (typeof aData.publishedAt === 'string' && aData.publishedAt) ||
-      (typeof aData.updatedAt === 'string' && aData.updatedAt) ||
-      (typeof aData.createdAt === 'string' && aData.createdAt) ||
-      '';
-    const keyB =
-      (typeof bData.publishedAt === 'string' && bData.publishedAt) ||
-      (typeof bData.updatedAt === 'string' && bData.updatedAt) ||
-      (typeof bData.createdAt === 'string' && bData.createdAt) ||
-      '';
-    const tsA = Date.parse(keyA) || 0;
-    const tsB = Date.parse(keyB) || 0;
-    if (tsB !== tsA) return tsB - tsA;
-    return keyB.localeCompare(keyA);
+  announcementsInFlight = (async () => {
+    if (!forceRefresh && supporterRtdb) {
+      const mirrored = await readGlobalRtdbMirror(
+        supporterRtdb,
+        'announcements'
+      );
+      if (mirrored) {
+        announcementsCache = { items: mirrored, fetchedAt: Date.now() };
+        return mirrored;
+      }
+    }
+
+    const snap = await db.collection('announcements').get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    items.sort((a, b) => {
+      const aData = a.data;
+      const bData = b.data;
+      const keyA =
+        (typeof aData.publishedAt === 'string' && aData.publishedAt) ||
+        (typeof aData.updatedAt === 'string' && aData.updatedAt) ||
+        (typeof aData.createdAt === 'string' && aData.createdAt) ||
+        '';
+      const keyB =
+        (typeof bData.publishedAt === 'string' && bData.publishedAt) ||
+        (typeof bData.updatedAt === 'string' && bData.updatedAt) ||
+        (typeof bData.createdAt === 'string' && bData.createdAt) ||
+        '';
+      const tsA = Date.parse(keyA) || 0;
+      const tsB = Date.parse(keyB) || 0;
+      if (tsB !== tsA) return tsB - tsA;
+      return keyB.localeCompare(keyA);
+    });
+
+    announcementsCache = { items, fetchedAt: Date.now() };
+    writeGlobalRtdbMirror(supporterRtdb, 'announcements', items);
+    return items;
+  })().finally(() => {
+    announcementsInFlight = null;
   });
 
-  announcementsCache = { items, fetchedAt: now };
-  writeGlobalRtdbMirror(supporterRtdb, 'announcements', items);
-  return items;
+  return announcementsInFlight;
 }
 
 export async function getCachedAuditLogs(
@@ -282,24 +421,36 @@ export async function getCachedAuditLogs(
 ): Promise<Array<CachedDoc>> {
   const now = Date.now();
   if (
-    !forceRefresh &&
     auditLogsCache &&
-    now - auditLogsCache.fetchedAt < AUDIT_LOGS_TTL_MS
+    isCacheValid(auditLogsCache.fetchedAt, AUDIT_LOGS_TTL_MS, forceRefresh, now) &&
+    auditLogsCache.items.length >= 0
   ) {
     return auditLogsCache.items.slice(0, maxItems);
   }
 
-  const snap = await db
-    .collection('auditLogs')
-    .orderBy('timestamp', 'desc')
-    .limit(maxItems)
-    .get();
-  const items = snap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    data: docSnap.data() as Record<string, unknown>,
-  }));
-  auditLogsCache = { items, fetchedAt: now };
-  return items;
+  if (auditLogsInFlight) {
+    const items = await auditLogsInFlight;
+    return items.slice(0, maxItems);
+  }
+
+  auditLogsInFlight = (async () => {
+    const snap = await db
+      .collection('auditLogs')
+      .orderBy('timestamp', 'desc')
+      .limit(Math.max(maxItems, 60))
+      .get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    auditLogsCache = { items, fetchedAt: Date.now() };
+    return items;
+  })().finally(() => {
+    auditLogsInFlight = null;
+  });
+
+  const items = await auditLogsInFlight;
+  return items.slice(0, maxItems);
 }
 
 export async function getCachedUserNotifications(
@@ -311,9 +462,13 @@ export async function getCachedUserNotifications(
   const now = Date.now();
   const existing = userNotificationsCache.get(uid);
   if (
-    !forceRefresh &&
     existing &&
-    now - existing.fetchedAt < USER_NOTIFICATIONS_TTL_MS
+    isCacheValid(
+      existing.fetchedAt,
+      USER_NOTIFICATIONS_TTL_MS,
+      forceRefresh,
+      now
+    )
   ) {
     return existing.items.slice(0, maxItems);
   }
@@ -339,7 +494,7 @@ export async function getCachedUserNotifications(
   });
 
   const sliced = items.slice(0, maxItems);
-  userNotificationsCache.set(uid, { items: sliced, fetchedAt: now });
+  userNotificationsCache.set(uid, { items: sliced, fetchedAt: Date.now() });
   return sliced;
 }
 
@@ -418,54 +573,184 @@ export async function getCachedFcmTokensForUsers(
   return tokenDocs;
 }
 
-export async function getCachedApprovedStudents(
+export async function getCachedAllStudentProfiles(
   db: Firestore,
   forceRefresh = false
 ): Promise<Array<CachedDoc>> {
   const now = Date.now();
   if (
-    !forceRefresh &&
-    approvedStudentsCache &&
-    now - approvedStudentsCache.fetchedAt < STUDENTS_TTL_MS
+    allStudentsCache &&
+    isCacheValid(allStudentsCache.fetchedAt, STUDENTS_TTL_MS, forceRefresh, now)
   ) {
-    return approvedStudentsCache.items;
+    return allStudentsCache.items;
   }
 
-  const snap = await db
-    .collection('studentProfiles')
-    .where('accountStatus', '==', 'APPROVED')
-    .get();
-  const items = snap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    data: docSnap.data() as Record<string, unknown>,
-  }));
-  approvedStudentsCache = { items, fetchedAt: now };
-  return items;
+  if (allStudentsInFlight) {
+    return allStudentsInFlight;
+  }
+
+  allStudentsInFlight = (async () => {
+    const snap = await db.collection('studentProfiles').get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+
+    items.sort((a, b) => {
+      const keyA =
+        (typeof a.data.createdAt === 'string' && a.data.createdAt) ||
+        (typeof a.data.updatedAt === 'string' && a.data.updatedAt) ||
+        '';
+      const keyB =
+        (typeof b.data.createdAt === 'string' && b.data.createdAt) ||
+        (typeof b.data.updatedAt === 'string' && b.data.updatedAt) ||
+        '';
+      return keyB.localeCompare(keyA);
+    });
+
+    const fetchedAt = Date.now();
+    allStudentsCache = { items, fetchedAt };
+    for (const item of items) {
+      studentProfileByUidCache.set(item.id, {
+        exists: true,
+        data: item.data,
+        fetchedAt,
+      });
+    }
+    return items;
+  })().finally(() => {
+    allStudentsInFlight = null;
+  });
+
+  return allStudentsInFlight;
+}
+
+export async function getCachedApprovedStudents(
+  db: Firestore,
+  forceRefresh = false
+): Promise<Array<CachedDoc>> {
+  const all = await getCachedAllStudentProfiles(db, forceRefresh);
+  return all.filter((item) => item.data?.accountStatus === 'APPROVED');
+}
+
+export async function getCachedStudentProfileByUid(
+  db: Firestore,
+  uid: string,
+  forceRefresh = false
+): Promise<{ exists: boolean; data: Record<string, unknown> | undefined }> {
+  const now = Date.now();
+
+  if (
+    allStudentsCache &&
+    isCacheValid(allStudentsCache.fetchedAt, STUDENTS_TTL_MS, forceRefresh, now)
+  ) {
+    const matched = allStudentsCache.items.find((item) => item.id === uid);
+    if (matched) {
+      return { exists: true, data: matched.data };
+    }
+  }
+
+  const perUid = studentProfileByUidCache.get(uid);
+  if (
+    perUid &&
+    isCacheValid(perUid.fetchedAt, STUDENT_UID_TTL_MS, forceRefresh, now)
+  ) {
+    return { exists: perUid.exists, data: perUid.data };
+  }
+
+  const snap = await db.collection('studentProfiles').doc(uid).get();
+  const result = {
+    exists: snap.exists,
+    data: snap.exists ? (snap.data() as Record<string, unknown>) : undefined,
+    fetchedAt: Date.now(),
+  };
+  studentProfileByUidCache.set(uid, result);
+  return { exists: result.exists, data: result.data };
+}
+
+export async function getCachedAllTeacherProfiles(
+  db: Firestore,
+  forceRefresh = false
+): Promise<Array<CachedDoc>> {
+  const now = Date.now();
+  if (
+    allTeachersCache &&
+    isCacheValid(allTeachersCache.fetchedAt, TEACHERS_TTL_MS, forceRefresh, now)
+  ) {
+    return allTeachersCache.items;
+  }
+
+  if (allTeachersInFlight) {
+    return allTeachersInFlight;
+  }
+
+  allTeachersInFlight = (async () => {
+    const snap = await db.collection('teacherProfiles').get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    allTeachersCache = { items, fetchedAt: Date.now() };
+    return items;
+  })().finally(() => {
+    allTeachersInFlight = null;
+  });
+
+  return allTeachersInFlight;
 }
 
 export async function getCachedActiveTeachers(
   db: Firestore,
   forceRefresh = false
 ): Promise<Array<CachedDoc>> {
+  const all = await getCachedAllTeacherProfiles(db, forceRefresh);
+  return all.filter((item) => item.data?.active === true);
+}
+
+export async function getCachedAuthorizedTeachers(
+  db: Firestore,
+  forceRefresh = false
+): Promise<Array<CachedDoc>> {
   const now = Date.now();
   if (
-    !forceRefresh &&
-    activeTeachersCache &&
-    now - activeTeachersCache.fetchedAt < TEACHERS_TTL_MS
+    authorizedTeachersCache &&
+    isCacheValid(
+      authorizedTeachersCache.fetchedAt,
+      AUTHORIZED_TEACHERS_TTL_MS,
+      forceRefresh,
+      now
+    )
   ) {
-    return activeTeachersCache.items;
+    return authorizedTeachersCache.items;
   }
 
-  const snap = await db
-    .collection('teacherProfiles')
-    .where('active', '==', true)
-    .get();
-  const items = snap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    data: docSnap.data() as Record<string, unknown>,
-  }));
-  activeTeachersCache = { items, fetchedAt: now };
-  return items;
+  if (authorizedTeachersInFlight) {
+    return authorizedTeachersInFlight;
+  }
+
+  authorizedTeachersInFlight = (async () => {
+    const snap = await db.collection('authorizedTeachers').get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    authorizedTeachersCache = { items, fetchedAt: Date.now() };
+    return items;
+  })().finally(() => {
+    authorizedTeachersInFlight = null;
+  });
+
+  return authorizedTeachersInFlight;
+}
+
+export async function isAuthorizedTeacherEmailCached(
+  db: Firestore,
+  normalizedEmail: string,
+  forceRefresh = false
+): Promise<boolean> {
+  const items = await getCachedAuthorizedTeachers(db, forceRefresh);
+  const match = items.find((item) => item.id.toLowerCase() === normalizedEmail);
+  return Boolean(match && match.data?.active === true);
 }
 
 export async function getCachedProgrammeSettings(
@@ -474,9 +759,13 @@ export async function getCachedProgrammeSettings(
 ): Promise<{ exists: boolean; data: Record<string, unknown> | undefined }> {
   const now = Date.now();
   if (
-    !forceRefresh &&
     programmeSettingsCache &&
-    now - programmeSettingsCache.fetchedAt < SETTINGS_TTL_MS
+    isCacheValid(
+      programmeSettingsCache.fetchedAt,
+      SETTINGS_TTL_MS,
+      forceRefresh,
+      now
+    )
   ) {
     return {
       exists: programmeSettingsCache.exists,
@@ -484,16 +773,216 @@ export async function getCachedProgrammeSettings(
     };
   }
 
-  const snap = await db.collection('applicationSettings').doc('programme').get();
-  programmeSettingsCache = {
-    exists: snap.exists,
-    data: snap.exists ? (snap.data() as Record<string, unknown>) : undefined,
-    fetchedAt: now,
-  };
-  return {
-    exists: programmeSettingsCache.exists,
-    data: programmeSettingsCache.data,
-  };
+  if (programmeSettingsInFlight) {
+    return programmeSettingsInFlight;
+  }
+
+  programmeSettingsInFlight = (async () => {
+    const snap = await db
+      .collection('applicationSettings')
+      .doc('programme')
+      .get();
+    programmeSettingsCache = {
+      exists: snap.exists,
+      data: snap.exists ? (snap.data() as Record<string, unknown>) : undefined,
+      fetchedAt: Date.now(),
+    };
+    return {
+      exists: programmeSettingsCache.exists,
+      data: programmeSettingsCache.data,
+    };
+  })().finally(() => {
+    programmeSettingsInFlight = null;
+  });
+
+  return programmeSettingsInFlight;
+}
+
+export async function getCachedAllAttendance(
+  db: Firestore,
+  forceRefresh = false
+): Promise<Array<CachedDoc>> {
+  const now = Date.now();
+  if (
+    allAttendanceCache &&
+    isCacheValid(
+      allAttendanceCache.fetchedAt,
+      ATTENDANCE_TTL_MS,
+      forceRefresh,
+      now
+    )
+  ) {
+    return allAttendanceCache.items;
+  }
+
+  if (allAttendanceInFlight) {
+    return allAttendanceInFlight;
+  }
+
+  allAttendanceInFlight = (async () => {
+    const snap = await db.collection('attendance').get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    items.sort((a, b) => {
+      const keyA =
+        (typeof a.data.markedAt === 'string' && a.data.markedAt) ||
+        (typeof a.data.createdAt === 'string' && a.data.createdAt) ||
+        '';
+      const keyB =
+        (typeof b.data.markedAt === 'string' && b.data.markedAt) ||
+        (typeof b.data.createdAt === 'string' && b.data.createdAt) ||
+        '';
+      return keyB.localeCompare(keyA);
+    });
+    allAttendanceCache = { items, fetchedAt: Date.now() };
+    return items;
+  })().finally(() => {
+    allAttendanceInFlight = null;
+  });
+
+  return allAttendanceInFlight;
+}
+
+export async function getCachedStudentAttendance(
+  db: Firestore,
+  uid: string,
+  forceRefresh = false,
+  maxItems = 300
+): Promise<Array<CachedDoc>> {
+  const now = Date.now();
+
+  if (
+    allAttendanceCache &&
+    isCacheValid(
+      allAttendanceCache.fetchedAt,
+      ATTENDANCE_TTL_MS,
+      forceRefresh,
+      now
+    )
+  ) {
+    return allAttendanceCache.items
+      .filter((item) => item.data?.studentUid === uid)
+      .slice(0, maxItems);
+  }
+
+  const existing = studentAttendanceCache.get(uid);
+  if (
+    existing &&
+    isCacheValid(
+      existing.fetchedAt,
+      STUDENT_ATTENDANCE_TTL_MS,
+      forceRefresh,
+      now
+    )
+  ) {
+    return existing.items.slice(0, maxItems);
+  }
+
+  const snap = await db
+    .collection('attendance')
+    .where('studentUid', '==', uid)
+    .limit(Math.max(maxItems, 300))
+    .get();
+
+  const items = snap.docs.map((docSnap) => ({
+    id: docSnap.id,
+    data: docSnap.data() as Record<string, unknown>,
+  }));
+  items.sort((a, b) => {
+    const keyA =
+      (typeof a.data.markedAt === 'string' && a.data.markedAt) ||
+      (typeof a.data.createdAt === 'string' && a.data.createdAt) ||
+      '';
+    const keyB =
+      (typeof b.data.markedAt === 'string' && b.data.markedAt) ||
+      (typeof b.data.createdAt === 'string' && b.data.createdAt) ||
+      '';
+    return keyB.localeCompare(keyA);
+  });
+
+  studentAttendanceCache.set(uid, { items, fetchedAt: Date.now() });
+  return items.slice(0, maxItems);
+}
+
+export async function getRecordedStudentUidsForClass(
+  db: Firestore,
+  classId: string
+): Promise<Set<string>> {
+  const now = Date.now();
+  if (
+    allAttendanceCache &&
+    isCacheValid(allAttendanceCache.fetchedAt, ATTENDANCE_TTL_MS, false, now)
+  ) {
+    const recorded = new Set<string>();
+    for (const item of allAttendanceCache.items) {
+      if (item.data?.classId === classId) {
+        const uidVal = item.data?.studentUid;
+        if (typeof uidVal === 'string' && uidVal) {
+          recorded.add(uidVal);
+        }
+      }
+    }
+    return recorded;
+  }
+
+  const snap = await db
+    .collection('attendance')
+    .where('classId', '==', classId)
+    .select('studentUid')
+    .get();
+  const recorded = new Set<string>();
+  for (const attDoc of snap.docs) {
+    const uidVal = attDoc.data()?.studentUid;
+    if (typeof uidVal === 'string' && uidVal) {
+      recorded.add(uidVal);
+    }
+  }
+  return recorded;
+}
+
+export async function getCachedAttendanceCodes(
+  db: Firestore,
+  forceRefresh = false,
+  maxItems = 120
+): Promise<Array<CachedDoc>> {
+  const now = Date.now();
+  if (
+    attendanceCodesCache &&
+    isCacheValid(
+      attendanceCodesCache.fetchedAt,
+      ATTENDANCE_CODES_TTL_MS,
+      forceRefresh,
+      now
+    )
+  ) {
+    return attendanceCodesCache.items.slice(0, maxItems);
+  }
+
+  if (attendanceCodesInFlight) {
+    const items = await attendanceCodesInFlight;
+    return items.slice(0, maxItems);
+  }
+
+  attendanceCodesInFlight = (async () => {
+    const snap = await db
+      .collection('attendanceCodes')
+      .orderBy('createdAt', 'desc')
+      .limit(Math.max(maxItems, 120))
+      .get();
+    const items = snap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      data: docSnap.data() as Record<string, unknown>,
+    }));
+    attendanceCodesCache = { items, fetchedAt: Date.now() };
+    return items;
+  })().finally(() => {
+    attendanceCodesInFlight = null;
+  });
+
+  const items = await attendanceCodesInFlight;
+  return items.slice(0, maxItems);
 }
 
 export async function getCachedNotificationPrefsMap(

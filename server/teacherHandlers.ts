@@ -5,10 +5,15 @@ import {
 } from './firebaseAdmin.js';
 import {
   getCachedActiveTeachers,
+  getCachedAllTeacherProfiles,
+  getCachedAuthorizedTeachers,
   getCachedProgrammeSettings,
+  getCachedStudentProfileByUid,
   invalidateActiveTeachersCache,
   invalidateAuditLogsCache,
+  invalidateAuthorizedTeachersCache,
   invalidateProgrammeSettingsCache,
+  signalLiveDashboardField,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import {
@@ -196,17 +201,16 @@ export async function handleCheckTeacherEligibility(idToken: string): Promise<{
     );
   }
 
-  const [teacherSnap, studentSnap, userSnap, settingsSnap, allTeachersSnap] =
+  const [studentRes, userSnap, settingsRes, allTeachers] =
     await Promise.all([
-      db.collection('teacherProfiles').doc(user.uid).get(),
-      db.collection('studentProfiles').doc(user.uid).get(),
+      getCachedStudentProfileByUid(db, user.uid),
       db.collection('users').doc(user.uid).get(),
-      db.collection('applicationSettings').doc('programme').get(),
-      db.collection('teacherProfiles').get(),
+      getCachedProgrammeSettings(db),
+      getCachedAllTeacherProfiles(db),
     ]);
 
   if (
-    studentSnap.exists ||
+    studentRes.exists ||
     (userSnap.exists && userSnap.data()?.role === 'STUDENT')
   ) {
     throw new HttpRouteError(
@@ -216,12 +220,14 @@ export async function handleCheckTeacherEligibility(idToken: string): Promise<{
     );
   }
 
-  const activeTeacherDocs = allTeachersSnap.docs.filter(
-    (docSnap) => docSnap.data()?.active === true
+  const activeTeacherDocs = allTeachers.filter(
+    (docItem) => docItem.data?.active === true
   );
+  const teacherDoc = allTeachers.find((docItem) => docItem.id === user.uid);
   const currentCount = activeTeacherDocs.length;
-  const alreadyProvisioned =
-    teacherSnap.exists && teacherSnap.data()?.active === true;
+  const alreadyProvisioned = Boolean(
+    teacherDoc && teacherDoc.data?.active === true
+  );
 
   if (alreadyProvisioned) {
     return {
@@ -233,8 +239,8 @@ export async function handleCheckTeacherEligibility(idToken: string): Promise<{
     };
   }
 
-  const storedSetting = settingsSnap.exists
-    ? settingsSnap.data()?.teacherSignupEnabled
+  const storedSetting = settingsRes.exists
+    ? settingsRes.data?.teacherSignupEnabled
     : undefined;
 
   const effectiveSignupEnabled =
@@ -254,8 +260,8 @@ export async function handleCheckTeacherEligibility(idToken: string): Promise<{
 
   const activeEmails = new Set(
     activeTeacherDocs
-      .map((docSnap) => {
-        const d = docSnap.data();
+      .map((docItem) => {
+        const d = docItem.data;
         const raw =
           typeof d?.normalizedEmail === 'string'
             ? d.normalizedEmail
@@ -528,7 +534,9 @@ export async function handleProvisionTeacher(
       .catch(() => undefined);
     invalidateAuditLogsCache();
     invalidateActiveTeachersCache();
+    invalidateAuthorizedTeachersCache();
     invalidateProgrammeSettingsCache();
+    signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
   }
 
   if (validatedPassword) {
@@ -551,7 +559,7 @@ export async function handleUpdateTeacherSignupSetting(
   idToken: string,
   teacherSignupEnabled: boolean
 ): Promise<TeacherSignupStatusResponse & { updatedAt: string }> {
-  const { db } = requireAdmin();
+  const { db, rtdb } = requireAdmin();
   const teacher = await verifyTeacherFromIdToken(idToken);
   if (
     !teacher.authorized ||
@@ -651,6 +659,7 @@ export async function handleUpdateTeacherSignupSetting(
   invalidateAuditLogsCache();
   invalidateActiveTeachersCache();
   invalidateProgrammeSettingsCache();
+  signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
   return result.response;
 }
 
@@ -694,10 +703,10 @@ export async function handleListTeacherAdmins(
     );
   }
 
-  const [teacherProfilesSnap, authorizedSnap, settingsSnap] = await Promise.all([
-    db.collection('teacherProfiles').get(),
-    db.collection('authorizedTeachers').get(),
-    db.collection('applicationSettings').doc('programme').get(),
+  const [teacherProfilesDocs, authorizedDocs, settingsRes] = await Promise.all([
+    getCachedAllTeacherProfiles(db),
+    getCachedAuthorizedTeachers(db),
+    getCachedProgrammeSettings(db),
   ]);
 
   const envEmails = Array.from(
@@ -708,8 +717,8 @@ export async function handleListTeacherAdmins(
 
   let activeTeacherCount = 0;
 
-  for (const docSnap of teacherProfilesSnap.docs) {
-    const data = docSnap.data();
+  for (const docItem of teacherProfilesDocs) {
+    const data = docItem.data;
     if (data?.active !== true) continue;
     const rawEmail =
       typeof data.normalizedEmail === 'string'
@@ -722,7 +731,7 @@ export async function handleListTeacherAdmins(
 
     activeTeacherCount += 1;
     entryMap.set(email, {
-      uid: docSnap.id,
+      uid: docItem.id,
       email,
       displayName:
         typeof data.displayName === 'string' && data.displayName.trim()
@@ -738,11 +747,11 @@ export async function handleListTeacherAdmins(
     });
   }
 
-  for (const docSnap of authorizedSnap.docs) {
-    const data = docSnap.data();
+  for (const docItem of authorizedDocs) {
+    const data = docItem.data;
     if (data?.active !== true) continue;
     const email = (
-      typeof data.email === 'string' ? data.email : docSnap.id
+      typeof data.email === 'string' ? data.email : docItem.id
     )
       .trim()
       .toLowerCase();
@@ -782,8 +791,8 @@ export async function handleListTeacherAdmins(
   const reservedSeatsCount = admins.length;
   const remainingSeats = Math.max(0, MAX_TEACHER_ACCOUNTS - reservedSeatsCount);
 
-  const storedSetting = settingsSnap.exists
-    ? settingsSnap.data()?.teacherSignupEnabled
+  const storedSetting = settingsRes.exists
+    ? settingsRes.data?.teacherSignupEnabled
     : undefined;
   const teacherSignupEnabled =
     activeTeacherCount >= MAX_TEACHER_ACCOUNTS
@@ -953,6 +962,8 @@ export async function handleMutateTeacherAdmin(
       })
       .catch(() => undefined);
     invalidateAuditLogsCache();
+    invalidateAuthorizedTeachersCache();
+    signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
 
     return handleListTeacherAdmins(idToken);
   }
@@ -1095,7 +1106,9 @@ export async function handleMutateTeacherAdmin(
     .catch(() => undefined);
   invalidateAuditLogsCache();
   invalidateActiveTeachersCache();
+  invalidateAuthorizedTeachersCache();
   invalidateProgrammeSettingsCache();
+  signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
 
   if (removedUid) {
     try {

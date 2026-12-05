@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Lock,
   LockOpen,
@@ -157,11 +157,21 @@ export function TeacherSettingsPanel({
         }
       : null;
 
+  const sharedSettingsRef = useRef(sharedSettings);
+  useEffect(() => {
+    sharedSettingsRef.current = sharedSettings;
+  }, [sharedSettings]);
+
   useEffect(() => {
     let active = true;
     const init = async () => {
       try {
-        const regPromise = fetchRegistrationStatus();
+        const currentShared = sharedSettingsRef.current;
+        const regPromise = currentShared
+          ? Promise.resolve({
+              registrationOpen: currentShared.registrationOpen !== false,
+            })
+          : fetchRegistrationStatus();
         if (canManageTeachers) {
           const [regStatus, teacherStatus, adminsData] = await Promise.all([
             regPromise,

@@ -16,13 +16,27 @@ import {
   getGlobalStorageServices,
 } from './firebaseAdmin.js';
 import {
+  getCachedAllAttendance,
+  getCachedAllStudentProfiles,
+  getCachedAllTeacherProfiles,
   getCachedClasses,
+  getCachedStudentAttendance,
+  getCachedStudentProfileByUid,
   invalidateAuditLogsCache,
+  registerReportCacheInvalidator,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
-const REPORT_CACHE_TTL_MS = 60_000;
+const REPORT_CACHE_TTL_MS = 5 * 60_000;
+const teacherReportCache = new Map<
+  string,
+  { cachedAtMs: number; payload: AttendanceReportPayload }
+>();
+
+registerReportCacheInvalidator(() => {
+  teacherReportCache.clear();
+});
 
 function requireGlobalServices() {
   const services = getGlobalStorageServices();
@@ -256,48 +270,63 @@ export async function handleGetTeacherReport(
   const filters = normalizeReportFilters(rawBody);
   const forceRefresh = rawBody.forceRefresh === true;
   const nowMs = Date.now();
+  const cacheKey = `${filters.scope === 'assigned' ? teacher.uid : 'all'}|${JSON.stringify(filters)}`;
 
-  if (!forceRefresh && isUnfilteredInstitutionQuery(filters)) {
-    try {
-      const cacheSnap = await globalDb
-        .collection('reports')
-        .doc('institution_summary_v1')
-        .get();
-      if (cacheSnap.exists) {
-        const cachedData = cacheSnap.data() as {
-          cachedAtMs?: number;
-          payload?: AttendanceReportPayload;
-        };
-        if (
-          typeof cachedData.cachedAtMs === 'number' &&
-          nowMs - cachedData.cachedAtMs <= REPORT_CACHE_TTL_MS &&
-          cachedData.payload
-        ) {
-          return {
-            ...cachedData.payload,
-            cached: true,
+  if (!forceRefresh) {
+    const inMemory = teacherReportCache.get(cacheKey);
+    if (inMemory && nowMs - inMemory.cachedAtMs <= REPORT_CACHE_TTL_MS) {
+      return {
+        ...inMemory.payload,
+        cached: true,
+      };
+    }
+
+    if (isUnfilteredInstitutionQuery(filters)) {
+      try {
+        const cacheSnap = await globalDb
+          .collection('reports')
+          .doc('institution_summary_v1')
+          .get();
+        if (cacheSnap.exists) {
+          const cachedData = cacheSnap.data() as {
+            cachedAtMs?: number;
+            payload?: AttendanceReportPayload;
           };
+          if (
+            typeof cachedData.cachedAtMs === 'number' &&
+            nowMs - cachedData.cachedAtMs <= REPORT_CACHE_TTL_MS &&
+            cachedData.payload
+          ) {
+            teacherReportCache.set(cacheKey, {
+              cachedAtMs: cachedData.cachedAtMs,
+              payload: cachedData.payload,
+            });
+            return {
+              ...cachedData.payload,
+              cached: true,
+            };
+          }
         }
+      } catch {
+        // Fall through cleanly if cache read fails
       }
-    } catch {
-      // Fall through cleanly if cache read fails
     }
   }
 
-  const [studentsSnap, teachersSnap, classDocs, attendanceSnap] =
+  const [studentDocs, teacherDocs, classDocs, attendanceDocs] =
     await Promise.all([
-      db.collection('studentProfiles').get(),
-      db.collection('teacherProfiles').get(),
-      getCachedClasses(globalDb, false, supporterRtdb),
-      db.collection('attendance').get(),
+      getCachedAllStudentProfiles(db, forceRefresh),
+      getCachedAllTeacherProfiles(db, forceRefresh),
+      getCachedClasses(globalDb, forceRefresh, supporterRtdb),
+      getCachedAllAttendance(db, forceRefresh),
     ]);
 
-  const students: AnalyticsStudentInput[] = studentsSnap.docs
+  const students: AnalyticsStudentInput[] = studentDocs
     .filter((d) => d.id !== teacher.uid)
-    .map((d) => mapStudentDoc(d.id, d.data()));
+    .map((d) => mapStudentDoc(d.id, d.data));
 
-  const teachers: AnalyticsTeacherInput[] = teachersSnap.docs.map((d) => {
-    const data = d.data();
+  const teachers: AnalyticsTeacherInput[] = teacherDocs.map((d) => {
+    const data = d.data;
     return {
       uid: d.id,
       displayName:
@@ -312,8 +341,8 @@ export async function handleGetTeacherReport(
     mapClassDoc(d.id, d.data)
   );
 
-  const attendance: AnalyticsAttendanceInput[] = attendanceSnap.docs.map((d) =>
-    mapAttendanceDoc(d.id, d.data())
+  const attendance: AnalyticsAttendanceInput[] = attendanceDocs.map((d) =>
+    mapAttendanceDoc(d.id, d.data)
   );
 
   const report = buildAttendanceReport({
@@ -325,6 +354,14 @@ export async function handleGetTeacherReport(
     viewerTeacherUid: teacher.uid,
     nowMs,
   });
+
+  if (teacherReportCache.size > 80) {
+    const oldestKey = teacherReportCache.keys().next().value;
+    if (typeof oldestKey === 'string') {
+      teacherReportCache.delete(oldestKey);
+    }
+  }
+  teacherReportCache.set(cacheKey, { cachedAtMs: nowMs, payload: report });
 
   if (isUnfilteredInstitutionQuery(filters)) {
     void globalDb
@@ -369,11 +406,8 @@ export async function handleGetStudentReport(
     );
   }
 
-  const studentSnap = await db
-    .collection('studentProfiles')
-    .doc(decoded.uid)
-    .get();
-  if (!studentSnap.exists) {
+  const studentRes = await getCachedStudentProfileByUid(db, decoded.uid);
+  if (!studentRes.exists || !studentRes.data) {
     throw new HttpRouteError(
       403,
       'STUDENT_NOT_FOUND',
@@ -381,7 +415,7 @@ export async function handleGetStudentReport(
     );
   }
 
-  const studentData = studentSnap.data()!;
+  const studentData = studentRes.data;
   if (studentData.accountStatus !== 'APPROVED') {
     throw new HttpRouteError(
       403,
@@ -390,15 +424,15 @@ export async function handleGetStudentReport(
     );
   }
 
-  const [classDocs, attendanceSnap] = await Promise.all([
+  const [classDocs, attendanceDocs] = await Promise.all([
     getCachedClasses(globalDb, false, supporterRtdb),
-    db.collection('attendance').where('studentUid', '==', decoded.uid).get(),
+    getCachedStudentAttendance(db, decoded.uid, false, 300),
   ]);
 
   const student = mapStudentDoc(decoded.uid, studentData);
   const classes = classDocs.map((d) => mapClassDoc(d.id, d.data));
-  const attendance = attendanceSnap.docs.map((d) =>
-    mapAttendanceDoc(d.id, d.data())
+  const attendance = attendanceDocs.map((d) =>
+    mapAttendanceDoc(d.id, d.data)
   );
 
   const filters = normalizeReportFilters(rawBody);

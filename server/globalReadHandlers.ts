@@ -4,13 +4,23 @@ import {
 } from './firebaseAdmin.js';
 import {
   getCachedActiveTeachers,
+  getCachedAllAttendance,
+  getCachedAllStudentProfiles,
   getCachedAnnouncements,
-  getCachedApprovedStudents,
+  getCachedAttendanceCodes,
   getCachedAuditLogs,
   getCachedClasses,
+  getCachedProgrammeSettings,
+  getCachedStudentAttendance,
+  getCachedStudentProfileByUid,
+  invalidateStudentProfilesCache,
+  signalLiveDashboardField,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
-import { verifyTeacherFromIdToken } from './teacherAuth.js';
+import {
+  isEmailAllowlisted,
+  verifyTeacherFromIdToken,
+} from './teacherAuth.js';
 
 function requireGlobalServices() {
   const services = getGlobalStorageServices();
@@ -22,6 +32,18 @@ function requireGlobalServices() {
     );
   }
   return services;
+}
+
+async function verifyTeacherAdmin(idToken: string) {
+  const teacher = await verifyTeacherFromIdToken(idToken);
+  if (!teacher.authorized || teacher.role !== 'TEACHER_ADMIN') {
+    throw new HttpRouteError(
+      403,
+      'UNAUTHORIZED_TEACHER',
+      'Only authorized Teacher Admins can access this resource.'
+    );
+  }
+  return teacher;
 }
 
 async function verifyApprovedStudentOrTeacher(idToken: string): Promise<{
@@ -38,30 +60,31 @@ async function verifyApprovedStudentOrTeacher(idToken: string): Promise<{
     );
   }
 
-  const [teachers, students] = await Promise.all([
-    getCachedActiveTeachers(primary.db),
-    getCachedApprovedStudents(primary.db),
-  ]);
-
+  const teachers = await getCachedActiveTeachers(primary.db);
   if (teachers.some((t) => t.id === decoded.uid)) {
     return { uid: decoded.uid, isTeacher: true };
   }
 
-  const teacherCheck = await verifyTeacherFromIdToken(idToken);
-  if (teacherCheck.authorized) {
-    return { uid: decoded.uid, isTeacher: true };
+  const normalizedEmail = (decoded.email || '').trim().toLowerCase();
+  if (normalizedEmail && (await isEmailAllowlisted(normalizedEmail, idToken))) {
+    const teacherCheck = await verifyTeacherFromIdToken(idToken);
+    if (teacherCheck.authorized) {
+      return { uid: decoded.uid, isTeacher: true };
+    }
   }
 
-  if (students.some((s) => s.id === decoded.uid)) {
+  const student = await getCachedStudentProfileByUid(primary.db, decoded.uid);
+  if (student.exists && student.data?.accountStatus === 'APPROVED') {
     return { uid: decoded.uid, isTeacher: false };
   }
 
-  // Fallback direct lookup in case student was approved moments ago on another instance
-  const studentSnap = await primary.db
-    .collection('studentProfiles')
-    .doc(decoded.uid)
-    .get();
-  if (studentSnap.exists && studentSnap.data()?.accountStatus === 'APPROVED') {
+  // Re-check once with forceRefresh if stale cache missed a brand-new approval
+  const freshStudent = await getCachedStudentProfileByUid(
+    primary.db,
+    decoded.uid,
+    true
+  );
+  if (freshStudent.exists && freshStudent.data?.accountStatus === 'APPROVED') {
     return { uid: decoded.uid, isTeacher: false };
   }
 
@@ -72,13 +95,16 @@ async function verifyApprovedStudentOrTeacher(idToken: string): Promise<{
   );
 }
 
-export async function handleGetClasses(idToken: string): Promise<{
+export async function handleGetClasses(
+  idToken: string,
+  forceRefresh = false
+): Promise<{
   classes: Array<Record<string, unknown>>;
   supporterActive: boolean;
 }> {
   await verifyApprovedStudentOrTeacher(idToken);
   const { globalDb, supporterRtdb, isSupporterActive } = requireGlobalServices();
-  const docs = await getCachedClasses(globalDb, false, supporterRtdb);
+  const docs = await getCachedClasses(globalDb, forceRefresh, supporterRtdb);
 
   const items = docs.map((docItem) => ({
     ...docItem.data,
@@ -103,13 +129,20 @@ export async function handleGetClasses(idToken: string): Promise<{
   };
 }
 
-export async function handleGetAnnouncements(idToken: string): Promise<{
+export async function handleGetAnnouncements(
+  idToken: string,
+  forceRefresh = false
+): Promise<{
   announcements: Array<Record<string, unknown>>;
   supporterActive: boolean;
 }> {
   const { isTeacher } = await verifyApprovedStudentOrTeacher(idToken);
   const { globalDb, supporterRtdb, isSupporterActive } = requireGlobalServices();
-  const docs = await getCachedAnnouncements(globalDb, false, supporterRtdb);
+  const docs = await getCachedAnnouncements(
+    globalDb,
+    forceRefresh,
+    supporterRtdb
+  );
 
   const filtered = isTeacher
     ? docs
@@ -124,21 +157,17 @@ export async function handleGetAnnouncements(idToken: string): Promise<{
   };
 }
 
-export async function handleGetTeacherAuditLogs(idToken: string): Promise<{
+export async function handleGetTeacherAuditLogs(
+  idToken: string,
+  forceRefresh = false
+): Promise<{
   logs: Array<Record<string, unknown>>;
   supporterActive: boolean;
 }> {
-  const teacher = await verifyTeacherFromIdToken(idToken);
-  if (!teacher.authorized || teacher.role !== 'TEACHER_ADMIN') {
-    throw new HttpRouteError(
-      403,
-      'UNAUTHORIZED_TEACHER',
-      'Only authorized Teacher Admins can access audit logs.'
-    );
-  }
+  await verifyTeacherAdmin(idToken);
 
   const { globalDb, isSupporterActive } = requireGlobalServices();
-  const docs = await getCachedAuditLogs(globalDb, false, 60);
+  const docs = await getCachedAuditLogs(globalDb, forceRefresh, 60);
 
   return {
     logs: docs.map((docItem) => ({
@@ -146,5 +175,343 @@ export async function handleGetTeacherAuditLogs(idToken: string): Promise<{
       id: docItem.id,
     })),
     supporterActive: isSupporterActive,
+  };
+}
+
+export async function handleGetAuthSession(idToken: string): Promise<{
+  role: 'TEACHER_ADMIN' | 'STUDENT' | 'NONE';
+  canManageTeachers: boolean;
+  removedTeacher: boolean;
+  studentStatus: string;
+  studentId: string | null;
+  statusReason: string | null;
+  profile: Record<string, unknown> | null;
+}> {
+  const { primary } = requireGlobalServices();
+  const decoded = await primary.auth.verifyIdToken(idToken);
+  if (!decoded.uid || !decoded.email) {
+    throw new HttpRouteError(
+      401,
+      'INVALID_AUTH_TOKEN',
+      'Authenticated account details were not found.'
+    );
+  }
+
+  const normalizedEmail = decoded.email.trim().toLowerCase();
+  const teachers = await getCachedActiveTeachers(primary.db);
+  const activeTeacher = teachers.find((t) => t.id === decoded.uid);
+
+  if (
+    activeTeacher ||
+    (decoded.email_verified === true &&
+      (await isEmailAllowlisted(normalizedEmail, idToken)))
+  ) {
+    const teacher = await verifyTeacherFromIdToken(idToken);
+    if (teacher.authorized && teacher.role === 'TEACHER_ADMIN') {
+      return {
+        role: 'TEACHER_ADMIN',
+        canManageTeachers: teacher.canManageTeachers,
+        removedTeacher: false,
+        studentStatus: 'NONE',
+        studentId: null,
+        statusReason: null,
+        profile: null,
+      };
+    }
+  }
+
+  const student = await getCachedStudentProfileByUid(primary.db, decoded.uid);
+  if (student.exists && student.data) {
+    let rawStatus =
+      typeof student.data.accountStatus === 'string'
+        ? student.data.accountStatus
+        : 'AWAITING_APPROVAL';
+    let profileData = student.data;
+
+    if (
+      rawStatus === 'EMAIL_VERIFICATION_PENDING' &&
+      decoded.email_verified === true
+    ) {
+      const now = new Date().toISOString();
+      try {
+        await primary.db.runTransaction(async (tx) => {
+          const studentRef = primary.db
+            .collection('studentProfiles')
+            .doc(decoded.uid);
+          const userRef = primary.db.collection('users').doc(decoded.uid);
+          const appRef = primary.db.collection('applications').doc(decoded.uid);
+          const [studentSnap, userSnap, appSnap] = await Promise.all([
+            tx.get(studentRef),
+            tx.get(userRef),
+            tx.get(appRef),
+          ]);
+          if (
+            studentSnap.exists &&
+            studentSnap.data()?.accountStatus === 'EMAIL_VERIFICATION_PENDING'
+          ) {
+            tx.set(
+              studentRef,
+              { accountStatus: 'AWAITING_APPROVAL', updatedAt: now },
+              { merge: true }
+            );
+          }
+          if (userSnap.exists) {
+            tx.set(
+              userRef,
+              {
+                emailVerified: true,
+                ...(userSnap.data()?.accountStatus ===
+                'EMAIL_VERIFICATION_PENDING'
+                  ? { accountStatus: 'AWAITING_APPROVAL' }
+                  : {}),
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          }
+          if (
+            appSnap.exists &&
+            appSnap.data()?.status === 'EMAIL_VERIFICATION_PENDING'
+          ) {
+            tx.set(
+              appRef,
+              { status: 'AWAITING_APPROVAL', updatedAt: now },
+              { merge: true }
+            );
+          }
+        });
+        invalidateStudentProfilesCache(decoded.uid);
+        signalLiveDashboardField(primary.rtdb, {
+          studentsUpdatedAt: Date.now(),
+        });
+        rawStatus = 'AWAITING_APPROVAL';
+        profileData = {
+          ...student.data,
+          accountStatus: 'AWAITING_APPROVAL',
+          updatedAt: now,
+        };
+      } catch {
+        // Keep read response intact if promotion transaction fails transiently
+      }
+    }
+
+    return {
+      role: 'STUDENT',
+      canManageTeachers: false,
+      removedTeacher: false,
+      studentStatus: rawStatus,
+      studentId:
+        typeof profileData.studentId === 'string'
+          ? profileData.studentId
+          : null,
+      statusReason:
+        typeof profileData.statusReason === 'string'
+          ? profileData.statusReason
+          : null,
+      profile: {
+        ...profileData,
+        uid: decoded.uid,
+      },
+    };
+  }
+
+  // Check if user doc marks REMOVED_TEACHER without keeping a student profile
+  const userSnap = await primary.db.collection('users').doc(decoded.uid).get();
+  if (userSnap.exists && userSnap.data()?.role === 'REMOVED_TEACHER') {
+    return {
+      role: 'NONE',
+      canManageTeachers: false,
+      removedTeacher: true,
+      studentStatus: 'NONE',
+      studentId: null,
+      statusReason: null,
+      profile: null,
+    };
+  }
+
+  return {
+    role: 'NONE',
+    canManageTeachers: false,
+    removedTeacher: false,
+    studentStatus: 'NONE',
+    studentId: null,
+    statusReason: null,
+    profile: null,
+  };
+}
+
+export async function handleGetStudentProfile(
+  idToken: string,
+  forceRefresh = false
+): Promise<{ profile: Record<string, unknown> | null }> {
+  const { primary } = requireGlobalServices();
+  const decoded = await primary.auth.verifyIdToken(idToken);
+  if (!decoded.uid) {
+    throw new HttpRouteError(401, 'INVALID_AUTH_TOKEN', 'Invalid auth token.');
+  }
+
+  const student = await getCachedStudentProfileByUid(
+    primary.db,
+    decoded.uid,
+    forceRefresh
+  );
+  if (!student.exists || !student.data) {
+    return { profile: null };
+  }
+
+  return {
+    profile: {
+      ...student.data,
+      uid: decoded.uid,
+    },
+  };
+}
+
+export async function handleGetStudentAttendance(
+  idToken: string,
+  forceRefresh = false
+): Promise<{ records: Array<Record<string, unknown>> }> {
+  const { primary } = requireGlobalServices();
+  const decoded = await primary.auth.verifyIdToken(idToken);
+  if (!decoded.uid || decoded.email_verified !== true) {
+    throw new HttpRouteError(
+      403,
+      'EMAIL_NOT_VERIFIED',
+      'Email verification is required.'
+    );
+  }
+
+  const student = await getCachedStudentProfileByUid(primary.db, decoded.uid);
+  if (!student.exists || student.data?.accountStatus !== 'APPROVED') {
+    throw new HttpRouteError(
+      403,
+      'STUDENT_NOT_APPROVED',
+      'Only approved students can view their attendance records.'
+    );
+  }
+
+  const docs = await getCachedStudentAttendance(
+    primary.db,
+    decoded.uid,
+    forceRefresh,
+    300
+  );
+  return {
+    records: docs.map((docItem) => ({
+      ...docItem.data,
+      id: docItem.id,
+    })),
+  };
+}
+
+export async function handleGetTeacherStudents(
+  idToken: string,
+  forceRefresh = false
+): Promise<{ students: Array<Record<string, unknown>> }> {
+  const teacher = await verifyTeacherAdmin(idToken);
+  const { primary } = requireGlobalServices();
+  const docs = await getCachedAllStudentProfiles(primary.db, forceRefresh);
+
+  const students = docs
+    .filter((docItem) => docItem.id !== teacher.uid)
+    .slice(0, 400)
+    .map((docItem) => ({
+      ...docItem.data,
+      uid: docItem.id,
+    }));
+
+  return { students };
+}
+
+export async function handleGetTeacherAttendance(
+  idToken: string,
+  options: {
+    forceRefresh?: boolean;
+    classId?: string;
+    limit?: number;
+  } = {}
+): Promise<{ records: Array<Record<string, unknown>> }> {
+  await verifyTeacherAdmin(idToken);
+  const { primary } = requireGlobalServices();
+  const docs = await getCachedAllAttendance(
+    primary.db,
+    Boolean(options.forceRefresh)
+  );
+
+  const classIdFilter =
+    typeof options.classId === 'string' ? options.classId.trim() : '';
+  const filtered = classIdFilter
+    ? docs.filter((docItem) => docItem.data?.classId === classIdFilter)
+    : docs;
+
+  const limitCount =
+    typeof options.limit === 'number' &&
+    Number.isFinite(options.limit) &&
+    options.limit > 0
+      ? Math.min(Math.round(options.limit), 2000)
+      : 1500;
+
+  return {
+    records: filtered.slice(0, limitCount).map((docItem) => ({
+      ...docItem.data,
+      id: docItem.id,
+    })),
+  };
+}
+
+export async function handleGetTeacherAttendanceCodes(
+  idToken: string,
+  options: {
+    forceRefresh?: boolean;
+    classId?: string;
+    limit?: number;
+  } = {}
+): Promise<{ codes: Array<Record<string, unknown>> }> {
+  await verifyTeacherAdmin(idToken);
+  const { primary } = requireGlobalServices();
+  const docs = await getCachedAttendanceCodes(
+    primary.db,
+    Boolean(options.forceRefresh),
+    120
+  );
+
+  const classIdFilter =
+    typeof options.classId === 'string' ? options.classId.trim() : '';
+  const filtered = classIdFilter
+    ? docs.filter((docItem) => docItem.data?.classId === classIdFilter)
+    : docs;
+
+  const limitCount =
+    typeof options.limit === 'number' &&
+    Number.isFinite(options.limit) &&
+    options.limit > 0
+      ? Math.min(Math.round(options.limit), 120)
+      : 80;
+
+  return {
+    codes: filtered.slice(0, limitCount).map((docItem) => ({
+      ...docItem.data,
+      id: docItem.id,
+    })),
+  };
+}
+
+export async function handleGetTeacherProgrammeSettings(
+  idToken: string,
+  forceRefresh = false
+): Promise<{ settings: Record<string, unknown> | null }> {
+  await verifyTeacherAdmin(idToken);
+  const { primary } = requireGlobalServices();
+  const res = await getCachedProgrammeSettings(primary.db, forceRefresh);
+
+  if (!res.exists || !res.data) {
+    return { settings: null };
+  }
+
+  return {
+    settings: {
+      id: 'programme',
+      ...res.data,
+    },
   };
 }

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { auth, db, isFirebaseReady } from '../lib/firebase';
+import { auth, isFirebaseReady } from '../lib/firebase';
 import { isFirebaseConfigured } from '../config/firebaseConfig';
+import { clearApiSubscriptionCache } from '../services/apiSubscription';
 import {
   isTeacherAuthFlowActive,
   refreshVerificationStatus,
@@ -13,6 +13,7 @@ import {
   disableBrowserPushNotifications,
   syncExistingPushTokenIfGranted,
 } from '../services/pushNotificationService';
+import { subscribeToStudentProfile } from '../services/studentService';
 import type { StudentAccountStatus, UserRole } from '../types/programme';
 import { getReadableAuthError } from '../utils/firebaseErrors';
 import { useSmoothLoading } from '../hooks/useSmoothLoading';
@@ -97,6 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthError(null);
 
     if (!firebaseUser) {
+      clearApiSubscriptionCache();
       clearSavedDeviceAccount();
       setUser(null);
       setRole(null);
@@ -197,25 +199,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user?.uid, user?.emailVerified]);
 
   useEffect(() => {
-    if (!db || !user || role !== 'STUDENT') return;
+    if (!user || role !== 'STUDENT') return;
 
-    const studentRef = doc(db, 'studentProfiles', user.uid);
-    const unsubscribe = onSnapshot(
-      studentRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data();
+    const unsubscribe = subscribeToStudentProfile(
+      user.uid,
+      (profile) => {
+        if (!profile) return;
         const nextStatus =
-          typeof data?.accountStatus === 'string'
-            ? (data.accountStatus as StudentAccountStatus)
+          typeof profile.accountStatus === 'string'
+            ? (profile.accountStatus as StudentAccountStatus)
             : null;
         const nextStudentId =
-          typeof data?.studentId === 'string' && data.studentId.length > 0
-            ? data.studentId
+          typeof profile.studentId === 'string' && profile.studentId.length > 0
+            ? profile.studentId
             : undefined;
         const nextReason =
-          typeof data?.statusReason === 'string' && data.statusReason.length > 0
-            ? data.statusReason
+          typeof profile.statusReason === 'string' &&
+          profile.statusReason.length > 0
+            ? profile.statusReason
             : undefined;
 
         if (nextStatus) {
@@ -228,7 +229,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           uid: user.uid,
           email: user.email || '',
           role: 'STUDENT',
-          studentStatus: nextStatus ?? readSavedDeviceAccount(user.uid)?.studentStatus ?? null,
+          studentStatus:
+            nextStatus ?? readSavedDeviceAccount(user.uid)?.studentStatus ?? null,
           studentId: nextStudentId,
           statusReason: nextReason,
           savedAt: new Date().toISOString(),
@@ -237,10 +239,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       (err) => {
         reportRuntimeIssue(
           'auth-student-profile-listener',
-          'firestore-rules',
-          `Firestore listener error on studentProfiles/${user.uid}`,
-          err,
-          'Verify firestore.rules allows the authenticated student to read their own studentProfiles/{uid} document.'
+          'runtime',
+          `Student profile sync error for ${user.uid}`,
+          err
         );
       }
     );
@@ -280,6 +281,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const task = (async () => {
       try {
+        clearApiSubscriptionCache();
         clearSavedDeviceAccount();
         await Promise.race([
           disableBrowserPushNotifications().catch(() => undefined),

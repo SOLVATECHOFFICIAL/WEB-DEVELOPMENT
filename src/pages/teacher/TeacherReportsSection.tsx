@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -122,6 +122,7 @@ export function TeacherReportsSection({
   const [exportingFormat, setExportingFormat] = useState<
     'csv' | 'xlsx' | 'pdf' | null
   >(null);
+  const lastReportRequestKeyRef = useRef<string>('');
 
   const activeFilters = useMemo<ReportFilters>(
     () => ({
@@ -207,6 +208,17 @@ export function TeacherReportsSection({
   // Also sync authoritative server-side aggregated report (cached when unfiltered)
   useEffect(() => {
     if (!user) return;
+    const requestKey = JSON.stringify({
+      uid: user.uid,
+      filters: activeFilters,
+      a: attendance.length,
+      c: classes.length,
+      p: profiles.length,
+    });
+    if (lastReportRequestKeyRef.current === requestKey) {
+      return;
+    }
+
     let active = true;
     const timer = setTimeout(() => {
       setSyncingServer(true);
@@ -214,18 +226,23 @@ export function TeacherReportsSection({
         .then((res) => {
           if (!active) return;
           if (res.available) {
+            lastReportRequestKeyRef.current = requestKey;
             setServerReport(res.report);
           } else {
+            lastReportRequestKeyRef.current = '';
             setServerReport(null);
           }
         })
         .catch(() => {
-          if (active) setServerReport(null);
+          if (active) {
+            lastReportRequestKeyRef.current = '';
+            setServerReport(null);
+          }
         })
         .finally(() => {
           if (active) setSyncingServer(false);
         });
-    }, 180);
+    }, 450);
 
     return () => {
       active = false;
@@ -242,6 +259,15 @@ export function TeacherReportsSection({
         ...activeFilters,
         forceRefresh: true,
       });
+      if (user) {
+        lastReportRequestKeyRef.current = JSON.stringify({
+          uid: user.uid,
+          filters: activeFilters,
+          a: attendance.length,
+          c: classes.length,
+          p: profiles.length,
+        });
+      }
       if (res.available) {
         setServerReport(res.report);
         showToast({

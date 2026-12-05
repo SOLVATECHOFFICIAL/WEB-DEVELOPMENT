@@ -27,8 +27,13 @@ import {
 import {
   getCachedApprovedStudents,
   getCachedClasses,
+  getCachedStudentProfileByUid,
+  getRecordedStudentUidsForClass,
+  invalidateAttendanceCache,
+  invalidateAttendanceCodesCache,
   invalidateAuditLogsCache,
   invalidateClassesCache,
+  signalLiveDashboardField,
   type CachedDoc,
 } from './firestoreCache.js';
 import { deliverNotificationsToUsers } from './notificationService.js';
@@ -99,11 +104,11 @@ async function requireVerifiedApprovedStudent(idToken: string) {
     );
   }
 
-  const studentSnap = await admin.db
-    .collection('studentProfiles')
-    .doc(decoded.uid)
-    .get();
-  if (!studentSnap.exists) {
+  let studentRes = await getCachedStudentProfileByUid(admin.db, decoded.uid);
+  if (!studentRes.exists || studentRes.data?.accountStatus !== 'APPROVED') {
+    studentRes = await getCachedStudentProfileByUid(admin.db, decoded.uid, true);
+  }
+  if (!studentRes.exists || !studentRes.data) {
     throw new HttpRouteError(
       403,
       'STUDENT_NOT_FOUND',
@@ -111,7 +116,7 @@ async function requireVerifiedApprovedStudent(idToken: string) {
     );
   }
 
-  const studentData = studentSnap.data()!;
+  const studentData = studentRes.data;
   if (studentData.accountStatus !== 'APPROVED') {
     throw new HttpRouteError(
       403,
@@ -218,7 +223,7 @@ export async function syncLiveAttendanceRtdb(
 
     await Promise.all([
       rtdb.ref('activeAttendanceSessions').set(activeSessions),
-      rtdb.ref('liveDashboard').set({
+      rtdb.ref('liveDashboard').update({
         activeSessionCount: activeIds.length,
         liveClassId,
         lastUpdatedAt: nowMs,
@@ -486,6 +491,7 @@ export async function handleStudentPhysicalAttendance(
     now: nowIso,
   });
 
+  invalidateAttendanceCache(uid);
   await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
   return {
     recordId: result.recordId,
@@ -678,6 +684,8 @@ export async function handleTeacherAttendanceCodeMutation(
       })
       .catch(() => undefined);
     invalidateAuditLogsCache();
+    invalidateAttendanceCodesCache();
+    signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
 
     await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
 
@@ -776,6 +784,8 @@ export async function handleTeacherAttendanceCodeMutation(
       })
       .catch(() => undefined);
     invalidateAuditLogsCache();
+    invalidateAttendanceCodesCache();
+    signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
 
     await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
     return { codeRecord: updatedRecord };
@@ -1035,6 +1045,9 @@ export async function handleStudentOnlineAttendance(
     now: nowIso,
   });
 
+  invalidateAttendanceCache(uid);
+  invalidateAttendanceCodesCache();
+  signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
   await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
   return {
     recordId: result.recordId,
@@ -1105,18 +1118,24 @@ export async function finalizeClosedClassAbsences(
       return { finalizedClasses: 0, absentRecordsCreated: 0 };
     }
 
-    const approvedDocs = await getCachedApprovedStudents(db);
-    const approvedStudents = approvedDocs.map((d) => ({
-      uid: d.id,
-      ...(d.data as {
-        fullName?: string;
-        email?: string;
-        studentId?: string;
-        accountStatus?: string;
-        reviewedAt?: string;
-        createdAt?: string;
-      }),
-    }));
+    const needsAbsenceCheck = closedPendingClasses.some(
+      (docItem) =>
+        !(docItem.data as { absencesFinalizedAt?: string }).absencesFinalizedAt
+    );
+
+    const approvedStudents = needsAbsenceCheck
+      ? (await getCachedApprovedStudents(db)).map((d) => ({
+          uid: d.id,
+          ...(d.data as {
+            fullName?: string;
+            email?: string;
+            studentId?: string;
+            accountStatus?: string;
+            reviewedAt?: string;
+            createdAt?: string;
+          }),
+        }))
+      : [];
 
     let finalizedClasses = 0;
     let absentRecordsCreated = 0;
@@ -1135,18 +1154,10 @@ export async function finalizeClosedClassAbsences(
       const effectiveStatus = resolveEffectiveClassStatus(cls, nowMs);
 
       if (!cls.absencesFinalizedAt) {
-        const existingAttendanceSnap = await db
-          .collection('attendance')
-          .where('classId', '==', classId)
-          .get();
-
-        const alreadyRecordedUids = new Set<string>();
-        for (const rec of existingAttendanceSnap.docs) {
-          const uidVal = rec.data()?.studentUid;
-          if (typeof uidVal === 'string' && uidVal.length > 0) {
-            alreadyRecordedUids.add(uidVal);
-          }
-        }
+        const alreadyRecordedUids = await getRecordedStudentUidsForClass(
+          db,
+          classId
+        );
 
         const missingEligible = approvedStudents.filter(
           (student) =>
@@ -1259,6 +1270,9 @@ export async function finalizeClosedClassAbsences(
       }
     }
 
+    if (absentRecordsCreated > 0) {
+      invalidateAttendanceCache();
+    }
     if (classesMutated) {
       invalidateClassesCache();
       await rtdb.ref('liveState/classesUpdatedAt').set(nowMs).catch(() => undefined);
@@ -1271,7 +1285,7 @@ export async function finalizeClosedClassAbsences(
       rtdb,
       nowMs,
       refreshedClasses,
-      classesMutated,
+      classesMutated || absentRecordsCreated > 0,
       supporterRtdb
     );
     return { finalizedClasses, absentRecordsCreated };

@@ -17,13 +17,16 @@ import {
   getCachedAnnouncements,
   getCachedClasses,
   invalidateAnnouncementsCache,
-  invalidateApprovedStudentsCache,
+  invalidateAttendanceCache,
+  invalidateAttendanceCodesCache,
   invalidateAuditLogsCache,
   invalidateClassesCache,
   invalidateFcmTokensCache,
   invalidateProgrammeSettingsCache,
+  invalidateStudentProfilesCache,
   invalidateUserNotificationsCache,
   invalidateUserPrefsCache,
+  signalLiveDashboardField,
 } from './firestoreCache.js';
 import { deliverNotificationsToApprovedStudents, deliverNotificationsToUsers } from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
@@ -176,11 +179,12 @@ export async function handleDeleteStudentAccount(
   });
   await globalBatch.commit();
 
-  invalidateApprovedStudentsCache();
+  invalidateStudentProfilesCache(studentUid);
   invalidateUserPrefsCache(studentUid);
   invalidateFcmTokensCache(studentUid);
   invalidateUserNotificationsCache(studentUid);
   invalidateAuditLogsCache();
+  signalLiveDashboardField(primary.rtdb, { studentsUpdatedAt: Date.now() });
 
   // Best-effort cleanup of auth user and related tokens/notifications
   await auth.deleteUser(studentUid).catch(() => undefined);
@@ -402,6 +406,7 @@ export async function handleTeacherClassMutation(
           { merge: true }
         );
       invalidateProgrammeSettingsCache();
+      signalLiveDashboardField(rtdb, { settingsUpdatedAt: nowMs });
     }
 
     invalidateClassesCache();
@@ -557,7 +562,10 @@ export async function handleTeacherClassMutation(
     await globalBatch.commit();
 
     invalidateClassesCache();
+    invalidateAttendanceCache();
+    invalidateAttendanceCodesCache();
     invalidateAuditLogsCache();
+    signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
     await invalidateCachedInstitutionReport(globalDb);
     const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
     await Promise.all([
@@ -968,6 +976,9 @@ export async function handleCorrectAttendanceRecord(
     { merge: true }
   );
 
+  invalidateAttendanceCache(
+    typeof data.studentUid === 'string' ? data.studentUid : undefined
+  );
   await invalidateCachedInstitutionReport(globalDb);
 
   await globalDb.collection('auditLogs').doc().set({
@@ -1378,6 +1389,7 @@ export async function handleUpdateProgrammePreferences(
     );
 
   invalidateProgrammeSettingsCache();
+  signalLiveDashboardField(primary.rtdb, { settingsUpdatedAt: Date.now() });
 
   await globalDb.collection('auditLogs').doc().set({
     action: 'PROGRAMME_PREFERENCES_UPDATED',

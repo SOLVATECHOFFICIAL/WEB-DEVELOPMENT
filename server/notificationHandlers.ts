@@ -208,10 +208,16 @@ export async function handleUpdateNotificationPreferences(
 }
 
 export async function handleGetUserNotifications(
-  idToken: string
+  idToken: string,
+  forceRefresh = false
 ): Promise<{ notifications: Array<Record<string, unknown>> }> {
   const { services, uid } = await requireVerifiedUser(idToken);
-  const items = await getCachedUserNotifications(services.globalDb, uid, false, 80);
+  const items = await getCachedUserNotifications(
+    services.globalDb,
+    uid,
+    forceRefresh,
+    80
+  );
   return {
     notifications: items.map((docItem) => ({
       ...docItem.data,

@@ -9,7 +9,10 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { createApiSignalSubscription } from './apiSubscription';
+import {
+  createApiSignalSubscription,
+  emitAppRefreshEvent,
+} from './apiSubscription';
 import {
   NOTIFICATIONS_UPDATED_EVENT,
   markAllNotificationsAsRead,
@@ -41,6 +44,8 @@ import { AuthDomainError } from '../utils/firebaseErrors';
 
 export const CLASSES_UPDATED_EVENT = 'webdev-classes-updated';
 export const ANNOUNCEMENTS_UPDATED_EVENT = 'webdev-announcements-updated';
+export const ATTENDANCE_UPDATED_EVENT = 'webdev-attendance-updated';
+export const STUDENT_PROFILE_UPDATED_EVENT = 'webdev-student-profile-updated';
 
 export interface StudentPersonalProfileUpdate {
   firstName: string;
@@ -62,20 +67,43 @@ export function subscribeToStudentProfile(
   onData: (profile: StudentProfile | null) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
+  if (!uid) {
     onData(null);
     return () => {};
   }
 
-  return onSnapshot(
-    doc(db, 'studentProfiles', uid),
-    (snapshot) => {
-      onData(snapshot.exists() ? (snapshot.data() as StudentProfile) : null);
+  return createApiSignalSubscription<
+    { profile?: StudentProfile | null },
+    StudentProfile | null
+  >({
+    cacheKey: `student-profile:${uid}`,
+    endpoint: '/api/student/profile',
+    appendRefreshOnSignal: false,
+    mapResponse: (payload) => payload.profile ?? null,
+    onData,
+    onError,
+    windowEvents: [STUDENT_PROFILE_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToUnreadNotificationCount(uid, () => onTrigger()),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData(null);
+        return () => {};
+      }
+
+      return onSnapshot(
+        doc(db, 'studentProfiles', uid),
+        (snapshot) => {
+          onData(
+            snapshot.exists() ? (snapshot.data() as StudentProfile) : null
+          );
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
 }
 
 function sortClassesList(items: ClassRecord[]): ClassRecord[] {
@@ -93,6 +121,7 @@ export function subscribeToProgrammeClasses(
   onError?: (error: Error) => void
 ): Unsubscribe {
   return createApiSignalSubscription<{ classes?: ClassRecord[] }, ClassRecord[]>({
+    cacheKey: 'programme-classes',
     endpoint: '/api/classes',
     mapResponse: (payload) => sortClassesList(payload.classes ?? []),
     onData,
@@ -128,40 +157,70 @@ export function subscribeToProgrammeClasses(
   });
 }
 
+function sortStudentAttendanceList(
+  items: AttendanceRecord[]
+): AttendanceRecord[] {
+  const sorted = [...items];
+  sorted.sort((a, b) => {
+    const tsA = Date.parse(a.correctedAt || a.markedAt || '') || 0;
+    const tsB = Date.parse(b.correctedAt || b.markedAt || '') || 0;
+    if (tsB !== tsA) return tsB - tsA;
+    return (b.classDate || '').localeCompare(a.classDate || '');
+  });
+  return sorted;
+}
+
 export function subscribeToStudentAttendance(
   uid: string,
   onData: (records: AttendanceRecord[]) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
+  if (!uid) {
     onData([]);
     return () => {};
   }
 
-  const q = query(
-    collection(db, 'attendance'),
-    where('studentUid', '==', uid),
-    limit(300)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) => ({
-        ...(docSnap.data() as AttendanceRecord),
-        id: docSnap.id,
-      }));
-      items.sort((a, b) => {
-        const tsA = Date.parse(a.correctedAt || a.markedAt || '') || 0;
-        const tsB = Date.parse(b.correctedAt || b.markedAt || '') || 0;
-        if (tsB !== tsA) return tsB - tsA;
-        return (b.classDate || '').localeCompare(a.classDate || '');
-      });
-      onData(items);
+  return createApiSignalSubscription<
+    { records?: AttendanceRecord[] },
+    AttendanceRecord[]
+  >({
+    cacheKey: `student-attendance:${uid}`,
+    endpoint: '/api/student/attendance',
+    appendRefreshOnSignal: false,
+    mapResponse: (payload) => sortStudentAttendanceList(payload.records ?? []),
+    onData,
+    onError,
+    windowEvents: [ATTENDANCE_UPDATED_EVENT, CLASSES_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToLiveStatePath('liveState/attendanceUpdatedAt', () =>
+        onTrigger()
+      ),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData([]);
+        return () => {};
+      }
+
+      const q = query(
+        collection(db, 'attendance'),
+        where('studentUid', '==', uid),
+        limit(300)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((docSnap) => ({
+            ...(docSnap.data() as AttendanceRecord),
+            id: docSnap.id,
+          }));
+          onData(sortStudentAttendanceList(items));
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
 }
 
 function sortAnnouncementsList(
@@ -187,6 +246,7 @@ export function subscribeToPublishedAnnouncements(
     { announcements?: AnnouncementRecord[] },
     AnnouncementRecord[]
   >({
+    cacheKey: 'student-announcements',
     endpoint: '/api/announcements',
     mapResponse: (payload) =>
       sortAnnouncementsList(
@@ -254,6 +314,7 @@ export function subscribeToStudentNotifications(
     { notifications?: NotificationRecord[] },
     NotificationRecord[]
   >({
+    cacheKey: `notifications:${uid}`,
     endpoint: '/api/notifications',
     mapResponse: (payload) =>
       sortNotificationsList(payload.notifications ?? []),
@@ -344,6 +405,7 @@ export async function updateStudentPersonalProfile(
   }>(response);
 
   if (parsed.ok && parsed.data) {
+    emitAppRefreshEvent(STUDENT_PROFILE_UPDATED_EVENT);
     return parsed.data;
   }
 
@@ -373,6 +435,7 @@ export async function updateStudentPersonalProfile(
       updatedAt: now,
     }).catch(() => undefined);
 
+    emitAppRefreshEvent(STUDENT_PROFILE_UPDATED_EVENT);
     return {
       firstName,
       middleName,

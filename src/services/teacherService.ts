@@ -23,6 +23,7 @@ import {
 } from './realtimeService';
 import {
   ANNOUNCEMENTS_UPDATED_EVENT,
+  ATTENDANCE_UPDATED_EVENT,
   CLASSES_UPDATED_EVENT,
 } from './studentService';
 import {
@@ -45,6 +46,9 @@ import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
 
 export const AUDIT_LOGS_UPDATED_EVENT = 'webdev-audit-logs-updated';
+export const STUDENTS_UPDATED_EVENT = 'webdev-students-updated';
+export const SETTINGS_UPDATED_EVENT = 'webdev-settings-updated';
+const CODES_UPDATED_EVENT = 'webdev-attendance-codes-updated';
 
 export type TeacherClassAction = 'CREATE' | 'EDIT' | 'RESCHEDULE' | 'CANCEL';
 
@@ -115,100 +119,165 @@ export interface ProgrammePreferencesInput {
 // Shared Real-Time Firestore Subscriptions (Synced across all 3 Teacher Admins)
 // =============================================================================
 
+function sortStudentProfilesList(items: StudentProfile[]): StudentProfile[] {
+  const sorted = [...items];
+  sorted.sort((a, b) => {
+    const tsA = Date.parse(a.createdAt || a.updatedAt || '') || 0;
+    const tsB = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+    if (tsB !== tsA) return tsB - tsA;
+    return (b.createdAt || b.updatedAt || '').localeCompare(
+      a.createdAt || a.updatedAt || ''
+    );
+  });
+  return sorted;
+}
+
 export function subscribeToStudentProfiles(
   onData: (profiles: StudentProfile[]) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
-    onData([]);
-    return () => {};
-  }
+  return createApiSignalSubscription<
+    { students?: StudentProfile[] },
+    StudentProfile[]
+  >({
+    cacheKey: 'teacher-students',
+    endpoint: '/api/teacher/students',
+    mapResponse: (payload) => sortStudentProfilesList(payload.students ?? []),
+    onData,
+    onError,
+    windowEvents: [STUDENTS_UPDATED_EVENT, AUDIT_LOGS_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToLiveStatePath('liveDashboard/studentsUpdatedAt', () =>
+        onTrigger()
+      ),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData([]);
+        return () => {};
+      }
 
-  const q = query(
-    collection(db, 'studentProfiles'),
-    orderBy('createdAt', 'desc'),
-    limit(400)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) => ({
-        ...(docSnap.data() as StudentProfile),
-        uid: docSnap.id,
-      }));
-      items.sort((a, b) => {
-        const tsA = Date.parse(a.createdAt || a.updatedAt || '') || 0;
-        const tsB = Date.parse(b.createdAt || b.updatedAt || '') || 0;
-        if (tsB !== tsA) return tsB - tsA;
-        return (b.createdAt || b.updatedAt || '').localeCompare(
-          a.createdAt || a.updatedAt || ''
-        );
-      });
-      onData(items);
+      const q = query(
+        collection(db, 'studentProfiles'),
+        orderBy('createdAt', 'desc'),
+        limit(400)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((docSnap) => ({
+            ...(docSnap.data() as StudentProfile),
+            uid: docSnap.id,
+          }));
+          onData(sortStudentProfilesList(items));
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
 }
 
 export function subscribeToProgrammeSettings(
   onData: (settings: ApplicationSettings | null) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
-    onData(null);
-    return () => {};
-  }
+  return createApiSignalSubscription<
+    { settings?: ApplicationSettings | null },
+    ApplicationSettings | null
+  >({
+    cacheKey: 'teacher-programme-settings',
+    endpoint: '/api/teacher/programme-settings',
+    mapResponse: (payload) => payload.settings ?? null,
+    onData,
+    onError,
+    windowEvents: [SETTINGS_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToLiveStatePath('liveDashboard/settingsUpdatedAt', () =>
+        onTrigger()
+      ),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData(null);
+        return () => {};
+      }
 
-  return onSnapshot(
-    doc(db, 'applicationSettings', 'programme'),
-    (snapshot) => {
-      onData(
-        snapshot.exists() ? (snapshot.data() as ApplicationSettings) : null
+      return onSnapshot(
+        doc(db, 'applicationSettings', 'programme'),
+        (snapshot) => {
+          onData(
+            snapshot.exists()
+              ? (snapshot.data() as ApplicationSettings)
+              : null
+          );
+        },
+        (error) => {
+          onError?.(error);
+        }
       );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
+}
+
+function sortTeacherAttendanceList(
+  items: AttendanceRecord[]
+): AttendanceRecord[] {
+  const sorted = [...items];
+  sorted.sort((a, b) => {
+    const tsA = Date.parse(a.correctedAt || a.markedAt || '') || 0;
+    const tsB = Date.parse(b.correctedAt || b.markedAt || '') || 0;
+    if (tsB !== tsA) return tsB - tsA;
+    const keyA = a.correctedAt || a.markedAt || a.classDate || '';
+    const keyB = b.correctedAt || b.markedAt || b.classDate || '';
+    return keyB.localeCompare(keyA);
+  });
+  return sorted;
 }
 
 export function subscribeToAllAttendance(
   onData: (records: AttendanceRecord[]) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
-  if (!db) {
-    onData([]);
-    return () => {};
-  }
+  return createApiSignalSubscription<
+    { records?: AttendanceRecord[] },
+    AttendanceRecord[]
+  >({
+    cacheKey: 'teacher-attendance',
+    endpoint: '/api/teacher/attendance',
+    mapResponse: (payload) => sortTeacherAttendanceList(payload.records ?? []),
+    onData,
+    onError,
+    windowEvents: [ATTENDANCE_UPDATED_EVENT, CLASSES_UPDATED_EVENT],
+    subscribeRtdbSignal: (onTrigger) =>
+      subscribeToLiveStatePath('liveState/attendanceUpdatedAt', () =>
+        onTrigger()
+      ),
+    createFirestoreFallback: () => {
+      if (!db) {
+        onData([]);
+        return () => {};
+      }
 
-  const q = query(
-    collection(db, 'attendance'),
-    orderBy('markedAt', 'desc'),
-    limit(1500)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((docSnap) => ({
-        ...(docSnap.data() as AttendanceRecord),
-        id: docSnap.id,
-      }));
-      items.sort((a, b) => {
-        const tsA = Date.parse(a.correctedAt || a.markedAt || '') || 0;
-        const tsB = Date.parse(b.correctedAt || b.markedAt || '') || 0;
-        if (tsB !== tsA) return tsB - tsA;
-        const keyA = a.correctedAt || a.markedAt || a.classDate || '';
-        const keyB = b.correctedAt || b.markedAt || b.classDate || '';
-        return keyB.localeCompare(keyA);
-      });
-      onData(items);
+      const q = query(
+        collection(db, 'attendance'),
+        orderBy('markedAt', 'desc'),
+        limit(1500)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((docSnap) => ({
+            ...(docSnap.data() as AttendanceRecord),
+            id: docSnap.id,
+          }));
+          onData(sortTeacherAttendanceList(items));
+        },
+        (error) => {
+          onError?.(error);
+        }
+      );
     },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  });
 }
 
 function sortTeacherAnnouncements(
@@ -234,6 +303,7 @@ export function subscribeToAllAnnouncements(
     { announcements?: AnnouncementRecord[] },
     AnnouncementRecord[]
   >({
+    cacheKey: 'teacher-announcements',
     endpoint: '/api/announcements',
     mapResponse: (payload) =>
       sortTeacherAnnouncements(payload.announcements ?? []),
@@ -291,6 +361,7 @@ export function subscribeToTeacherAuditLogs(
     { logs?: AuditLogRecord[] },
     AuditLogRecord[]
   >({
+    cacheKey: 'teacher-audit-logs',
     endpoint: '/api/teacher/audit-logs',
     mapResponse: (payload) => sortAuditLogs(payload.logs ?? []),
     onData,
@@ -391,6 +462,7 @@ export function subscribeToTeacherNotifications(
     { notifications?: NotificationRecord[] },
     NotificationRecord[]
   >({
+    cacheKey: `notifications:${uid}`,
     endpoint: '/api/notifications',
     mapResponse: (payload) =>
       sortTeacherNotifications(payload.notifications ?? []),
@@ -477,6 +549,7 @@ export async function deleteStudentAccount(params: {
   }>('/api/teacher/delete-student', params);
 
   if (result.ok) {
+    emitAppRefreshEvent(STUDENTS_UPDATED_EVENT);
     emitAppRefreshEvent(AUDIT_LOGS_UPDATED_EVENT);
     return result.data;
   }
@@ -494,6 +567,7 @@ export async function deleteStudentAccount(params: {
         () => undefined
       ),
     ]);
+    emitAppRefreshEvent(STUDENTS_UPDATED_EVENT);
     emitAppRefreshEvent(AUDIT_LOGS_UPDATED_EVENT);
     return { studentUid: params.studentUid, deletedAt: now };
   }
@@ -519,6 +593,17 @@ export async function mutateTeacherClass(
   if (result.ok) {
     emitAppRefreshEvent(CLASSES_UPDATED_EVENT);
     emitAppRefreshEvent(AUDIT_LOGS_UPDATED_EVENT);
+    if (
+      input.action === 'CREATE' &&
+      input.attendanceType !== 'online' &&
+      input.saveAsDefaultLocation !== false
+    ) {
+      emitAppRefreshEvent(SETTINGS_UPDATED_EVENT);
+    }
+    if (input.action === 'CANCEL') {
+      emitAppRefreshEvent(ATTENDANCE_UPDATED_EVENT);
+      emitAppRefreshEvent(CODES_UPDATED_EVENT);
+    }
     return result.data;
   }
 
@@ -744,6 +829,7 @@ export async function correctAttendanceToExcused(params: {
   }>('/api/teacher/attendance-correct', params);
 
   if (result.ok) {
+    emitAppRefreshEvent(ATTENDANCE_UPDATED_EVENT);
     emitAppRefreshEvent(AUDIT_LOGS_UPDATED_EVENT);
     return result.data;
   }
@@ -758,6 +844,7 @@ export async function correctAttendanceToExcused(params: {
       teacherUid: auth.currentUser.uid,
       correctedAt: now,
     });
+    emitAppRefreshEvent(ATTENDANCE_UPDATED_EVENT);
     emitAppRefreshEvent(AUDIT_LOGS_UPDATED_EVENT);
     return { recordId: params.recordId, status: 'present', correctedAt: now };
   }
@@ -886,6 +973,7 @@ export async function updateProgrammePreferences(
   >('/api/teacher/programme-preferences', input);
 
   if (result.ok) {
+    emitAppRefreshEvent(SETTINGS_UPDATED_EVENT);
     emitAppRefreshEvent(AUDIT_LOGS_UPDATED_EVENT);
     return result.data;
   }
@@ -925,6 +1013,7 @@ export async function updateProgrammePreferences(
       },
       { merge: true }
     );
+    emitAppRefreshEvent(SETTINGS_UPDATED_EVENT);
     emitAppRefreshEvent(AUDIT_LOGS_UPDATED_EVENT);
     return {
       ...input,

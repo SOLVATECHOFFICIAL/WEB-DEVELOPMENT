@@ -13,6 +13,7 @@ import {
   getCachedActiveTeachers,
   getCachedApprovedStudents,
   getCachedClasses,
+  getRecordedStudentUidsForClass,
   hasSentReminderKey,
   markSentReminderKey,
   type CachedDoc,
@@ -276,17 +277,10 @@ export async function processScheduledClassReminders(
     let recordedStudentUids: Set<string> | null = null;
 
     if (triggers.some((trigger) => trigger.skipRecordedAttendees)) {
-      const attendanceSnap = await primary.db
-        .collection('attendance')
-        .where('classId', '==', cls.id)
-        .get();
-      recordedStudentUids = new Set<string>();
-      for (const attDoc of attendanceSnap.docs) {
-        const uidVal = attDoc.data()?.studentUid;
-        if (typeof uidVal === 'string' && uidVal) {
-          recordedStudentUids.add(uidVal);
-        }
-      }
+      recordedStudentUids = await getRecordedStudentUidsForClass(
+        primary.db,
+        cls.id
+      );
     }
 
     const eligibleStudents = approvedStudents.filter((student) => {

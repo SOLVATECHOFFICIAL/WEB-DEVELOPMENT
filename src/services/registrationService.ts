@@ -27,7 +27,37 @@ import type {
 } from '../types/programme';
 import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
+import { emitAppRefreshEvent } from './apiSubscription';
 import { reportRuntimeIssue } from './diagnosticsService';
+
+const REGISTRATION_CACHE_TTL_MS = 60_000;
+const MAINTENANCE_CACHE_TTL_MS = 60_000;
+const STATUS_VISIBILITY_THROTTLE_MS = 180_000;
+
+let registrationFetchCache: {
+  value: { registrationOpen: boolean; adminConfigured: boolean };
+  fetchedAt: number;
+} | null = null;
+let registrationFetchInFlight: Promise<{
+  registrationOpen: boolean;
+  adminConfigured: boolean;
+}> | null = null;
+
+let maintenanceFetchCache: {
+  value: {
+    maintenanceMode: boolean;
+    updatedAt?: string;
+    updatedByEmail?: string;
+    adminConfigured: boolean;
+  };
+  fetchedAt: number;
+} | null = null;
+let maintenanceFetchInFlight: Promise<{
+  maintenanceMode: boolean;
+  updatedAt?: string;
+  updatedByEmail?: string;
+  adminConfigured: boolean;
+}> | null = null;
 
 export interface StudentRegistrationInput {
   firstName: string;
@@ -104,125 +134,169 @@ function subscribeSharedProgrammeSettingsDoc(
   };
 }
 
-export async function fetchRegistrationStatus(): Promise<{
+export async function fetchRegistrationStatus(
+  force = false
+): Promise<{
   registrationOpen: boolean;
   adminConfigured: boolean;
 }> {
-  try {
-    const response = await fetch('/api/registration/status');
-    const parsed = await parseApiResponse<{
-      registrationOpen: boolean;
-      adminConfigured: boolean;
-    }>(response);
-    if (parsed.ok && parsed.data) {
-      return parsed.data;
-    }
-    reportRuntimeIssue(
-      'registration-status-api',
-      'api',
-      'GET /api/registration/status failed',
-      parsed.error || `HTTP ${parsed.status}`,
-      'Check server.ts /api/registration/status and Firebase Admin configuration.'
-    );
-  } catch (err) {
-    reportRuntimeIssue(
-      'registration-status-api',
-      'api',
-      'GET /api/registration/status network error',
-      err
-    );
+  const now = Date.now();
+  if (
+    !force &&
+    registrationFetchCache &&
+    now - registrationFetchCache.fetchedAt < REGISTRATION_CACHE_TTL_MS
+  ) {
+    return registrationFetchCache.value;
   }
 
-  if (db) {
+  if (registrationFetchInFlight) {
+    return registrationFetchInFlight;
+  }
+
+  registrationFetchInFlight = (async () => {
     try {
-      const settingsSnap = await getDoc(
-        doc(db, 'applicationSettings', 'programme')
-      );
-      if (settingsSnap.exists()) {
-        return {
-          registrationOpen: settingsSnap.data()?.registrationOpen !== false,
-          adminConfigured: false,
-        };
+      const response = await fetch('/api/registration/status', {
+        cache: 'no-store',
+      });
+      const parsed = await parseApiResponse<{
+        registrationOpen: boolean;
+        adminConfigured: boolean;
+      }>(response);
+      if (parsed.ok && parsed.data) {
+        registrationFetchCache = { value: parsed.data, fetchedAt: Date.now() };
+        return parsed.data;
       }
-      return { registrationOpen: true, adminConfigured: false };
+      reportRuntimeIssue(
+        'registration-status-api',
+        'api',
+        'GET /api/registration/status failed',
+        parsed.error || `HTTP ${parsed.status}`,
+        'Check server.ts /api/registration/status and Firebase Admin configuration.'
+      );
     } catch (err) {
       reportRuntimeIssue(
-        'registration-status-firestore',
-        'firestore-rules',
-        'Firestore read failed on applicationSettings/programme',
-        err,
-        'Deploy firestore.rules allowing public get on applicationSettings/programme and verify Cloud Firestore is enabled.'
+        'registration-status-api',
+        'api',
+        'GET /api/registration/status network error',
+        err
       );
     }
-  }
 
-  return { registrationOpen: false, adminConfigured: false };
+    if (db) {
+      try {
+        const settingsSnap = await getDoc(
+          doc(db, 'applicationSettings', 'programme')
+        );
+        if (settingsSnap.exists()) {
+          const val = {
+            registrationOpen: settingsSnap.data()?.registrationOpen !== false,
+            adminConfigured: false,
+          };
+          registrationFetchCache = { value: val, fetchedAt: Date.now() };
+          return val;
+        }
+        const val = { registrationOpen: true, adminConfigured: false };
+        registrationFetchCache = { value: val, fetchedAt: Date.now() };
+        return val;
+      } catch (err) {
+        reportRuntimeIssue(
+          'registration-status-firestore',
+          'firestore-rules',
+          'Firestore read failed on applicationSettings/programme',
+          err,
+          'Deploy firestore.rules allowing public get on applicationSettings/programme and verify Cloud Firestore is enabled.'
+        );
+      }
+    }
+
+    return { registrationOpen: false, adminConfigured: false };
+  })().finally(() => {
+    registrationFetchInFlight = null;
+  });
+
+  return registrationFetchInFlight;
 }
 
 export function subscribeToRegistrationStatus(
   onUpdate: (status: { registrationOpen: boolean; resolved: boolean }) => void
 ): Unsubscribe {
   let active = true;
-  let firestoreKnown = false;
-  let firestoreOpen = true;
-  let apiKnown = false;
-  let apiOpen = true;
+  let fallbackUnsub: Unsubscribe | null = null;
+  let lastFetchAt = 0;
 
-  const emit = () => {
-    if (!active) return;
-    if (!firestoreKnown && !apiKnown) return;
-    const resolvedOpen =
-      (firestoreKnown ? firestoreOpen : true) && (apiKnown ? apiOpen : true);
-    onUpdate({ registrationOpen: resolvedOpen, resolved: true });
+  const refreshFromApi = (force = false) => {
+    void fetchRegistrationStatus(force)
+      .then((status) => {
+        if (!active) return;
+        lastFetchAt = Date.now();
+        onUpdate({ registrationOpen: status.registrationOpen, resolved: true });
+        if (!status.adminConfigured && db && !fallbackUnsub) {
+          fallbackUnsub = subscribeSharedProgrammeSettingsDoc(
+            (data) => {
+              if (!active) return;
+              onUpdate({
+                registrationOpen: data ? data.registrationOpen !== false : true,
+                resolved: true,
+              });
+            },
+            () => {
+              if (!active) return;
+              onUpdate({ registrationOpen: false, resolved: true });
+            }
+          );
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        reportRuntimeIssue(
+          'registration-status-fetch',
+          'runtime',
+          'Failed to fetch registration status',
+          err
+        );
+        onUpdate({ registrationOpen: false, resolved: true });
+      });
   };
 
-  void fetchRegistrationStatus()
-    .then((status) => {
-      apiKnown = true;
-      apiOpen = status.registrationOpen;
-      emit();
-    })
-    .catch((err) => {
-      reportRuntimeIssue(
-        'registration-status-fetch',
-        'runtime',
-        'Failed to fetch registration status',
-        err
-      );
-      apiKnown = true;
-      apiOpen = false;
-      emit();
-    });
+  const handleSettingsUpdated = () => {
+    registrationFetchCache = null;
+    refreshFromApi(true);
+  };
 
-  if (!db) {
-    return () => {
-      active = false;
-    };
+  const handleVisibility = () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      Date.now() - lastFetchAt >= STATUS_VISIBILITY_THROTTLE_MS
+    ) {
+      refreshFromApi(true);
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('webdev-settings-updated', handleSettingsUpdated);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
   }
 
-  const unsub = subscribeSharedProgrammeSettingsDoc(
-    (data) => {
-      firestoreKnown = true;
-      firestoreOpen = data ? data.registrationOpen !== false : true;
-      emit();
-    },
-    (err) => {
-      reportRuntimeIssue(
-        'registration-status-snapshot',
-        'firestore-rules',
-        'Firestore listener blocked on applicationSettings/programme',
-        err,
-        'Deploy firestore.rules allowing public get on applicationSettings/programme.'
-      );
-      firestoreKnown = true;
-      firestoreOpen = false;
-      emit();
-    }
-  );
+  refreshFromApi(false);
 
   return () => {
     active = false;
-    unsub();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(
+        'webdev-settings-updated',
+        handleSettingsUpdated
+      );
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
+    if (fallbackUnsub) {
+      fallbackUnsub();
+      fallbackUnsub = null;
+    }
   };
 }
 
@@ -233,136 +307,169 @@ export interface MaintenanceStatusSnapshot {
   resolved: boolean;
 }
 
-export async function fetchMaintenanceStatus(): Promise<{
+export async function fetchMaintenanceStatus(force = false): Promise<{
   maintenanceMode: boolean;
   updatedAt?: string;
   updatedByEmail?: string;
   adminConfigured: boolean;
 }> {
-  try {
-    const response = await fetch('/api/maintenance/status');
-    const parsed = await parseApiResponse<{
-      maintenanceMode: boolean;
-      updatedAt?: string;
-      updatedByEmail?: string;
-      adminConfigured: boolean;
-    }>(response);
-    if (parsed.ok && parsed.data) {
-      return parsed.data;
-    }
-  } catch {
-    // Non-fatal fallback to Firestore read below
+  const now = Date.now();
+  if (
+    !force &&
+    maintenanceFetchCache &&
+    now - maintenanceFetchCache.fetchedAt < MAINTENANCE_CACHE_TTL_MS
+  ) {
+    return maintenanceFetchCache.value;
   }
 
-  if (db) {
+  if (maintenanceFetchInFlight) {
+    return maintenanceFetchInFlight;
+  }
+
+  maintenanceFetchInFlight = (async () => {
     try {
-      const settingsSnap = await getDoc(
-        doc(db, 'applicationSettings', 'programme')
-      );
-      if (settingsSnap.exists()) {
-        const data = settingsSnap.data();
-        return {
-          maintenanceMode: data?.maintenanceMode === true,
-          updatedAt:
-            typeof data?.maintenanceUpdatedAt === 'string'
-              ? data.maintenanceUpdatedAt
-              : undefined,
-          updatedByEmail:
-            typeof data?.maintenanceUpdatedByEmail === 'string'
-              ? data.maintenanceUpdatedByEmail
-              : undefined,
-          adminConfigured: false,
-        };
+      const response = await fetch('/api/maintenance/status', {
+        cache: 'no-store',
+      });
+      const parsed = await parseApiResponse<{
+        maintenanceMode: boolean;
+        updatedAt?: string;
+        updatedByEmail?: string;
+        adminConfigured: boolean;
+      }>(response);
+      if (parsed.ok && parsed.data) {
+        maintenanceFetchCache = { value: parsed.data, fetchedAt: Date.now() };
+        return parsed.data;
       }
-      return { maintenanceMode: false, adminConfigured: false };
     } catch {
-      // Fall back to default below if rules/network blocked direct read
+      // Non-fatal fallback to Firestore read below
     }
-  }
 
-  return { maintenanceMode: false, adminConfigured: false };
+    if (db) {
+      try {
+        const settingsSnap = await getDoc(
+          doc(db, 'applicationSettings', 'programme')
+        );
+        if (settingsSnap.exists()) {
+          const data = settingsSnap.data();
+          const val = {
+            maintenanceMode: data?.maintenanceMode === true,
+            updatedAt:
+              typeof data?.maintenanceUpdatedAt === 'string'
+                ? data.maintenanceUpdatedAt
+                : undefined,
+            updatedByEmail:
+              typeof data?.maintenanceUpdatedByEmail === 'string'
+                ? data.maintenanceUpdatedByEmail
+                : undefined,
+            adminConfigured: false,
+          };
+          maintenanceFetchCache = { value: val, fetchedAt: Date.now() };
+          return val;
+        }
+        const val = { maintenanceMode: false, adminConfigured: false };
+        maintenanceFetchCache = { value: val, fetchedAt: Date.now() };
+        return val;
+      } catch {
+        // Fall back to default below if rules/network blocked direct read
+      }
+    }
+
+    return { maintenanceMode: false, adminConfigured: false };
+  })().finally(() => {
+    maintenanceFetchInFlight = null;
+  });
+
+  return maintenanceFetchInFlight;
 }
 
 export function subscribeToMaintenanceStatus(
   onUpdate: (status: MaintenanceStatusSnapshot) => void
 ): Unsubscribe {
   let active = true;
-  let firestoreKnown = false;
-  let firestoreBlocked = false;
-  let firestoreMode = false;
-  let firestoreUpdatedAt: string | undefined;
-  let firestoreUpdatedByEmail: string | undefined;
+  let fallbackUnsub: Unsubscribe | null = null;
+  let lastFetchAt = 0;
 
-  let apiKnown = false;
-  let apiMode = false;
-  let apiUpdatedAt: string | undefined;
-  let apiUpdatedByEmail: string | undefined;
-
-  const emit = () => {
-    if (!active) return;
-    if (!firestoreKnown && !apiKnown) return;
-    if (firestoreKnown && !firestoreBlocked) {
-      onUpdate({
-        maintenanceMode: firestoreMode,
-        updatedAt: firestoreUpdatedAt,
-        updatedByEmail: firestoreUpdatedByEmail,
-        resolved: true,
+  const refreshFromApi = (force = false) => {
+    void fetchMaintenanceStatus(force)
+      .then((status) => {
+        if (!active) return;
+        lastFetchAt = Date.now();
+        onUpdate({
+          maintenanceMode: status.maintenanceMode,
+          updatedAt: status.updatedAt,
+          updatedByEmail: status.updatedByEmail,
+          resolved: true,
+        });
+        if (!status.adminConfigured && db && !fallbackUnsub) {
+          fallbackUnsub = subscribeSharedProgrammeSettingsDoc(
+            (data) => {
+              if (!active) return;
+              onUpdate({
+                maintenanceMode: data?.maintenanceMode === true,
+                updatedAt:
+                  typeof data?.maintenanceUpdatedAt === 'string'
+                    ? data.maintenanceUpdatedAt
+                    : undefined,
+                updatedByEmail:
+                  typeof data?.maintenanceUpdatedByEmail === 'string'
+                    ? data.maintenanceUpdatedByEmail
+                    : undefined,
+                resolved: true,
+              });
+            },
+            () => {
+              if (!active) return;
+              onUpdate({ maintenanceMode: false, resolved: true });
+            }
+          );
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        onUpdate({ maintenanceMode: false, resolved: true });
       });
-      return;
-    }
-    onUpdate({
-      maintenanceMode: apiKnown ? apiMode : false,
-      updatedAt: apiUpdatedAt,
-      updatedByEmail: apiUpdatedByEmail,
-      resolved: true,
-    });
   };
 
-  void fetchMaintenanceStatus()
-    .then((status) => {
-      apiKnown = true;
-      apiMode = status.maintenanceMode;
-      apiUpdatedAt = status.updatedAt;
-      apiUpdatedByEmail = status.updatedByEmail;
-      emit();
-    })
-    .catch(() => {
-      apiKnown = true;
-      apiMode = false;
-      emit();
-    });
+  const handleSettingsUpdated = () => {
+    maintenanceFetchCache = null;
+    refreshFromApi(true);
+  };
 
-  if (!db) {
-    return () => {
-      active = false;
-    };
+  const handleVisibility = () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      Date.now() - lastFetchAt >= STATUS_VISIBILITY_THROTTLE_MS
+    ) {
+      refreshFromApi(true);
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('webdev-settings-updated', handleSettingsUpdated);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibility);
   }
 
-  const unsub = subscribeSharedProgrammeSettingsDoc(
-    (data) => {
-      firestoreKnown = true;
-      firestoreBlocked = false;
-      firestoreMode = data?.maintenanceMode === true;
-      firestoreUpdatedAt =
-        typeof data?.maintenanceUpdatedAt === 'string'
-          ? data.maintenanceUpdatedAt
-          : undefined;
-      firestoreUpdatedByEmail =
-        typeof data?.maintenanceUpdatedByEmail === 'string'
-          ? data.maintenanceUpdatedByEmail
-          : undefined;
-      emit();
-    },
-    () => {
-      firestoreKnown = true;
-      firestoreBlocked = true;
-      emit();
-    }
-  );
+  refreshFromApi(false);
 
   return () => {
     active = false;
-    unsub();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(
+        'webdev-settings-updated',
+        handleSettingsUpdated
+      );
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    }
+    if (fallbackUnsub) {
+      fallbackUnsub();
+      fallbackUnsub = null;
+    }
   };
 }
 
@@ -573,8 +680,28 @@ export async function fetchStudentProfile(
 }
 
 export async function fetchAllStudentProfiles(): Promise<StudentProfile[]> {
+  if (auth?.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const response = await fetch('/api/teacher/students', {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      const parsed = await parseApiResponse<{
+        students?: StudentProfile[];
+      }>(response);
+      if (parsed.ok && Array.isArray(parsed.data?.students)) {
+        return parsed.data.students;
+      }
+    } catch {
+      // Fall through to bounded Firestore fallback below
+    }
+  }
   if (!db) return [];
-  const snapshot = await getDocs(collection(db, 'studentProfiles'));
+  const snapshot = await getDocs(
+    query(collection(db, 'studentProfiles'), limit(400))
+  );
   const items = snapshot.docs.map((docSnap) => ({
     ...(docSnap.data() as StudentProfile),
     uid: docSnap.id,
@@ -663,6 +790,8 @@ export async function submitTeacherDecision(params: {
   }
 
   if (parsed.ok && parsed.data) {
+    emitAppRefreshEvent('webdev-students-updated');
+    emitAppRefreshEvent('webdev-audit-logs-updated');
     return parsed.data;
   }
 
@@ -716,9 +845,15 @@ export async function submitTeacherDecision(params: {
         }
         nextStatus = 'APPROVED';
         if (!assignedStudentId) {
-          const allStudentsSnap = await getDocs(collection(db, 'studentProfiles'));
+          const latestStudentsSnap = await getDocs(
+            query(
+              collection(db, 'studentProfiles'),
+              orderBy('studentId', 'desc'),
+              limit(5)
+            )
+          );
           let maxSequence = 0;
-          for (const docSnap of allStudentsSnap.docs) {
+          for (const docSnap of latestStudentsSnap.docs) {
             const idVal = docSnap.data()?.studentId;
             if (typeof idVal === 'string') {
               const match = /^WEBDEV-(\d+)$/i.exec(idVal.trim());
@@ -866,6 +1001,8 @@ export async function submitTeacherDecision(params: {
 
     await batch.commit();
 
+    emitAppRefreshEvent('webdev-students-updated');
+    emitAppRefreshEvent('webdev-audit-logs-updated');
     return {
       studentUid: params.studentUid,
       accountStatus: nextStatus,
@@ -905,6 +1042,12 @@ export async function updateRegistrationSetting(
   }>(response);
 
   if (parsed.ok && parsed.data) {
+    registrationFetchCache = {
+      value: { registrationOpen: parsed.data.registrationOpen, adminConfigured: true },
+      fetchedAt: Date.now(),
+    };
+    emitAppRefreshEvent('webdev-settings-updated');
+    emitAppRefreshEvent('webdev-audit-logs-updated');
     return parsed.data;
   }
 
@@ -925,6 +1068,9 @@ export async function updateRegistrationSetting(
       },
       { merge: true }
     );
+    registrationFetchCache = null;
+    emitAppRefreshEvent('webdev-settings-updated');
+    emitAppRefreshEvent('webdev-audit-logs-updated');
     return {
       registrationOpen: Boolean(registrationOpen),
       updatedAt: now,
@@ -987,6 +1133,17 @@ export async function updateMaintenanceSetting(
   }
 
   if (parsed.ok && parsed.data) {
+    maintenanceFetchCache = {
+      value: {
+        maintenanceMode: parsed.data.maintenanceMode,
+        updatedAt: parsed.data.updatedAt,
+        updatedByEmail: parsed.data.updatedByEmail,
+        adminConfigured: true,
+      },
+      fetchedAt: Date.now(),
+    };
+    emitAppRefreshEvent('webdev-settings-updated');
+    emitAppRefreshEvent('webdev-audit-logs-updated');
     return parsed.data;
   }
 
@@ -1011,6 +1168,9 @@ export async function updateMaintenanceSetting(
       },
       { merge: true }
     );
+    maintenanceFetchCache = null;
+    emitAppRefreshEvent('webdev-settings-updated');
+    emitAppRefreshEvent('webdev-audit-logs-updated');
     return {
       maintenanceMode: Boolean(maintenanceMode),
       updatedAt: now,

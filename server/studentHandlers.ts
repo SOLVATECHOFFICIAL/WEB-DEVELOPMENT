@@ -3,8 +3,9 @@ import {
   getGlobalStorageServices,
 } from './firebaseAdmin.js';
 import {
-  invalidateApprovedStudentsCache,
   invalidateAuditLogsCache,
+  invalidateStudentProfilesCache,
+  signalLiveDashboardField,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
@@ -185,7 +186,8 @@ export async function handleUpdateStudentPersonalProfile(
     })
     .catch(() => undefined);
   invalidateAuditLogsCache();
-  invalidateApprovedStudentsCache();
+  invalidateStudentProfilesCache(decoded.uid);
+  signalLiveDashboardField(admin.rtdb, { studentsUpdatedAt: Date.now() });
 
   try {
     await admin.auth.updateUser(decoded.uid, { displayName: fullName });

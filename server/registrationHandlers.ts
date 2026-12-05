@@ -6,9 +6,10 @@ import {
 } from './firebaseAdmin.js';
 import {
   getCachedProgrammeSettings,
-  invalidateApprovedStudentsCache,
   invalidateAuditLogsCache,
   invalidateProgrammeSettingsCache,
+  invalidateStudentProfilesCache,
+  signalLiveDashboardField,
 } from './firestoreCache.js';
 import {
   deliverNotificationsToActiveTeachers,
@@ -377,7 +378,8 @@ export async function handleSubmitRegistration(
     })
     .catch(() => undefined);
   invalidateAuditLogsCache();
-  invalidateApprovedStudentsCache();
+  invalidateStudentProfilesCache(uid);
+  signalLiveDashboardField(rtdb, { studentsUpdatedAt: Date.now() });
 
   await deliverNotificationsToActiveTeachers({
     db: globalDb,
@@ -652,7 +654,8 @@ export async function handleTeacherDecision(
     })
     .catch(() => undefined);
   invalidateAuditLogsCache();
-  invalidateApprovedStudentsCache();
+  invalidateStudentProfilesCache(studentUid);
+  signalLiveDashboardField(rtdb, { studentsUpdatedAt: Date.now() });
 
   const statusMessageMap: Record<
     TeacherDecisionAction,
@@ -768,6 +771,7 @@ export async function handleUpdateRegistrationSetting(
     .catch(() => undefined);
   invalidateAuditLogsCache();
   invalidateProgrammeSettingsCache();
+  signalLiveDashboardField(primary.rtdb, { settingsUpdatedAt: Date.now() });
 
   return {
     registrationOpen: Boolean(registrationOpen),
@@ -836,6 +840,7 @@ export async function handleUpdateMaintenanceSetting(
     .catch(() => undefined);
   invalidateAuditLogsCache();
   invalidateProgrammeSettingsCache();
+  signalLiveDashboardField(primary.rtdb, { settingsUpdatedAt: Date.now() });
 
   return {
     maintenanceMode: nextValue,

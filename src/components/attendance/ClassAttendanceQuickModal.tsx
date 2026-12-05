@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { CheckCircle2, Users, XCircle } from 'lucide-react';
 import { deduplicateAttendanceRecords } from '../../../shared/attendance';
 import { formatLagosDateDisplay } from '../../../shared/classSchedule';
 import { useToast } from '../../context/toastContext';
-import { db } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
 import { correctAttendanceToExcused } from '../../services/teacherService';
+import { parseApiResponse } from '../../utils/apiResponse';
 import type {
   AttendanceRecord,
   ClassRecord,
@@ -74,28 +75,77 @@ export function ClassAttendanceQuickModal({
   }, [attendance, classItem]);
 
   useEffect(() => {
-    if (!open || !classItem || !db || liveClassAttendanceCount > 0) {
+    if (!open || !classItem || liveClassAttendanceCount > 0) {
       return;
     }
 
     let cancelled = false;
     const targetClassId = classItem.id;
-    void getDocs(
-      query(collection(db, 'attendance'), where('classId', '==', targetClassId))
-    )
-      .then((snap) => {
+
+    const loadClassAttendance = async () => {
+      try {
+        if (auth?.currentUser) {
+          const idToken = await auth.currentUser.getIdToken();
+          const response = await fetch(
+            `/api/teacher/attendance?classId=${encodeURIComponent(targetClassId)}`,
+            {
+              headers: {
+                Authorization: `Bearer ${idToken}`,
+              },
+            }
+          );
+          const parsed = await parseApiResponse<{
+            records?: AttendanceRecord[];
+          }>(response);
+          if (parsed.ok && Array.isArray(parsed.data?.records)) {
+            if (!cancelled) {
+              setFallbackState({
+                classId: targetClassId,
+                records: parsed.data.records,
+              });
+            }
+            return;
+          }
+          if (
+            parsed.code &&
+            parsed.code !== 'ADMIN_NOT_CONFIGURED' &&
+            parsed.code !== 'API_UNAVAILABLE'
+          ) {
+            if (!cancelled) {
+              setFallbackState({ classId: targetClassId, records: [] });
+            }
+            return;
+          }
+        }
+
+        if (!db) {
+          if (!cancelled) {
+            setFallbackState({ classId: targetClassId, records: [] });
+          }
+          return;
+        }
+
+        const snap = await getDocs(
+          query(
+            collection(db, 'attendance'),
+            where('classId', '==', targetClassId),
+            limit(400)
+          )
+        );
         if (cancelled) return;
         const loaded = snap.docs.map((docSnap) => ({
           ...(docSnap.data() as AttendanceRecord),
           id: docSnap.id,
         }));
         setFallbackState({ classId: targetClassId, records: loaded });
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) {
           setFallbackState({ classId: targetClassId, records: [] });
         }
-      });
+      }
+    };
+
+    void loadClassAttendance();
 
     return () => {
       cancelled = true;

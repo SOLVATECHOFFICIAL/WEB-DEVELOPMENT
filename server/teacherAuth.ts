@@ -1,5 +1,9 @@
 import { getAdminServices } from './firebaseAdmin.js';
 import {
+  getCachedAllTeacherProfiles,
+  isAuthorizedTeacherEmailCached,
+} from './firestoreCache.js';
+import {
   GITHUB_REPO_SERVER_CONFIG,
   getResolvedServerFirestoreDatabaseId,
   getResolvedServerProjectId,
@@ -11,6 +15,8 @@ export const MAX_TEACHER_ACCOUNTS = 3;
 export const SUPERTECH_OFFICIAL_EMAIL = 'solvatechofficial@gmail.com';
 export const BOOTSTRAP_TEACHER_EMAIL =
   GITHUB_REPO_SERVER_CONFIG.AUTHORIZED_TEACHER_EMAILS;
+
+const syncedRtdbTeacherUids = new Set<string>();
 
 export function isSupertechOfficialEmail(email: string | null | undefined): boolean {
   return (email ?? '').trim().toLowerCase() === SUPERTECH_OFFICIAL_EMAIL;
@@ -50,11 +56,7 @@ export async function isEmailAllowlisted(
 
   const admin = getAdminServices();
   if (admin) {
-    const snap = await admin.db
-      .collection('authorizedTeachers')
-      .doc(normalizedEmail)
-      .get();
-    return snap.exists && snap.data()?.active === true;
+    return isAuthorizedTeacherEmailCached(admin.db, normalizedEmail);
   }
 
   const projectId = getResolvedServerProjectId();
@@ -89,11 +91,12 @@ async function checkProvisionedTeacherProfile(
 ): Promise<boolean> {
   const admin = getAdminServices();
   if (admin) {
-    const snap = await admin.db.collection('teacherProfiles').doc(uid).get();
-    return (
-      snap.exists &&
-      snap.data()?.active === true &&
-      snap.data()?.role === 'TEACHER_ADMIN'
+    const teachers = await getCachedAllTeacherProfiles(admin.db);
+    const match = teachers.find((item) => item.id === uid);
+    return Boolean(
+      match &&
+        match.data?.active === true &&
+        match.data?.role === 'TEACHER_ADMIN'
     );
   }
 
@@ -241,11 +244,12 @@ export async function verifyTeacherFromIdToken(
   const authorized = allowlisted && provisioned;
   const canManageTeachers = authorized && isSupertechOfficialEmail(user.email);
 
-  if (authorized) {
+  if (authorized && !syncedRtdbTeacherUids.has(user.uid)) {
     const admin = getAdminServices();
     if (admin) {
       try {
         await admin.rtdb.ref(`authorizedTeachers/${user.uid}`).set(true);
+        syncedRtdbTeacherUids.add(user.uid);
       } catch {
         // Non-fatal if RTDB is temporarily unreachable
       }

@@ -131,6 +131,16 @@ const TEACHER_SECTION_META: Record<
   },
 };
 
+const CLOSED_ABSENCE_SYNC_COOLDOWN_MS = 60_000;
+const TEACHER_SIGNUP_STATUS_TTL_MS = 5 * 60_000;
+
+let lastClosedAbsenceSyncAt = 0;
+let cachedTeacherSignupStatus: {
+  seatsFull: boolean;
+  teacherCount: number;
+  fetchedAt: number;
+} | null = null;
+
 export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const { user, canManageTeachers } = useAuth();
   const navigate = useNavigate();
@@ -149,8 +159,24 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const [notificationsLoaded, setNotificationsLoaded] = useState(false);
   const [rtdbUnreadCount, setRtdbUnreadCount] = useState<number | null>(null);
   const [settings, setSettings] = useState<ApplicationSettings | null>(null);
-  const [teacherSeatsFull, setTeacherSeatsFull] = useState(false);
-  const [teacherCount, setTeacherCount] = useState<number>(1);
+  const [teacherSeatsFull, setTeacherSeatsFull] = useState<boolean>(() => {
+    if (
+      cachedTeacherSignupStatus &&
+      Date.now() - cachedTeacherSignupStatus.fetchedAt < TEACHER_SIGNUP_STATUS_TTL_MS
+    ) {
+      return cachedTeacherSignupStatus.seatsFull;
+    }
+    return false;
+  });
+  const [teacherCount, setTeacherCount] = useState<number>(() => {
+    if (
+      cachedTeacherSignupStatus &&
+      Date.now() - cachedTeacherSignupStatus.fetchedAt < TEACHER_SIGNUP_STATUS_TTL_MS
+    ) {
+      return cachedTeacherSignupStatus.teacherCount;
+    }
+    return 1;
+  });
   const [initialLoading, setInitialLoading] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -261,32 +287,50 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
     void syncExistingPushTokenIfGranted().catch(() => undefined);
 
     if (canManageTeachers) {
-      void fetchTeacherSignupStatus()
-        .then((status) => {
-          if (!active) return;
-          setTeacherSeatsFull(status.seatsFull);
-          if (typeof status.teacherCount === 'number' && status.teacherCount > 0) {
-            setTeacherCount(status.teacherCount);
-          }
-        })
-        .catch((err) => {
-          reportRuntimeIssue(
-            'teacher-signup-status-refresh',
-            'api',
-            'Failed to fetch teacher signup status',
-            err
-          );
-        });
+      const now = Date.now();
+      if (
+        !cachedTeacherSignupStatus ||
+        now - cachedTeacherSignupStatus.fetchedAt >= TEACHER_SIGNUP_STATUS_TTL_MS
+      ) {
+        void fetchTeacherSignupStatus()
+          .then((status) => {
+            if (!active) return;
+            const resolvedCount =
+              typeof status.teacherCount === 'number' && status.teacherCount > 0
+                ? status.teacherCount
+                : 1;
+            cachedTeacherSignupStatus = {
+              seatsFull: status.seatsFull,
+              teacherCount: resolvedCount,
+              fetchedAt: Date.now(),
+            };
+            setTeacherSeatsFull(status.seatsFull);
+            setTeacherCount(resolvedCount);
+          })
+          .catch((err) => {
+            reportRuntimeIssue(
+              'teacher-signup-status-refresh',
+              'api',
+              'Failed to fetch teacher signup status',
+              err
+            );
+          });
+      }
     }
 
-    void syncClosedClassAbsences().catch((err) => {
-      reportRuntimeIssue(
-        'sync-closed-absences',
-        'runtime',
-        'syncClosedClassAbsences failed',
-        err
-      );
-    });
+    const nowMs = Date.now();
+    if (nowMs - lastClosedAbsenceSyncAt >= CLOSED_ABSENCE_SYNC_COOLDOWN_MS) {
+      lastClosedAbsenceSyncAt = nowMs;
+      void syncClosedClassAbsences().catch((err) => {
+        lastClosedAbsenceSyncAt = 0;
+        reportRuntimeIssue(
+          'sync-closed-absences',
+          'runtime',
+          'syncClosedClassAbsences failed',
+          err
+        );
+      });
+    }
 
     return () => {
       active = false;

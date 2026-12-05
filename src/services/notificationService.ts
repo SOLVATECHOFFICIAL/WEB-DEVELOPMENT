@@ -68,6 +68,9 @@ export function subscribeToNotificationPreferences(
     NotificationPreferencesRecord
   >({
     endpoint: '/api/notifications/preferences',
+    cacheKey: `notification-preferences:${uid}`,
+    staleTimeMs: 5 * 60_000,
+    appendRefreshOnSignal: true,
     mapResponse: (data) => ({
       userId: uid,
       announcements: data.announcements !== false,

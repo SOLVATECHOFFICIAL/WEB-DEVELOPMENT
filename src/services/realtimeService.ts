@@ -176,7 +176,10 @@ export function subscribeToLiveStatePath(
   path:
     | 'liveState/classesUpdatedAt'
     | 'liveState/announcementsUpdatedAt'
-    | 'liveState/attendanceUpdatedAt',
+    | 'liveState/attendanceUpdatedAt'
+    | 'liveDashboard/studentsUpdatedAt'
+    | 'liveDashboard/codesUpdatedAt'
+    | 'liveDashboard/settingsUpdatedAt',
   callback: (timestampMs: number | null) => void
 ): Unsubscribe {
   if (!rtdb) {
