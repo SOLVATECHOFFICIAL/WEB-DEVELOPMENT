@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { WebdevMarkLoader } from './Loading';
 
-type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'success';
+type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'success' | 'muted';
 type ButtonSize = 'sm' | 'md' | 'lg';
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -25,6 +25,8 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
     'bg-[#DC2626] text-white hover:bg-[#B91C1C] border border-[#DC2626] shadow-xs',
   success:
     'bg-[#16A34A] text-white hover:bg-[#15803D] border border-[#16A34A] shadow-xs',
+  muted:
+    'bg-[#E2E8F0] text-[#475569] hover:bg-[#CBD5E1] border border-[#CBD5E1] shadow-none',
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
@@ -45,7 +47,9 @@ export function Button({
   ...props
 }: ButtonProps) {
   const loaderTone =
-    variant === 'outline' || variant === 'ghost' ? 'brand' : 'white';
+    variant === 'outline' || variant === 'ghost' || variant === 'muted'
+      ? 'brand'
+      : 'white';
 
   return (
     <button

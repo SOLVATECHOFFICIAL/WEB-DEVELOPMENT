@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Layers } from 'lucide-react';
@@ -21,6 +21,7 @@ interface InteractiveRadiusMapProps {
   showRadiusLine?: boolean;
   interactive?: boolean;
   defaultBaseLayer?: BaseMapLayer;
+  circleTone?: 'blue' | 'green';
   onChangeLocation?: (latitude: number, longitude: number) => void;
   heightClassName?: string;
 }
@@ -37,7 +38,13 @@ function computeEastRadiusEndpoint(
   return [lat, lng + deltaLng];
 }
 
-function createTargetPinIcon(interactive: boolean): L.DivIcon {
+function createTargetPinIcon(
+  interactive: boolean,
+  tone: 'blue' | 'green' = 'blue'
+): L.DivIcon {
+  const main = tone === 'green' ? '#16A34A' : '#2563EB';
+  const halo =
+    tone === 'green' ? 'rgba(22,163,74,0.22)' : 'rgba(37,99,235,0.22)';
   return L.divIcon({
     className: 'webdev-map-target-pin',
     iconSize: [32, 32],
@@ -55,7 +62,7 @@ function createTargetPinIcon(interactive: boolean): L.DivIcon {
         position:absolute;
         inset:2px;
         border-radius:9999px;
-        background:rgba(37,99,235,0.22);
+        background:${halo};
         border:2px solid #FFFFFF;
         box-shadow:0 2px 8px rgba(16,42,67,0.35);
       "></span>
@@ -64,7 +71,7 @@ function createTargetPinIcon(interactive: boolean): L.DivIcon {
         width:12px;
         height:12px;
         border-radius:9999px;
-        background:#2563EB;
+        background:${main};
         border:2px solid #FFFFFF;
       "></span>
     </div>`,
@@ -175,6 +182,7 @@ export function InteractiveRadiusMap({
   showRadiusLine = true,
   interactive = false,
   defaultBaseLayer = 'street',
+  circleTone = 'blue',
   onChangeLocation,
   heightClassName = 'h-56 sm:h-64',
 }: InteractiveRadiusMapProps) {
@@ -215,14 +223,15 @@ export function InteractiveRadiusMap({
     radiusRef.current = radiusMeters;
   }, [secondaryPoint, showRadiusLine, radiusMeters]);
 
-  const syncMeasurementOverlays = (
-    map: L.Map,
-    centerLat: number,
-    centerLng: number,
-    currentRadius: number,
-    showSpoke: boolean,
-    secPoint: MapSecondaryPoint | null
-  ) => {
+  const syncMeasurementOverlays = useCallback(
+    (
+      map: L.Map,
+      centerLat: number,
+      centerLng: number,
+      currentRadius: number,
+      showSpoke: boolean,
+      secPoint: MapSecondaryPoint | null
+    ) => {
     const spoke = radiusSpokeRef.current;
     const edgeDot = radiusEdgeDotRef.current;
     const spokeLabel = radiusLabelMarkerRef.current;
@@ -240,7 +249,9 @@ export function InteractiveRadiusMap({
         ]);
         edgeDot.setLatLng(edge);
         spokeLabel.setLatLng(mid);
-        spokeLabel.setIcon(createPillLabelIcon(`${currentRadius} m`, 'blue'));
+        spokeLabel.setIcon(
+          createPillLabelIcon(`${currentRadius} m`, circleTone)
+        );
         if (!map.hasLayer(spoke)) spoke.addTo(map);
         if (!map.hasLayer(edgeDot)) edgeDot.addTo(map);
         if (!map.hasLayer(spokeLabel)) spokeLabel.addTo(map);
@@ -355,7 +366,7 @@ export function InteractiveRadiusMap({
         if (map.hasLayer(distLabel)) map.removeLayer(distLabel);
       }
     }
-  };
+  }, [circleTone]);
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -396,11 +407,12 @@ export function InteractiveRadiusMap({
     }
     L.control.scale({ metric: true, imperial: false, position: 'bottomleft' }).addTo(map);
 
+    const zoneColor = circleTone === 'green' ? '#16A34A' : '#2563EB';
     const circle = L.circle([latitude, longitude], {
       radius: radiusMeters,
-      color: '#2563EB',
+      color: zoneColor,
       weight: 2.5,
-      fillColor: '#2563EB',
+      fillColor: zoneColor,
       fillOpacity: 0.16,
       interactive: false,
     }).addTo(map);
@@ -422,7 +434,7 @@ export function InteractiveRadiusMap({
     }
 
     const radiusSpoke = L.polyline([], {
-      color: '#1D4ED8',
+      color: circleTone === 'green' ? '#15803D' : '#1D4ED8',
       weight: 2,
       dashArray: '5 4',
       interactive: false,
@@ -432,7 +444,7 @@ export function InteractiveRadiusMap({
       interactive: false,
     });
     const radiusLabelMarker = L.marker([latitude, longitude], {
-      icon: createPillLabelIcon(`${radiusMeters} m`, 'blue'),
+      icon: createPillLabelIcon(`${radiusMeters} m`, circleTone),
       interactive: false,
     });
 
@@ -469,7 +481,7 @@ export function InteractiveRadiusMap({
     });
 
     const marker = L.marker([latitude, longitude], {
-      icon: createTargetPinIcon(interactive),
+      icon: createTargetPinIcon(interactive, circleTone),
       draggable: interactive,
     }).addTo(map);
 
@@ -651,6 +663,7 @@ export function InteractiveRadiusMap({
     accuracyMeters,
     secondaryPoint,
     showRadiusLine,
+    syncMeasurementOverlays,
   ]);
 
   // Switch between Street and Satellite base map

@@ -11,6 +11,7 @@ import {
   MapPin,
   MessageSquare,
   Navigation,
+  RefreshCw,
 } from 'lucide-react';
 import {
   deduplicateAttendanceRecords,
@@ -42,9 +43,17 @@ import {
   StatusBadge,
   type StatusTone,
 } from '../../components/ui';
+import { useToast } from '../../context/toastContext';
+import {
+  ensureFreshStudentGps,
+  getClassZoneStatus,
+  useStudentLiveGps,
+} from '../../hooks/useStudentLiveGps';
 import { useTrustedNow } from '../../hooks/useTrustedNow';
+import { submitPhysicalAttendance } from '../../services/attendanceService';
 import { classifyClasses } from '../../services/studentService';
 import type { AttendanceRecord, ClassRecord } from '../../types/programme';
+import { AuthDomainError, getReadableAuthError } from '../../utils/firebaseErrors';
 
 type ClassesTab = 'upcoming' | 'past';
 
@@ -83,9 +92,15 @@ export function StudentClassesSection({
   attendance?: AttendanceRecord[];
 }) {
   const trustedNowMs = useTrustedNow();
+  const { showToast } = useToast();
+  const { liveGps, refreshing: refreshingGps, refresh: refreshGps } =
+    useStudentLiveGps(true);
   const [tab, setTab] = useState<ClassesTab>('upcoming');
   const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
   const [selectedClass, setSelectedClass] = useState<ClassRecord | null>(null);
+  const [submittingClassId, setSubmittingClassId] = useState<string | null>(
+    null
+  );
   const [checkInState, setCheckInState] = useState<{
     item: ClassRecord;
     mode: StudentCheckInMode;
@@ -186,6 +201,82 @@ export function StudentClassesSection({
     [upcoming]
   );
 
+  const handleRefreshGps = async () => {
+    const sample = await refreshGps();
+    if (!sample) {
+      showToast({
+        tone: 'warning',
+        title: 'Location not refreshed',
+        description:
+          'Turn on precise GPS / Location Services or open Preview Location.',
+      });
+    }
+  };
+
+  const handlePhysicalMarkClick = async (item: ClassRecord) => {
+    if (submittingClassId) return;
+    const zone = getClassZoneStatus(item, liveGps);
+    if (!zone.isInside) {
+      setCheckInState({ item, mode: 'preview' });
+      return;
+    }
+
+    setSubmittingClassId(item.id);
+    try {
+      const freshGps = await ensureFreshStudentGps();
+      const freshZone = getClassZoneStatus(item, freshGps);
+      if (!freshGps || !freshZone.isInside) {
+        showToast({
+          tone: 'warning',
+          title: !freshZone.hasGps || !freshZone.isAccurate
+            ? 'GPS signal needs verification'
+            : `${freshZone.metersOutside} m outside circle`,
+          description: 'Check your live position in Preview and tap Refresh.',
+        });
+        setCheckInState({ item, mode: 'preview' });
+        return;
+      }
+
+      await submitPhysicalAttendance({
+        classId: item.id,
+        latitude: freshGps.latitude,
+        longitude: freshGps.longitude,
+        accuracyMeters: freshGps.accuracy,
+        sampledAtMs: freshGps.timestamp,
+        sampleCount: freshGps.sampleCount,
+      });
+
+      showToast({
+        tone: 'success',
+        title: 'Attendance recorded',
+        description: `${item.title} marked Present.`,
+      });
+    } catch (error) {
+      if (
+        error instanceof AuthDomainError &&
+        (error.code === 'OUTSIDE_CLASSROOM_RADIUS' ||
+          error.code === 'INSUFFICIENT_GPS_ACCURACY' ||
+          error.code === 'STALE_GPS_READING')
+      ) {
+        showToast({
+          tone: 'warning',
+          title: 'Move inside the green circle',
+          description: getReadableAuthError(error),
+        });
+        void refreshGps();
+        setCheckInState({ item, mode: 'preview' });
+      } else {
+        showToast({
+          tone: 'error',
+          title: 'Unable to mark attendance',
+          description: getReadableAuthError(error),
+        });
+      }
+    } finally {
+      setSubmittingClassId(null);
+    }
+  };
+
   const renderAttendanceAction = (item: ClassRecord) => {
     const record = attendanceByClassId.get(item.id);
     if (record) {
@@ -212,25 +303,52 @@ export function StudentClassesSection({
       item.attendanceType === 'online' || item.deliveryMode === 'virtual';
 
     if (windowInfo.state === 'open') {
+      if (isOnline) {
+        return (
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            onClick={() => setCheckInState({ item, mode: 'auto' })}
+          >
+            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Mark Online Attendance</span>
+          </Button>
+        );
+      }
+
+      const zone = getClassZoneStatus(item, liveGps);
+      const isSubmitting = submittingClassId === item.id;
+
       return (
-        <Button
-          type="button"
-          size="sm"
-          variant="primary"
-          onClick={() => setCheckInState({ item, mode: 'auto' })}
-        >
-          {isOnline ? (
-            <>
-              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Mark Online Attendance</span>
-            </>
-          ) : (
-            <>
-              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Mark Attendance</span>
-            </>
-          )}
-        </Button>
+        <div className="inline-flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant={zone.isInside ? 'success' : 'muted'}
+            loading={isSubmitting}
+            disabled={Boolean(submittingClassId) && !isSubmitting}
+            onClick={() => void handlePhysicalMarkClick(item)}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Mark Attendance</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            loading={refreshingGps}
+            disabled={Boolean(submittingClassId)}
+            onClick={() => void handleRefreshGps()}
+            aria-label={`Refresh location for ${item.title}`}
+            title="Refresh my GPS location"
+          >
+            {!refreshingGps ? (
+              <RefreshCw className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+            ) : null}
+            <span>Refresh</span>
+          </Button>
+        </div>
       );
     }
 
@@ -566,11 +684,11 @@ export function StudentClassesSection({
               />
               <p>
                 <span className="font-semibold text-[#102A43]">
-                  Checking your classroom distance:
+                  How check-in works:
                 </span>{' '}
-                Tap <span className="font-semibold">Preview Location</span> to see the blue circle and how many metres outside you are, then tap{' '}
-                <span className="font-semibold">Refresh Location</span> as you move closer (Preview never marks attendance). Once inside the circle, close Preview and tap{' '}
-                <span className="font-semibold">Mark Attendance</span>.
+                <span className="font-semibold">Mark Attendance</span> stays gray until you are inside the green circle. Tap{' '}
+                <span className="font-semibold">Preview Location</span> or{' '}
+                <span className="font-semibold">Refresh</span> as you get closer—once you are inside, the button turns green and marks Present in one tap.
               </p>
             </div>
           ) : null}

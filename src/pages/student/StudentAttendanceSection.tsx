@@ -9,6 +9,7 @@ import {
   FileText,
   KeyRound,
   Navigation,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   XCircle,
@@ -57,7 +58,13 @@ import {
 } from '../../components/ui';
 import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
+import {
+  ensureFreshStudentGps,
+  getClassZoneStatus,
+  useStudentLiveGps,
+} from '../../hooks/useStudentLiveGps';
 import { useTrustedNow } from '../../hooks/useTrustedNow';
+import { submitPhysicalAttendance } from '../../services/attendanceService';
 import { logReportExportAudit } from '../../services/reportService';
 import { calculateAttendanceSummary } from '../../services/studentService';
 import type {
@@ -65,6 +72,7 @@ import type {
   ClassRecord,
   StudentProfile,
 } from '../../types/programme';
+import { AuthDomainError, getReadableAuthError } from '../../utils/firebaseErrors';
 import {
   exportAttendanceReportCsv,
   exportAttendanceReportPdf,
@@ -89,7 +97,12 @@ export function StudentAttendanceSection({
   const { user, studentId: authStudentId } = useAuth();
   const { showToast } = useToast();
   const trustedNowMs = useTrustedNow();
+  const { liveGps, refreshing: refreshingGps, refresh: refreshGps } =
+    useStudentLiveGps(true);
 
+  const [submittingClassId, setSubmittingClassId] = useState<string | null>(
+    null
+  );
   const [checkInState, setCheckInState] = useState<{
     item: ClassRecord;
     mode: StudentCheckInMode;
@@ -211,6 +224,83 @@ export function StudentAttendanceSection({
     setStatusFilter('all');
     setSearchQuery('');
     setCurrentPage(1);
+  };
+
+  const handleRefreshGps = async () => {
+    const sample = await refreshGps();
+    if (!sample) {
+      showToast({
+        tone: 'warning',
+        title: 'Location not refreshed',
+        description:
+          'Turn on precise GPS / Location Services or open Preview Location.',
+      });
+    }
+  };
+
+  const handlePhysicalMarkClick = async (cls: ClassRecord) => {
+    if (submittingClassId) return;
+    const zone = getClassZoneStatus(cls, liveGps);
+    if (!zone.isInside) {
+      setCheckInState({ item: cls, mode: 'preview' });
+      return;
+    }
+
+    setSubmittingClassId(cls.id);
+    try {
+      const freshGps = await ensureFreshStudentGps();
+      const freshZone = getClassZoneStatus(cls, freshGps);
+      if (!freshGps || !freshZone.isInside) {
+        showToast({
+          tone: 'warning',
+          title:
+            !freshZone.hasGps || !freshZone.isAccurate
+              ? 'GPS signal needs verification'
+              : `${freshZone.metersOutside} m outside circle`,
+          description: 'Check your live position in Preview and tap Refresh.',
+        });
+        setCheckInState({ item: cls, mode: 'preview' });
+        return;
+      }
+
+      await submitPhysicalAttendance({
+        classId: cls.id,
+        latitude: freshGps.latitude,
+        longitude: freshGps.longitude,
+        accuracyMeters: freshGps.accuracy,
+        sampledAtMs: freshGps.timestamp,
+        sampleCount: freshGps.sampleCount,
+      });
+
+      showToast({
+        tone: 'success',
+        title: 'Attendance recorded',
+        description: `${cls.title} marked Present.`,
+      });
+    } catch (error) {
+      if (
+        error instanceof AuthDomainError &&
+        (error.code === 'OUTSIDE_CLASSROOM_RADIUS' ||
+          error.code === 'INSUFFICIENT_GPS_ACCURACY' ||
+          error.code === 'STALE_GPS_READING')
+      ) {
+        showToast({
+          tone: 'warning',
+          title: 'Move inside the green circle',
+          description: getReadableAuthError(error),
+        });
+        void refreshGps();
+        setCheckInState({ item: cls, mode: 'preview' });
+      } else {
+        showToast({
+          tone: 'error',
+          title: 'Unable to mark attendance',
+          description: getReadableAuthError(error),
+        });
+      }
+    } finally {
+      setSubmittingClassId(null);
+    }
   };
 
   const handleExport = async (format: 'csv' | 'xlsx' | 'pdf') => {
@@ -538,7 +628,7 @@ export function StudentAttendanceSection({
 
       <SectionCard
         title="Today's Attendance"
-        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Preview Location shows the circle and your live distance (never marks attendance)—close preview and tap Mark Attendance once inside the circle.`}
+        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Mark Attendance stays gray until you are inside the green circle; tap Refresh or Preview Location to update, then tap green Mark Attendance to submit immediately.`}
       >
         {todaysClasses.length === 0 ? (
           <p className="text-xs text-[#64748B]">
@@ -622,28 +712,57 @@ export function StudentAttendanceSection({
                         ) : null}
                       </div>
                     ) : win.state === 'open' ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() =>
-                          setCheckInState({ item: cls, mode: 'auto' })
-                        }
-                      >
-                        {isOnline ? (
-                          <>
-                            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Mark Online Attendance</span>
-                          </>
-                        ) : (
-                          <>
-                            <CheckCircle2
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                            <span>Mark Attendance</span>
-                          </>
-                        )}
-                      </Button>
+                      isOnline ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() =>
+                            setCheckInState({ item: cls, mode: 'auto' })
+                          }
+                        >
+                          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Mark Online Attendance</span>
+                        </Button>
+                      ) : (() => {
+                        const zone = getClassZoneStatus(cls, liveGps);
+                        const isSubmitting = submittingClassId === cls.id;
+                        return (
+                          <div className="inline-flex flex-wrap items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant={zone.isInside ? 'success' : 'muted'}
+                              loading={isSubmitting}
+                              disabled={
+                                Boolean(submittingClassId) && !isSubmitting
+                              }
+                              onClick={() => void handlePhysicalMarkClick(cls)}
+                            >
+                              <CheckCircle2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              <span>Mark Attendance</span>
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              loading={refreshingGps}
+                              disabled={Boolean(submittingClassId)}
+                              onClick={() => void handleRefreshGps()}
+                              aria-label={`Refresh location for ${cls.title}`}
+                              title="Refresh my GPS location"
+                            >
+                              {!refreshingGps ? (
+                                <RefreshCw
+                                  className="h-3.5 w-3.5 text-[#2563EB]"
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              <span>Refresh</span>
+                            </Button>
+                          </div>
+                        );
+                      })()
                     ) : (
                       <StatusBadge
                         label={
