@@ -5,23 +5,13 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import {
+  CANONICAL_SITE_URL,
   GITHUB_REPO_PUBLIC_CONFIG,
   resolveEnvThenRepoConfig,
 } from './shared/repoConfig.ts';
 
 function resolveBuildSiteUrl(): string {
-  const raw = resolveEnvThenRepoConfig(
-    [
-      process.env.VITE_SITE_URL,
-      process.env.URL,
-      process.env.DEPLOY_PRIME_URL,
-      process.env.VERCEL_PROJECT_PRODUCTION_URL,
-      process.env.VERCEL_URL,
-    ],
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL
-  ).replace(/\/+$/, '');
-  if (!raw) return '';
-  return /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  return CANONICAL_SITE_URL;
 }
 
 function siteSeoPlugin(): Plugin {
@@ -108,7 +98,12 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff2}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/firebase-messaging-sw\.js/],
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/firebase-messaging-sw\.js/,
+          /^\/robots\.txt$/,
+          /^\/sitemap\.xml$/,
+        ],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,

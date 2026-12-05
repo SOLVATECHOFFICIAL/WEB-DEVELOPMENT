@@ -106,7 +106,7 @@ export function AboutPage() {
               >
                 Register
               </Link>
-              <ShareWebsiteButton path="/about" variant="outline" label="Share" />
+              <ShareWebsiteButton variant="outline" label="Share" />
             </div>
           </div>
 

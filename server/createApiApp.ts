@@ -149,6 +149,9 @@ export function createApiApp(): express.Express {
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
 
     const p = req.path;
+    if (p.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     if (
       p.startsWith('/api/') ||
       p === '/student' ||
@@ -161,6 +164,15 @@ export function createApiApp(): express.Express {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     }
     next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      status: 'healthy',
+      service: 'webdev',
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.post('/api/auth/verify-teacher', async (req, res) => {

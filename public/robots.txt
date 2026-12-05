@@ -13,4 +13,4 @@ Disallow: /account-status
 Disallow: /register
 Disallow: /api/
 
-Sitemap: __WEBDEV_SITE_URL__/sitemap.xml
+Sitemap: https://web-development-y1ab.onrender.com/sitemap.xml

@@ -1,4 +1,5 @@
 import {
+  CANONICAL_SITE_URL,
   GITHUB_REPO_PUBLIC_CONFIG,
   normalizeConfigString,
   resolveEnvThenRepoConfig,
@@ -7,7 +8,7 @@ import {
 /**
  * Server-side configuration defaults (non-secret values only).
  *
- * Reads Netlify / Node server environment variables first and falls back to
+ * Reads Render / Node server environment variables first and falls back to
  * committed public defaults when absent. Private Firebase Admin credentials
  * (FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY)
  * must be provided strictly via server environment variables.
@@ -16,7 +17,7 @@ export const GITHUB_REPO_SERVER_CONFIG = {
   FIREBASE_PROJECT_ID: GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_PROJECT_ID,
   FIREBASE_DATABASE_URL: GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_DATABASE_URL,
   FIREBASE_WEB_API_KEY: GITHUB_REPO_PUBLIC_CONFIG.VITE_FIREBASE_API_KEY,
-  SITE_URL: GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL,
+  SITE_URL: CANONICAL_SITE_URL,
   AUTHORIZED_TEACHER_EMAILS: '',
 } as const;
 
@@ -42,10 +43,7 @@ export function getResolvedServerWebApiKey(): string {
 }
 
 export function getResolvedServerSiteUrl(): string {
-  return resolveEnvThenRepoConfig(
-    [process.env.VITE_SITE_URL, process.env.URL, process.env.DEPLOY_PRIME_URL],
-    GITHUB_REPO_SERVER_CONFIG.SITE_URL
-  );
+  return CANONICAL_SITE_URL;
 }
 
 export function resolveAuthorizedTeacherEmails(

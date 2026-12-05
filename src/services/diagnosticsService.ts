@@ -239,7 +239,7 @@ export async function collectSiteDiagnostics(): Promise<SiteDiagnosticsReport> {
         detail: parsed.error || 'Unable to parse /api/diagnostics response.',
         action: isLocalHost
           ? 'Verify the Express server (server.ts) is running and /api/* routes are not returning index.html.'
-          : `Check Netlify Functions logs for ${origin}/api/diagnostics and verify server environment variables.`,
+          : `Check Render service logs for ${origin}/api/diagnostics and verify server environment variables.`,
       });
     }
   } catch (error) {

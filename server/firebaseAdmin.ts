@@ -194,7 +194,7 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
       diagnostics.missingRequired.length > 0
         ? diagnostics.missingRequired.join(', ')
         : 'FIREBASE_SERVICE_ACCOUNT_JSON';
-    lastAdminConfigError = `Missing server environment variable(s): ${missingLabel}. Configure them in Netlify environment settings.`;
+    lastAdminConfigError = `Missing server environment variable(s): ${missingLabel}. Configure them in your Render service Environment settings.`;
   }
 
   return null;

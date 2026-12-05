@@ -5,59 +5,65 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './server/createApiApp.js';
 import { runBackgroundClassMaintenance } from './server/reminderService.js';
-import {
-  GITHUB_REPO_PUBLIC_CONFIG,
-  resolveEnvThenRepoConfig,
-} from './shared/repoConfig.js';
+import { CANONICAL_SITE_URL } from './shared/repoConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function resolveRequestOrigin(req: Request, port: number): string {
-  const configured = resolveEnvThenRepoConfig(
-    [
-      process.env.VITE_SITE_URL,
-      process.env.URL,
-      process.env.DEPLOY_PRIME_URL,
-      process.env.VERCEL_PROJECT_PRODUCTION_URL,
-      process.env.VERCEL_URL,
-    ],
-    GITHUB_REPO_PUBLIC_CONFIG.VITE_SITE_URL
-  ).replace(/\/+$/, '');
-
-  if (configured) {
-    return /^https?:\/\//i.test(configured)
-      ? configured
-      : `https://${configured}`;
-  }
-
-  const forwardedHost = (req.get('x-forwarded-host') || '')
-    .split(',')[0]
-    ?.trim();
-  const hostHeader = (forwardedHost || req.get('host') || '').trim();
-  if (hostHeader) {
-    const isLocalHost = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(
-      hostHeader
-    );
-    const forwardedProto = (req.get('x-forwarded-proto') || '')
-      .split(',')[0]
-      ?.trim()
-      .toLowerCase();
-    const protocol = isLocalHost
-      ? forwardedProto === 'https'
-        ? 'https'
-        : 'http'
-      : 'https';
-    return `${protocol}://${hostHeader}`.replace(/\/+$/, '');
-  }
-
-  return `http://localhost:${port}`;
+function resolveRequestOrigin(): string {
+  return CANONICAL_SITE_URL;
 }
 
 function injectSiteUrl(content: string, siteUrl: string): string {
   return content
     .replace(/__WEBDEV_SITE_URL__/g, siteUrl)
     .replace('content="/og-image.png"', `content="${siteUrl}/og-image.png"`);
+}
+
+function isPrivateSeoPath(reqPath: string): boolean {
+  return (
+    reqPath === '/student' ||
+    reqPath.startsWith('/student/') ||
+    reqPath === '/teacher' ||
+    reqPath.startsWith('/teacher/') ||
+    reqPath === '/account-status' ||
+    reqPath === '/register'
+  );
+}
+
+function injectHtmlSeo(
+  content: string,
+  siteUrl: string,
+  reqPath: string
+): string {
+  let html = injectSiteUrl(content, siteUrl);
+  const cleanPath =
+    reqPath && reqPath !== '/' ? reqPath.replace(/\/+$/, '') : '/';
+
+  if (isPrivateSeoPath(cleanPath)) {
+    html = html
+      .replace(
+        '<meta name="robots" content="index, follow" />',
+        '<meta name="robots" content="noindex, nofollow, noarchive" />'
+      )
+      .replace(/\s*<link rel="canonical"[^>]*\/?>/i, '');
+    return html;
+  }
+
+  if (cleanPath === '/about' || cleanPath === '/login') {
+    const routeUrl = `${siteUrl}${cleanPath}`;
+    html = html
+      .replace(
+        /<link rel="canonical" href="[^"]*"\s*\/?>/i,
+        `<link rel="canonical" href="${routeUrl}" />`
+      )
+      .replace(
+        /<meta property="og:url" content="[^"]*"\s*\/?>/i,
+        `<meta property="og:url" content="${routeUrl}" />`
+      );
+  }
+
+  return html;
 }
 
 function isSpaHtmlRoute(req: Request): boolean {
@@ -83,7 +89,7 @@ async function startServer() {
   const publicDir = path.join(__dirname, 'public');
   const distPath = path.join(__dirname, 'dist');
 
-  app.get('/robots.txt', (req, res) => {
+  app.get('/robots.txt', (_req, res) => {
     const filePath = isProd
       ? path.join(distPath, 'robots.txt')
       : path.join(publicDir, 'robots.txt');
@@ -92,14 +98,15 @@ async function startServer() {
       return;
     }
     const raw = fs.readFileSync(filePath, 'utf-8');
-    const origin = resolveRequestOrigin(req, PORT);
+    const origin = resolveRequestOrigin();
     res
       .status(200)
+      .setHeader('Cache-Control', 'public, max-age=3600')
       .type('text/plain; charset=utf-8')
       .send(injectSiteUrl(raw, origin));
   });
 
-  app.get('/sitemap.xml', (req, res) => {
+  app.get('/sitemap.xml', (_req, res) => {
     const filePath = isProd
       ? path.join(distPath, 'sitemap.xml')
       : path.join(publicDir, 'sitemap.xml');
@@ -108,9 +115,10 @@ async function startServer() {
       return;
     }
     const raw = fs.readFileSync(filePath, 'utf-8');
-    const origin = resolveRequestOrigin(req, PORT);
+    const origin = resolveRequestOrigin();
     res
       .status(200)
+      .setHeader('Cache-Control', 'public, max-age=3600')
       .type('application/xml; charset=utf-8')
       .send(injectSiteUrl(raw, origin));
   });
@@ -135,11 +143,12 @@ async function startServer() {
           req.originalUrl,
           template
         );
-        const origin = resolveRequestOrigin(req, PORT);
+        const origin = resolveRequestOrigin();
         res
           .status(200)
+          .setHeader('Cache-Control', 'no-cache')
           .type('text/html; charset=utf-8')
-          .send(injectSiteUrl(transformed, origin));
+          .send(injectHtmlSeo(transformed, origin, req.path));
       } catch (err) {
         if (err instanceof Error) {
           vite.ssrFixStacktrace(err);
@@ -148,9 +157,43 @@ async function startServer() {
       }
     });
   } else {
-    app.use(express.static(distPath, { index: false }));
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders(res, filePath) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (
+            normalized.endsWith('/sw.js') ||
+            normalized.endsWith('/firebase-messaging-sw.js')
+          ) {
+            res.setHeader('Service-Worker-Allowed', '/');
+            res.setHeader(
+              'Cache-Control',
+              'no-cache, no-store, must-revalidate'
+            );
+          } else if (normalized.endsWith('/manifest.webmanifest')) {
+            res.setHeader(
+              'Content-Type',
+              'application/manifest+json; charset=utf-8'
+            );
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          } else if (normalized.endsWith('/og-image.png')) {
+            res.setHeader(
+              'Cache-Control',
+              'public, max-age=86400, stale-while-revalidate=604800'
+            );
+          } else if (normalized.includes('/assets/')) {
+            res.setHeader(
+              'Cache-Control',
+              'public, max-age=31536000, immutable'
+            );
+          }
+        },
+      })
+    );
+
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/')) {
+      if (!isSpaHtmlRoute(req)) {
         next();
         return;
       }
@@ -160,11 +203,12 @@ async function startServer() {
         return;
       }
       const template = fs.readFileSync(indexPath, 'utf-8');
-      const origin = resolveRequestOrigin(req, PORT);
+      const origin = resolveRequestOrigin();
       res
         .status(200)
+        .setHeader('Cache-Control', 'no-cache')
         .type('text/html; charset=utf-8')
-        .send(injectSiteUrl(template, origin));
+        .send(injectHtmlSeo(template, origin, req.path));
     });
   }
 

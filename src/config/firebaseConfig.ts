@@ -17,7 +17,7 @@ export interface FirebaseWebConfig {
 /**
  * WEBDEV Firebase Web Configuration
  *
- * Reads Netlify / Vite VITE_FIREBASE_* environment variables first, falling back
+ * Reads Render / Vite VITE_FIREBASE_* environment variables first, falling back
  * to committed public repository defaults when absent. Never store server
  * secrets in frontend files.
  */

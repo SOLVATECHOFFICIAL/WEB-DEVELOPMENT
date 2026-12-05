@@ -1,10 +1,12 @@
 /**
  * Shared public configuration defaults for WEBDEV.
  *
- * All Firebase web credentials and deployment URLs are loaded strictly from
- * runtime/build environment variables (VITE_FIREBASE_*, VITE_SITE_URL).
- * Never store credentials, secrets, or hardcoded keys in this file.
+ * Firebase web credentials are loaded strictly from runtime/build environment
+ * variables (VITE_FIREBASE_*). Public site URL is locked to the canonical
+ * Render production URL. Never store credentials, secrets, or hardcoded keys here.
  */
+export const CANONICAL_SITE_URL = 'https://web-development-y1ab.onrender.com';
+
 export const GITHUB_REPO_PUBLIC_CONFIG = {
   VITE_FIREBASE_API_KEY: '',
   VITE_FIREBASE_AUTH_DOMAIN: '',
@@ -16,7 +18,7 @@ export const GITHUB_REPO_PUBLIC_CONFIG = {
   VITE_FIREBASE_MEASUREMENT_ID: '',
   VITE_FIREBASE_VAPID_KEY: '',
   VITE_GOOGLE_SITE_VERIFICATION: '',
-  VITE_SITE_URL: '',
+  VITE_SITE_URL: CANONICAL_SITE_URL,
 } as const;
 
 export function normalizeConfigString(value: unknown): string {
@@ -60,7 +62,7 @@ export function resolveRepoFirstConfig(
 }
 
 /**
- * Checks deployment environment overrides (Netlify / Vite) first and falls
+ * Checks deployment environment overrides (Render / Vite) first and falls
  * back to the committed repository (GitHub) default when absent.
  */
 export function resolveEnvThenRepoConfig(
