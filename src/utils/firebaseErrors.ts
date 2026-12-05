@@ -10,97 +10,102 @@ export class AuthDomainError extends Error {
   }
 }
 
-const TECHNICAL_TERM_REGEX =
-  /firebase|firestore|realtime database|rtdb|service_account|admin sdk|googleapis|identitytoolkit/i;
+function getCurrentHostLabel(): string {
+  if (typeof window === 'undefined') return 'this domain';
+  return window.location.hostname || window.location.origin || 'this domain';
+}
 
 export function getReadableAuthError(error: unknown): string {
+  const host = getCurrentHostLabel();
+
   if (error instanceof AuthDomainError) {
-    if (
-      error.code === 'ADMIN_NOT_CONFIGURED' ||
-      error.code === 'API_UNAVAILABLE' ||
-      error.code === 'firebase-not-ready' ||
-      TECHNICAL_TERM_REGEX.test(error.message)
-    ) {
-      console.warn('[WEBDEV Service Notice]', error.code, error.message);
-      return 'This service is temporarily unavailable. Please try again later.';
+    console.warn('[WEBDEV AuthDomainError]', error.code, error.message);
+    if (error.message.includes(error.code)) {
+      return error.message;
     }
-    return error.message;
+    return `[${error.code}] ${error.message}`;
   }
 
   if (error instanceof FirebaseError) {
-    console.error('[WEBDEV Auth Error]', error.code, error.message);
+    console.error('[WEBDEV FirebaseError]', error.code, error.message);
     switch (error.code) {
       case 'auth/invalid-credential':
       case 'auth/wrong-password':
       case 'auth/user-not-found':
-        return 'Incorrect email or password. Please try again.';
+        return `[${error.code}] Incorrect email or password (${error.message}).`;
       case 'auth/invalid-email':
-        return 'Enter a valid email address.';
+        return `[${error.code}] Enter a valid email address.`;
       case 'auth/user-disabled':
-        return 'This account is disabled. Contact a programme instructor.';
+        return `[${error.code}] This account is disabled in Firebase Authentication.`;
       case 'auth/email-already-in-use':
-        return 'An account with this email already exists. Try signing in.';
+        return `[${error.code}] An account with this email already exists. Try signing in.`;
       case 'auth/weak-password':
-        return 'Choose a stronger password (at least 8 characters).';
+        return `[${error.code}] Choose a stronger password (at least 8 characters).`;
       case 'auth/too-many-requests':
-        return 'Too many attempts. Please wait a moment and try again.';
+        return `[${error.code}] Too many attempts (${error.message}). Wait a moment and try again.`;
       case 'auth/network-request-failed':
-        return 'Check your internet connection and try again.';
+        return `[${error.code}] Network request failed while contacting Firebase (${error.message}).`;
       case 'auth/popup-closed-by-user':
+        return `[${error.code}] Google sign-in popup was closed before finishing sign-in.`;
       case 'auth/cancelled-popup-request':
-        return 'Google sign-in was cancelled.';
+        return `[${error.code}] Previous Google sign-in popup was cancelled because another popup was opened.`;
       case 'auth/popup-blocked':
-        return 'Popups are blocked in your browser. Allow popups and try again.';
+        return `[${error.code}] Google sign-in popup was blocked by the browser or embedded iframe. Allow popups or open ${typeof window !== 'undefined' ? window.location.origin : 'this URL'} directly in a new tab.`;
       case 'auth/unauthorized-domain':
-        return 'Sign-in is not enabled for this domain yet. Add this domain to Authorized domains in Firebase Authentication.';
+        return `[${error.code}] Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
       case 'auth/operation-not-allowed':
-        return 'This sign-in method is not enabled in Firebase Authentication.';
+        return `[${error.code}] Sign-in provider is not enabled in Firebase Authentication → Sign-in method (enable Google and Email/Password).`;
+      case 'auth/configuration-not-found':
+        return `[${error.code}] Firebase Authentication is not configured for this project. Enable Authentication in Firebase Console.`;
       case 'auth/internal-error':
-        return 'Google sign-in could not complete in this browser. Allow popups and try again.';
+        return `[${error.code}] Firebase Auth internal error (${error.message}). Check: (1) "${host}" is in Authorized domains, (2) Google sign-in is enabled, (3) cookies/popups are not blocked in this iframe.`;
       case 'auth/invalid-api-key':
-        return 'Authentication setup is invalid. Contact the site administrator.';
+        return `[${error.code}] Invalid VITE_FIREBASE_API_KEY (${error.message}).`;
       case 'auth/app-not-authorized':
-        return 'This web app is not authorized for sign-in yet. Check Authorized domains in Firebase Authentication.';
+        return `[${error.code}] App/domain "${host}" is not authorized for this Firebase API key. Check Firebase Console → Authentication → Settings → Authorized domains and API key restrictions.`;
       case 'auth/web-storage-unsupported':
-        return 'Browser storage or cookies are blocked. Enable site storage and try again.';
+        return `[${error.code}] Browser storage or third-party cookies are blocked in this iframe/browser. Enable cookies/storage or open the direct app URL in a new tab.`;
       case 'auth/account-exists-with-different-credential':
-        return 'This Gmail account is already registered with email and password. Use Student Sign In instead.';
+        return `[${error.code}] This email is already registered with another sign-in method (e.g. email/password).`;
       case 'auth/credential-already-in-use':
-        return 'This Google account is already linked to another account.';
+        return `[${error.code}] This Google account is already linked to another user.`;
       case 'auth/admin-restricted-operation':
-        return 'This account operation is restricted.';
+        return `[${error.code}] This account operation is restricted by Firebase Auth settings.`;
       case 'auth/operation-not-supported-in-this-environment':
-        return 'Sign-in is not supported in this browser window. Open the site directly and try again.';
+        return `[${error.code}] Sign-in popup/storage is not supported in this browser/iframe environment. Open the app directly in a full browser tab.`;
       case 'auth/requires-recent-login':
-        return 'Please sign in again to continue.';
+        return `[${error.code}] Please sign in again to continue.`;
       case 'permission-denied':
-        return 'You do not have permission to perform this action.';
+        return `[permission-denied] Firestore Security Rules rejected this request: ${error.message}. Deploy firestore.rules or check user/teacher permissions.`;
       case 'failed-precondition':
-        return 'This action cannot be completed right now. Refresh the page and try again.';
+        return `[failed-precondition] ${error.message}. (Check Firestore indexes or ensure Cloud Firestore database exists.)`;
       case 'not-found':
-        return 'The requested record was not found.';
+        return `[not-found] Requested document or collection was not found: ${error.message}`;
       case 'already-exists':
-        return 'This record already exists.';
+        return `[already-exists] This record already exists: ${error.message}`;
       case 'unavailable':
-        return 'Unable to connect right now. Check your connection and try again.';
+        return `[unavailable] Firebase service unavailable: ${error.message}`;
       default:
-        return 'Something went wrong. Please try again.';
+        return `[${error.code}] ${error.message}`;
     }
   }
 
   if (error instanceof Error) {
-    console.error('[WEBDEV Unexpected Error]', error);
-    if (error.message.toLowerCase().includes('network')) {
-      return 'Check your internet connection and try again.';
-    }
-    if (
-      error instanceof SyntaxError ||
-      TECHNICAL_TERM_REGEX.test(error.message)
-    ) {
-      return 'Something went wrong. Please try again.';
-    }
-    return error.message;
+    console.error('[WEBDEV Error]', error);
+    const maybeCode =
+      'code' in error && typeof (error as { code?: unknown }).code === 'string'
+        ? `[${(error as { code: string }).code}] `
+        : '';
+    return `${maybeCode}${error.message || error.name}`;
   }
 
-  return 'Something went wrong. Please try again.';
+  if (typeof error === 'string' && error.trim()) {
+    return error;
+  }
+
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
 }

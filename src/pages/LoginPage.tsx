@@ -3,6 +3,8 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { SeoHead } from '../components/seo/SeoHead';
+import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
+import { getFirebaseConfigStatus } from '../config/firebaseConfig';
 import {
   AlertBanner,
   AppLoadingScreen,
@@ -114,7 +116,12 @@ export function LoginPage() {
     setFeedback(null);
 
     if (!firebaseConfigured) {
-      setFeedback('Sign-in is temporarily unavailable. Please try again later.');
+      const missing = getFirebaseConfigStatus().missingFields;
+      setFeedback(
+        missing.length > 0
+          ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
+          : 'Firebase client SDK failed to initialize.'
+      );
       return;
     }
 
@@ -198,6 +205,10 @@ export function LoginPage() {
           <p className="mt-1.5 text-sm text-[#64748B]">
             Enter your email and password to access your portal.
           </p>
+        </div>
+
+        <div className="mb-5">
+          <FirebaseConfigNotice compact />
         </div>
 
         <Card padding="lg">

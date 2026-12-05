@@ -10,10 +10,12 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
+import { getFirebaseConfigStatus } from '../config/firebaseConfig';
 import { normalizeEmail } from '../config/accessControl';
 import type { StudentAccountStatus, UserRole } from '../types/programme';
 import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
+import { reportRuntimeIssue } from './diagnosticsService';
 
 let teacherAuthFlowActive = false;
 
@@ -94,9 +96,12 @@ export interface TeacherAdminsResponse {
 
 function assertFirebaseInitialized() {
   if (!isFirebaseReady || !auth || !db) {
+    const missing = getFirebaseConfigStatus().missingFields;
     throw new AuthDomainError(
       'firebase-not-ready',
-      'Sign-in is temporarily unavailable. Please try again later.'
+      missing.length > 0
+        ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
+        : 'Firebase client SDK failed to initialize.'
     );
   }
   return { auth, db };
@@ -109,8 +114,19 @@ export async function fetchTeacherSignupStatus(): Promise<TeacherSignupStatus> {
     if (parsed.ok && parsed.data) {
       return parsed.data;
     }
-  } catch {
-    // Fallback to public Firestore visibility doc when backend route is unreachable
+    reportRuntimeIssue(
+      'teacher-signup-status-api',
+      'api',
+      'GET /api/teacher/signup-status failed',
+      parsed.error || `HTTP ${parsed.status}`
+    );
+  } catch (err) {
+    reportRuntimeIssue(
+      'teacher-signup-status-api',
+      'api',
+      'GET /api/teacher/signup-status network error',
+      err
+    );
   }
 
   if (db) {
@@ -131,8 +147,14 @@ export async function fetchTeacherSignupStatus(): Promise<TeacherSignupStatus> {
           adminConfigured: false,
         };
       }
-    } catch {
-      // Ignore if rules deny or document absent
+    } catch (err) {
+      reportRuntimeIssue(
+        'teacher-signup-status-firestore',
+        'firestore-rules',
+        'Firestore read failed on applicationSettings/programme',
+        err,
+        'Deploy firestore.rules or check Cloud Firestore database setup.'
+      );
     }
   }
 
@@ -324,8 +346,20 @@ export async function verifyTeacherAuthorization(
         parsed.data.role === 'TEACHER_ADMIN'
       );
     }
-  } catch {
-    // Fall through to Firestore check if API is unreachable
+
+    reportRuntimeIssue(
+      'verify-teacher-api',
+      'api',
+      'POST /api/auth/verify-teacher failed',
+      parsed.error || `HTTP ${parsed.status}`
+    );
+  } catch (err) {
+    reportRuntimeIssue(
+      'verify-teacher-api',
+      'api',
+      'POST /api/auth/verify-teacher request failed',
+      err
+    );
   }
 
   if (db && firebaseUser.email) {
@@ -344,7 +378,14 @@ export async function verifyTeacherAuthorization(
       ) {
         return true;
       }
-    } catch {
+    } catch (err) {
+      reportRuntimeIssue(
+        'verify-teacher-firestore',
+        'firestore-rules',
+        'Firestore teacher verification read failed',
+        err,
+        'Check firestore.rules for authorizedTeachers/{email} and teacherProfiles/{uid}.'
+      );
       return false;
     }
   }
@@ -532,12 +573,13 @@ async function completeTeacherGoogleSignIn(
       code: resParsed.code,
       error: resParsed.error,
     };
-  } catch {
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     parsed = {
       ok: false,
       status: 0,
       code: 'API_UNAVAILABLE',
-      error: 'This service is temporarily unavailable. Please try again later.',
+      error: `Failed to reach POST /api/teacher/provision: ${msg}`,
     };
   }
 
@@ -571,7 +613,8 @@ async function completeTeacherGoogleSignIn(
   await signOut(firebaseAuth).catch(() => undefined);
   throw new AuthDomainError(
     parsed.code || 'API_UNAVAILABLE',
-    parsed.error || 'This service is temporarily unavailable. Please try again later.'
+    parsed.error ||
+      `Teacher provisioning failed (HTTP ${parsed.status}) on POST /api/teacher/provision.`
   );
 }
 

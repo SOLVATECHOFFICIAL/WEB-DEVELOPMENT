@@ -5,6 +5,7 @@ import type {
   LiveClassState,
   LiveDashboardSnapshot,
 } from '../types/programme';
+import { reportRuntimeIssue } from './diagnosticsService';
 
 /**
  * Firebase Realtime Database connection helper.
@@ -48,7 +49,14 @@ export function subscribeToLiveClassState(
         snapshot.exists() ? (snapshot.val() as LiveClassState) : null
       );
     },
-    () => {
+    (err) => {
+      reportRuntimeIssue(
+        'rtdb-live-class',
+        'rtdb-rules',
+        'RTDB read failed on liveState/currentClass',
+        err,
+        'Deploy database.rules.json and verify VITE_FIREBASE_DATABASE_URL points to your RTDB instance.'
+      );
       callback(null);
     }
   );
@@ -70,7 +78,14 @@ export function subscribeToLiveDashboardSnapshot(
         snapshot.exists() ? (snapshot.val() as LiveDashboardSnapshot) : null
       );
     },
-    () => {
+    (err) => {
+      reportRuntimeIssue(
+        'rtdb-live-dashboard',
+        'rtdb-rules',
+        'RTDB read failed on liveDashboard',
+        err,
+        'Deploy database.rules.json and verify VITE_FIREBASE_DATABASE_URL points to your RTDB instance.'
+      );
       callback(null);
     }
   );
@@ -98,7 +113,14 @@ export function subscribeToActiveAttendanceSessions(
       );
       callback(list);
     },
-    () => {
+    (err) => {
+      reportRuntimeIssue(
+        'rtdb-active-sessions',
+        'rtdb-rules',
+        'RTDB read failed on activeAttendanceSessions',
+        err,
+        'Deploy database.rules.json and verify VITE_FIREBASE_DATABASE_URL points to your RTDB instance.'
+      );
       callback([]);
     }
   );
@@ -137,7 +159,14 @@ export function subscribeToUnreadNotificationCount(
       }
       callback(null);
     },
-    () => {
+    (err) => {
+      reportRuntimeIssue(
+        'rtdb-unread-notifications',
+        'rtdb-rules',
+        `RTDB read failed on unreadNotificationCounts/${uid}`,
+        err,
+        'Deploy database.rules.json allowing authenticated user read on unreadNotificationCounts/$uid.'
+      );
       callback(null);
     }
   );

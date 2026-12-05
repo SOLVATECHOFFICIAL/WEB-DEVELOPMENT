@@ -18,6 +18,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { findProgrammePlacement } from '../constants/academicCatalogue';
+import { getFirebaseConfigStatus } from '../config/firebaseConfig';
 import { auth, db, isFirebaseReady } from '../lib/firebase';
 import { normalizeEmail } from '../config/accessControl';
 import type {
@@ -26,6 +27,7 @@ import type {
 } from '../types/programme';
 import { parseApiResponse } from '../utils/apiResponse';
 import { AuthDomainError } from '../utils/firebaseErrors';
+import { reportRuntimeIssue } from './diagnosticsService';
 
 export interface StudentRegistrationInput {
   firstName: string;
@@ -63,9 +65,22 @@ export async function fetchRegistrationStatus(): Promise<{
     if (parsed.ok && parsed.data) {
       apiSucceeded = true;
       apiResult = parsed.data;
+    } else {
+      reportRuntimeIssue(
+        'registration-status-api',
+        'api',
+        'GET /api/registration/status failed',
+        parsed.error || `HTTP ${parsed.status}`,
+        'Check server.ts /api/registration/status and Firebase Admin configuration.'
+      );
     }
-  } catch {
-    // Fall back to Firestore direct read when available
+  } catch (err) {
+    reportRuntimeIssue(
+      'registration-status-api',
+      'api',
+      'GET /api/registration/status network error',
+      err
+    );
   }
 
   if (db) {
@@ -84,8 +99,14 @@ export async function fetchRegistrationStatus(): Promise<{
         };
       }
       return apiResult ?? { registrationOpen: true, adminConfigured: false };
-    } catch {
-      // Fall through to API result or fail-closed
+    } catch (err) {
+      reportRuntimeIssue(
+        'registration-status-firestore',
+        'firestore-rules',
+        'Firestore read failed on applicationSettings/programme',
+        err,
+        'Deploy firestore.rules allowing public get on applicationSettings/programme and verify Cloud Firestore is enabled.'
+      );
     }
   }
 
@@ -119,7 +140,13 @@ export function subscribeToRegistrationStatus(
       apiOpen = status.registrationOpen;
       emit();
     })
-    .catch(() => {
+    .catch((err) => {
+      reportRuntimeIssue(
+        'registration-status-fetch',
+        'runtime',
+        'Failed to fetch registration status',
+        err
+      );
       apiKnown = true;
       apiOpen = false;
       emit();
@@ -140,7 +167,14 @@ export function subscribeToRegistrationStatus(
         : true;
       emit();
     },
-    () => {
+    (err) => {
+      reportRuntimeIssue(
+        'registration-status-snapshot',
+        'firestore-rules',
+        'Firestore listener blocked on applicationSettings/programme',
+        err,
+        'Deploy firestore.rules allowing public get on applicationSettings/programme.'
+      );
       firestoreKnown = true;
       firestoreOpen = false;
       emit();
@@ -165,9 +199,12 @@ export async function submitStudentRegistration(
   }
 
   if (!isFirebaseReady || !auth) {
+    const missing = getFirebaseConfigStatus().missingFields;
     throw new AuthDomainError(
       'firebase-not-ready',
-      'Registration is temporarily unavailable. Please try again later.'
+      missing.length > 0
+        ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
+        : 'Firebase client SDK failed to initialize.'
     );
   }
 

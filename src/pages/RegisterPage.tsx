@@ -21,6 +21,7 @@ import {
   getProgrammesForDepartment,
 } from '../constants/academicCatalogue';
 import { normalizeEmail } from '../config/accessControl';
+import { getFirebaseConfigStatus } from '../config/firebaseConfig';
 import { useAuth } from '../context/authContext';
 import { useToast } from '../context/toastContext';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
@@ -295,7 +296,12 @@ export function RegisterPage() {
     }
 
     if (!isFirebaseReady) {
-      setSubmitError('Registration is temporarily unavailable. Please try again later.');
+      const missing = getFirebaseConfigStatus().missingFields;
+      setSubmitError(
+        missing.length > 0
+          ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
+          : 'Firebase client SDK failed to initialize.'
+      );
       return;
     }
 
@@ -361,7 +367,7 @@ export function RegisterPage() {
     );
   }
 
-  if (!checkingStatus && (!registrationOpen || !isFirebaseReady)) {
+  if (!checkingStatus && isFirebaseReady && !registrationOpen) {
     return (
       <Navigate
         to="/login"

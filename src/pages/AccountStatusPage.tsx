@@ -4,6 +4,7 @@ import { MailCheck, RefreshCw } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { SeoHead } from '../components/seo/SeoHead';
+import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
 import {
   AlertBanner,
   AppLoadingScreen,
@@ -161,6 +162,10 @@ export function AccountStatusPage() {
             {statusMeta.heading}
           </h1>
           <p className="mt-2 text-sm text-[#64748B]">{user.email}</p>
+        </div>
+
+        <div className="mb-5">
+          <FirebaseConfigNotice compact />
         </div>
 
         <Card padding="lg" className="space-y-5">

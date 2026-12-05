@@ -7,6 +7,7 @@ import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import { fetchTeacherSignupStatus } from '../../services/authService';
+import { reportRuntimeIssue } from '../../services/diagnosticsService';
 import {
   subscribeToAllAttendanceCodes,
   syncClosedClassAbsences,
@@ -160,6 +161,13 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
 
     let active = true;
     const handleSyncError = (error: Error) => {
+      reportRuntimeIssue(
+        'teacher-firestore-sync',
+        'firestore-rules',
+        'Teacher dashboard Firestore subscription failed',
+        error,
+        'Check firestore.rules for teacher permissions and verify your Firebase Auth session.'
+      );
       if (active) {
         setSyncError(getReadableAuthError(error));
       }
@@ -260,9 +268,23 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
           setTeacherCount(status.teacherCount);
         }
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        reportRuntimeIssue(
+          'teacher-signup-status-refresh',
+          'api',
+          'Failed to fetch teacher signup status',
+          err
+        );
+      });
 
-    void syncClosedClassAbsences().catch(() => undefined);
+    void syncClosedClassAbsences().catch((err) => {
+      reportRuntimeIssue(
+        'sync-closed-absences',
+        'runtime',
+        'syncClosedClassAbsences failed',
+        err
+      );
+    });
 
     return () => {
       active = false;

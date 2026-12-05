@@ -11,6 +11,7 @@ import {
   Button,
   Card,
 } from '../../components/ui';
+import { getFirebaseConfigStatus } from '../../config/firebaseConfig';
 import { useAuth } from '../../context/authContext';
 import {
   fetchTeacherSignupStatus,
@@ -87,7 +88,12 @@ export function TeacherLoginPage() {
     setFeedback(null);
 
     if (!firebaseConfigured) {
-      setFeedback('Sign-in is temporarily unavailable. Please try again later.');
+      const missing = getFirebaseConfigStatus().missingFields;
+      setFeedback(
+        missing.length > 0
+          ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
+          : 'Firebase client SDK failed to initialize.'
+      );
       return;
     }
 

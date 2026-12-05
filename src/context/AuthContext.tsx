@@ -8,6 +8,7 @@ import {
   refreshVerificationStatus,
   resolveAccountState,
 } from '../services/authService';
+import { reportRuntimeIssue } from '../services/diagnosticsService';
 import {
   disableBrowserPushNotifications,
   syncExistingPushTokenIfGranted,
@@ -128,12 +129,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         savedAt: new Date().toISOString(),
       });
     } catch (error) {
+      reportRuntimeIssue(
+        'auth-session-sync',
+        'runtime',
+        'Failed to resolve signed-in account state',
+        error
+      );
       setUser(firebaseUser);
       if (cached) {
         setRole(cached.role);
         setStudentStatus(cached.studentStatus);
         setStudentId(cached.studentId);
         setStatusReason(cached.statusReason);
+        setAuthError(getReadableAuthError(error));
       } else {
         setRole('STUDENT');
         setStudentStatus(
@@ -215,8 +223,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           savedAt: new Date().toISOString(),
         });
       },
-      () => {
-        // Non-fatal if rules deny before verification
+      (err) => {
+        reportRuntimeIssue(
+          'auth-student-profile-listener',
+          'firestore-rules',
+          `Firestore listener error on studentProfiles/${user.uid}`,
+          err,
+          'Verify firestore.rules allows the authenticated student to read their own studentProfiles/{uid} document.'
+        );
       }
     );
 

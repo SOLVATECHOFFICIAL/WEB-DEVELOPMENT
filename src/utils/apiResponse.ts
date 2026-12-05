@@ -60,8 +60,8 @@ export async function parseApiResponse<T>(
         status: response.status,
         isJson: true,
         data: null,
-        code: 'API_UNAVAILABLE',
-        error: 'This service is temporarily unavailable. Please try again later.',
+        code: typeof body.code === 'string' ? body.code : `HTTP_${response.status}`,
+        error: `HTTP ${response.status}: ${body.errorMessage}`,
       };
     }
 
@@ -70,17 +70,22 @@ export async function parseApiResponse<T>(
         ? body.error
         : typeof body.message === 'string' && body.message.trim().length > 0
           ? body.message
-          : 'Unable to complete the requested action.';
+          : `HTTP ${response.status} ${response.statusText || 'API error'}`;
 
     return {
       ok: false,
       status: response.status,
       isJson: true,
       data: null,
-      code: typeof body.code === 'string' ? body.code : 'request-failed',
+      code: typeof body.code === 'string' ? body.code : `HTTP_${response.status}`,
       error: message,
     };
   }
+
+  const endpointLabel = response.url ? ` from ${new URL(response.url, 'http://localhost').pathname}` : '';
+  const detail = looksLikeHtml
+    ? `HTTP ${response.status}${endpointLabel} returned HTML instead of JSON (API route may not be handled by the backend).`
+    : `HTTP ${response.status}${endpointLabel}: ${trimmed.slice(0, 200) || response.statusText || 'Empty non-JSON response'}`;
 
   return {
     ok: false,
@@ -88,6 +93,6 @@ export async function parseApiResponse<T>(
     isJson: false,
     data: null,
     code: 'API_UNAVAILABLE',
-    error: 'This service is temporarily unavailable. Please try again later.',
+    error: detail,
   };
 }

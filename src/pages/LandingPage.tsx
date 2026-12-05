@@ -13,11 +13,13 @@ import heroHallImage from '../assets/images/hero_university_hall_1796420743333.j
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { SeoHead } from '../components/seo/SeoHead';
 import { ShareWebsiteButton } from '../components/common/ShareWebsiteButton';
+import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
 import { AppLoadingScreen } from '../components/ui/Loading';
 import {
   DEFAULT_SOCIAL_DESCRIPTION,
   DEFAULT_SOCIAL_TITLE,
 } from '../config/siteConfig';
+import { isFirebaseReady } from '../lib/firebase';
 import { useAuth } from '../context/authContext';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 
@@ -78,9 +80,11 @@ export function LandingPage() {
   }
 
   const registerTarget =
-    !regStatusLoading && registrationOpen ? '/register' : '/login';
+    !isFirebaseReady || (!regStatusLoading && registrationOpen)
+      ? '/register'
+      : '/login';
   const registerState =
-    !regStatusLoading && registrationOpen
+    !isFirebaseReady || (!regStatusLoading && registrationOpen)
       ? undefined
       : { registrationClosedNotice: true };
 
@@ -100,6 +104,9 @@ export function LandingPage() {
       {/* Branded Hero */}
       <section className="bg-gradient-to-b from-[#EFF6FF]/80 via-[#F8FAFC]/50 to-white">
         <div className="mx-auto max-w-6xl px-4 pb-12 pt-8 sm:px-6 lg:pb-16 lg:pt-14">
+          <div className="mb-6">
+            <FirebaseConfigNotice compact />
+          </div>
           <div className="grid items-center gap-8 lg:grid-cols-12 lg:gap-12">
             <div className="flex min-w-0 flex-col justify-center lg:col-span-5">
               <div className="flex items-center gap-2.5">

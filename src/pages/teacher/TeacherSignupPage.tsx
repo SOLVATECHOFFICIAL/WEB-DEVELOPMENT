@@ -12,6 +12,7 @@ import {
   Card,
   LoadingState,
 } from '../../components/ui';
+import { getFirebaseConfigStatus } from '../../config/firebaseConfig';
 import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
@@ -89,7 +90,12 @@ export function TeacherSignupPage() {
     setErrorMessage(null);
 
     if (!firebaseConfigured) {
-      setErrorMessage('Sign-up is temporarily unavailable. Please try again later.');
+      const missing = getFirebaseConfigStatus().missingFields;
+      setErrorMessage(
+        missing.length > 0
+          ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
+          : 'Firebase client SDK failed to initialize.'
+      );
       return;
     }
 

@@ -1,6 +1,16 @@
 import express from 'express';
 import { getLagosNow, PROGRAMME_TIMEZONE } from '../shared/classSchedule.js';
-import { verifyTeacherFromIdToken } from './teacherAuth.js';
+import {
+  getAdminConfigurationMessage,
+  getAdminServices,
+} from './firebaseAdmin.js';
+import {
+  getResolvedServerDatabaseUrl,
+  getResolvedServerProjectId,
+  getResolvedServerWebApiKey,
+  getServerEnvDiagnostics,
+} from './repoServerConfig.js';
+import { getConfiguredTeacherEmails, verifyTeacherFromIdToken } from './teacherAuth.js';
 import {
   HttpRouteError,
   handleGetRegistrationStatus,
@@ -180,6 +190,106 @@ export function createApiApp(): express.Express {
       timezone: PROGRAMME_TIMEZONE,
       lagosDate: lagos.date,
       lagosTime: lagos.time,
+    });
+  });
+
+  app.get('/api/diagnostics', async (_req, res) => {
+    const envDiag = getServerEnvDiagnostics();
+    const admin = getAdminServices();
+    const projectId = getResolvedServerProjectId() || null;
+    const databaseUrl = getResolvedServerDatabaseUrl() || null;
+    const hasWebApiKey = getResolvedServerWebApiKey().length > 0;
+    const configuredTeacherEmails = getConfiguredTeacherEmails();
+
+    const extractErr = (error: unknown) => {
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      const message =
+        error instanceof Error ? error.message : String(error || 'Unknown error');
+      return { code: code || undefined, message };
+    };
+
+    const withTimeout = <T>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<T>((_, reject) =>
+          setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+        ),
+      ]);
+
+    let firestoreCheck: {
+      ok: boolean;
+      docExists?: boolean;
+      code?: string;
+      error?: string;
+    } = { ok: false, error: 'Skipped (Firebase Admin SDK not initialized).' };
+
+    let rtdbCheck: {
+      ok: boolean;
+      code?: string;
+      error?: string;
+    } = { ok: false, error: 'Skipped (Firebase Admin SDK not initialized).' };
+
+    let authCheck: {
+      ok: boolean;
+      code?: string;
+      error?: string;
+    } = { ok: false, error: 'Skipped (Firebase Admin SDK not initialized).' };
+
+    if (admin) {
+      await Promise.all([
+        withTimeout(
+          admin.db.collection('applicationSettings').doc('programme').get(),
+          3500,
+          'Firestore check'
+        )
+          .then((snap) => {
+            firestoreCheck = { ok: true, docExists: snap.exists };
+          })
+          .catch((err) => {
+            const info = extractErr(err);
+            firestoreCheck = { ok: false, code: info.code, error: info.message };
+          }),
+        withTimeout(
+          admin.rtdb.ref('liveDashboard').get(),
+          2500,
+          'Realtime Database check'
+        )
+          .then(() => {
+            rtdbCheck = { ok: true };
+          })
+          .catch((err) => {
+            const info = extractErr(err);
+            rtdbCheck = { ok: false, code: info.code, error: info.message };
+          }),
+        withTimeout(admin.auth.listUsers(1), 3500, 'Firebase Auth check')
+          .then(() => {
+            authCheck = { ok: true };
+          })
+          .catch((err) => {
+            const info = extractErr(err);
+            authCheck = { ok: false, code: info.code, error: info.message };
+          }),
+      ]);
+    }
+
+    res.status(200).json({
+      serverTimeIso: new Date().toISOString(),
+      adminConfigured: Boolean(admin),
+      adminError: admin ? null : getAdminConfigurationMessage(),
+      missingServerEnv: envDiag.missingRequired,
+      configuredProjectId: projectId,
+      configuredDatabaseUrl: databaseUrl,
+      configuredWebApiKey: hasWebApiKey,
+      authorizedTeacherEmailsSet: configuredTeacherEmails.length > 0,
+      authorizedTeacherEmailsCount: configuredTeacherEmails.length,
+      checks: {
+        firestore: firestoreCheck,
+        rtdb: rtdbCheck,
+        auth: authCheck,
+      },
     });
   });
 

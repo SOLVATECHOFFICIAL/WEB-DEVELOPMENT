@@ -15,6 +15,7 @@ import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import { resendVerificationEmail } from '../../services/authService';
 import { syncClosedClassAbsences } from '../../services/attendanceService';
+import { reportRuntimeIssue } from '../../services/diagnosticsService';
 import {
   subscribeForegroundPushMessages,
   subscribeServiceWorkerNavigation,
@@ -159,6 +160,13 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
 
     let active = true;
     const handleSyncError = (err: Error) => {
+      reportRuntimeIssue(
+        'student-profile-sync',
+        'firestore-rules',
+        'Student Firestore subscription failed',
+        err,
+        'Check firestore.rules for student permissions and verify your Firebase Auth session.'
+      );
       if (active) setSyncError(getReadableAuthError(err));
     };
 
@@ -225,6 +233,13 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
 
     let active = true;
     const handleSyncError = (err: Error) => {
+      reportRuntimeIssue(
+        'student-module-sync',
+        'firestore-rules',
+        'Student module Firestore subscription failed',
+        err,
+        'Check firestore.rules for classes, attendance, and announcements.'
+      );
       if (active) setSyncError(getReadableAuthError(err));
     };
 
@@ -240,7 +255,14 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     );
     const unsubLiveClass = subscribeToLiveClassState(setLiveClass);
 
-    void syncClosedClassAbsences().catch(() => undefined);
+    void syncClosedClassAbsences().catch((err) => {
+      reportRuntimeIssue(
+        'sync-closed-absences',
+        'runtime',
+        'syncClosedClassAbsences failed',
+        err
+      );
+    });
 
     return () => {
       active = false;
