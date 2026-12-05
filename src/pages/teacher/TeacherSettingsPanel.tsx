@@ -17,6 +17,7 @@ import {
   PhysicalLocationPicker,
   type ConfirmedClassroomCoordinates,
 } from '../../components/maps/PhysicalLocationPicker';
+import { AppearanceSettingsCard } from '../../components/theme/ThemeControls';
 import {
   AlertBanner,
   Button,
@@ -888,6 +889,8 @@ export function TeacherSettingsPanel({
           loading={mutatingAdmin}
         />
       ) : null}
+
+      <AppearanceSettingsCard />
     </div>
   );
 }

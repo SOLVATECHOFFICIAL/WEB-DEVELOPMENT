@@ -62,8 +62,11 @@ export function LandingPage() {
 
   const isSignedIn = !authLoading && Boolean(user && role);
   const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
+  const hasCachedAccount =
+    typeof window !== 'undefined' &&
+    Boolean(window.localStorage.getItem('webdev_saved_device_account_v1'));
 
-  if (authLoading) {
+  if (authLoading && hasCachedAccount) {
     return (
       <AppLoadingScreen
         message="Opening your account..."

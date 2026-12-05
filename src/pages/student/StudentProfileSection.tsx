@@ -7,6 +7,7 @@ import {
   SectionCard,
   StatusBadge,
 } from '../../components/ui';
+import { AppearanceSettingsCard } from '../../components/theme/ThemeControls';
 import { useToast } from '../../context/toastContext';
 import { updateStudentPersonalProfile } from '../../services/studentService';
 import type { StudentProfile } from '../../types/programme';
@@ -39,11 +40,14 @@ export function StudentProfileSection({
 
   if (!profile) {
     return (
-      <AlertBanner
-        tone="warning"
-        title="Profile Unavailable"
-        message="Unable to load your profile right now. Refresh the page or try again shortly."
-      />
+      <div className="space-y-6">
+        <AlertBanner
+          tone="warning"
+          title="Profile Unavailable"
+          message="Unable to load your profile right now. Refresh the page or try again shortly."
+        />
+        <AppearanceSettingsCard />
+      </div>
     );
   }
 
@@ -271,6 +275,8 @@ export function StudentProfileSection({
           </span>
         </div>
       </SectionCard>
+
+      <AppearanceSettingsCard />
     </div>
   );
 }

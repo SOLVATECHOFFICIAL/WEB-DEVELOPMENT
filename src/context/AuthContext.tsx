@@ -75,6 +75,7 @@ function clearSavedDeviceAccount(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(DEVICE_ACCOUNT_STORAGE_KEY);
+    window.localStorage.removeItem('webdev_last_route_v1');
   } catch {
     // Ignore
   }

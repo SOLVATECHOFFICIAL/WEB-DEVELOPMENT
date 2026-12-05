@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy, useEffect, useRef } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -8,11 +8,13 @@ import {
   useNavigate,
 } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { useAuth } from './context/authContext';
 import { ToastProvider } from './components/ui/Toast';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { MaintenanceScreen } from './components/common/MaintenanceScreen';
 import { InAppAppPrompt } from './components/pwa/InAppAppPrompt';
+import { ScreenBorderFrame } from './components/theme/ScreenBorderFrame';
 import { AppLoadingScreen } from './components/ui/Loading';
 import { useMaintenanceMode } from './hooks/useMaintenanceMode';
 import { LandingPage } from './pages/LandingPage';
@@ -48,9 +50,100 @@ const TeacherSignupPage = lazy(() =>
   }))
 );
 
-function ScrollManager() {
-  const { pathname, hash } = useLocation();
+const LAST_ROUTE_STORAGE_KEY = 'webdev_last_route_v1';
+const SCROLL_MAP_STORAGE_KEY = 'webdev_scroll_positions_v1';
 
+function readScrollMap(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SCROLL_MAP_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, number> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        clean[key] = val;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function saveScrollPosition(routeKey: string, y: number): void {
+  if (typeof window === 'undefined' || !routeKey) return;
+  try {
+    const map = readScrollMap();
+    map[routeKey] = Math.max(0, Math.round(y));
+    window.localStorage.setItem(SCROLL_MAP_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isProtectedPath(path: string): boolean {
+  return path.startsWith('/student') || path.startsWith('/teacher');
+}
+
+function RouteAndScrollPersistence() {
+  const { pathname, search, hash } = useLocation();
+  const navigate = useNavigate();
+  const { user, role, loading: authLoading } = useAuth();
+  const initialBootPathRef = useRef<string | null>(null);
+  const restoredInitialRouteRef = useRef(false);
+  const routeKey = `${pathname}${search}`;
+
+  // Capture initial entry path once on boot
+  if (initialBootPathRef.current === null) {
+    initialBootPathRef.current = `${pathname}${search}${hash}`;
+  }
+
+  // Restore last route on fresh return to root '/'
+  useEffect(() => {
+    if (restoredInitialRouteRef.current) return;
+    if (initialBootPathRef.current !== '/') {
+      restoredInitialRouteRef.current = true;
+      return;
+    }
+
+    try {
+      const savedRoute = window.localStorage.getItem(LAST_ROUTE_STORAGE_KEY);
+      if (!savedRoute || savedRoute === '/' || savedRoute === '/teacher/login') {
+        restoredInitialRouteRef.current = true;
+        return;
+      }
+
+      if (isProtectedPath(savedRoute)) {
+        if (authLoading) return;
+        restoredInitialRouteRef.current = true;
+        if (user && role) {
+          navigate(savedRoute, { replace: true });
+        }
+        return;
+      }
+
+      restoredInitialRouteRef.current = true;
+      navigate(savedRoute, { replace: true });
+    } catch {
+      restoredInitialRouteRef.current = true;
+    }
+  }, [authLoading, user, role, navigate]);
+
+  // Persist active route (once initial boot check completes)
+  useEffect(() => {
+    if (!restoredInitialRouteRef.current) return;
+    try {
+      window.localStorage.setItem(
+        LAST_ROUTE_STORAGE_KEY,
+        `${pathname}${search}${hash}`
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pathname, search, hash]);
+
+  // Restore scroll position or jump to hash, and persist scroll position on scroll/hide
   useEffect(() => {
     if (hash) {
       const targetId = hash.replace(/^#/, '');
@@ -59,14 +152,49 @@ function ScrollManager() {
         if (element) {
           element.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
-      }, 60);
+      }, 40);
       return () => window.clearTimeout(timer);
     }
 
-    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-    return undefined;
-  }, [pathname, hash]);
+    const savedY = readScrollMap()[routeKey] ?? 0;
+    if (savedY > 0) {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: savedY, left: 0, behavior: 'auto' });
+      });
+    } else {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
 
+    let saveTimer: number | null = null;
+    const persistNow = () => {
+      saveScrollPosition(routeKey, window.scrollY || 0);
+    };
+    const handleScroll = () => {
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(persistNow, 120);
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('pagehide', persistNow);
+    return () => {
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
+      persistNow();
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('pagehide', persistNow);
+    };
+  }, [routeKey, hash]);
+
+  return null;
+}
+
+function IdleRoutePrefetcher() {
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import('./pages/LoginPage').catch(() => undefined);
+      void import('./pages/AboutPage').catch(() => undefined);
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, []);
   return null;
 }
 
@@ -258,15 +386,19 @@ function AppContent() {
 
 export function App() {
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <BrowserRouter>
-          <ScrollManager />
-          <NotificationNavigationBridge />
-          <AppContent />
-        </BrowserRouter>
-      </AuthProvider>
-    </ToastProvider>
+    <ThemeProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <ScreenBorderFrame />
+            <RouteAndScrollPersistence />
+            <IdleRoutePrefetcher />
+            <NotificationNavigationBridge />
+            <AppContent />
+          </BrowserRouter>
+        </AuthProvider>
+      </ToastProvider>
+    </ThemeProvider>
   );
 }
 

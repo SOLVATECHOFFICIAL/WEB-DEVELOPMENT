@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>WEBDEV - Smart Attendance Management System</title>
     <meta
       name="description"
@@ -40,7 +43,7 @@
     <meta name="theme-color" content="#2563EB" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="WEBDEV" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/webp" href="/web.webp" />
@@ -51,6 +54,90 @@
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('webdev_theme_mode_v1') || 'light';
+          var prefersDark =
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+          var root = document.documentElement;
+          if (isDark) {
+            root.classList.add('dark');
+            root.dataset.theme = 'dark';
+          } else {
+            root.classList.remove('dark');
+            root.dataset.theme = 'light';
+          }
+          var borderVal = localStorage.getItem('webdev_border_mode_v1');
+          root.dataset.border = borderVal === 'off' ? 'off' : 'on';
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        min-height: 100dvh;
+        overflow-x: clip;
+        touch-action: manipulation;
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+      }
+      html.dark,
+      html.dark body {
+        background-color: #0b1120;
+        color: #f8fafc;
+      }
+      .webdev-boot-shell {
+        display: flex;
+        min-height: 100dvh;
+        width: 100%;
+        align-items: center;
+        justify-content: center;
+        background: #f8fafc;
+        color: #102a43;
+        font-family: -apple-system, BlinkMacSystemFont, "DM Sans", sans-serif;
+        padding: 16px;
+        box-sizing: border-box;
+      }
+      html.dark .webdev-boot-shell {
+        background: #0b1120;
+        color: #f8fafc;
+      }
+      .webdev-boot-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        padding: 24px 32px;
+        border-radius: 16px;
+        border: 1px solid #e2e8f0;
+        background: #ffffff;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+      }
+      html.dark .webdev-boot-card {
+        border-color: #1e293b;
+        background: #111827;
+        box-shadow: 0 2px 14px rgba(0, 0, 0, 0.35);
+      }
+      .webdev-boot-spinner {
+        width: 28px;
+        height: 28px;
+        border-radius: 9999px;
+        border: 3px solid rgba(37, 99, 235, 0.22);
+        border-top-color: #2563eb;
+        animation: webdev-boot-spin 0.65s linear infinite;
+      }
+      @keyframes webdev-boot-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -66,7 +153,16 @@
     </script>
   </head>
   <body class="bg-[#F8FAFC] text-[#172033] antialiased selection:bg-[#2563EB] selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div class="webdev-boot-shell" role="status" aria-label="Loading WEBDEV">
+        <div class="webdev-boot-card">
+          <div class="webdev-boot-spinner"></div>
+          <div style="font-weight: 800; font-size: 16px; letter-spacing: -0.02em;">
+            WEBDEV
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

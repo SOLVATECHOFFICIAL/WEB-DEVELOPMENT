@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 /**
  * Smoothly drives progress from 0% toward 92% while network work is active,
- * then sweeps continuously to 100% and pauses briefly so the 100% state is
- * clearly shown before revealing the loaded view.
+ * then sweeps rapidly to 100% so views reveal promptly without unnecessary lag.
  */
 export function useSmoothLoading(isBusy: boolean): {
   showLoader: boolean;
@@ -40,13 +39,12 @@ export function useSmoothLoading(isBusy: boolean): {
       let next = progressRef.current;
 
       if (isBusy) {
-        // Real network phase: steady continuous climb without hitting 100% early.
-        if (next < 55) {
-          next = Math.min(55, next + 92 * dt);
-        } else if (next < 82) {
-          next = Math.min(82, next + 38 * dt);
+        if (next < 60) {
+          next = Math.min(60, next + 120 * dt);
+        } else if (next < 85) {
+          next = Math.min(85, next + 45 * dt);
         } else if (next < 92) {
-          next = Math.min(92, next + 7 * dt);
+          next = Math.min(92, next + 9 * dt);
         }
         progressRef.current = next;
         setProgress(Math.round(next));
@@ -54,9 +52,9 @@ export function useSmoothLoading(isBusy: boolean): {
         return;
       }
 
-      // Network completed: glide smoothly at a consistent fast rate to 100%.
+      // Network completed: finish rapidly to avoid artificial iOS/mobile stalls.
       const remaining = 100 - next;
-      const finishSpeed = Math.max(220, remaining / 0.24);
+      const finishSpeed = Math.max(580, remaining / 0.08);
       next = Math.min(100, next + finishSpeed * dt);
       progressRef.current = next;
       setProgress(Math.round(next));
@@ -64,7 +62,7 @@ export function useSmoothLoading(isBusy: boolean): {
       if (next >= 100) {
         doneTimer = window.setTimeout(() => {
           setShowLoader(false);
-        }, 90);
+        }, 20);
         return;
       }
 

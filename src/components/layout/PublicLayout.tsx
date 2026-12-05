@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { LogOut, Menu, X } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { ShareWebsiteButton } from '../common/ShareWebsiteButton';
+import { TopBarAppearanceControls } from '../theme/ThemeControls';
 import { WebdevMarkLoader } from '../ui/Loading';
 import { PROGRAMME_BRAND, PUBLIC_NAV_LINKS } from '../../constants/programme';
 import { useAuth } from '../../context/authContext';
@@ -101,7 +102,8 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             {visibleNavLinks.map((item) => renderNavLink(item))}
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <TopBarAppearanceControls />
             {isSignedIn ? (
               <>
                 <Link

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { SeoHead } from '../seo/SeoHead';
+import { TopBarAppearanceControls } from '../theme/ThemeControls';
 import { STUDENT_NAV_ITEMS, TEACHER_NAV_ITEMS } from '../../constants/programme';
 import { useAuth } from '../../context/authContext';
 import { useMaintenanceMode } from '../../hooks/useMaintenanceMode';
@@ -270,7 +271,8 @@ export function DashboardLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <TopBarAppearanceControls compact />
             <Link
               to={notificationsPath}
               tabIndex={navigationLocked ? -1 : undefined}
