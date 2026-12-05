@@ -118,14 +118,158 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
   };
 }
 
-export async function handleProvisionTeacher(idToken: string): Promise<{
+const PASSWORD_LOWER = /[a-z]/;
+const PASSWORD_UPPER = /[A-Z]/;
+const PASSWORD_DIGIT = /\d/;
+
+function validateTeacherPasswordInput(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw) {
+    throw new HttpRouteError(
+      400,
+      'VALIDATION_ERROR',
+      'Create a password to finish setting up your teacher account.'
+    );
+  }
+  if (
+    raw.length < 8 ||
+    raw.length > 128 ||
+    !PASSWORD_LOWER.test(raw) ||
+    !PASSWORD_UPPER.test(raw) ||
+    !PASSWORD_DIGIT.test(raw)
+  ) {
+    throw new HttpRouteError(
+      400,
+      'VALIDATION_ERROR',
+      'Password must be at least 8 characters and include uppercase, lowercase, and a number.'
+    );
+  }
+  return raw;
+}
+
+export async function handleCheckTeacherEligibility(idToken: string): Promise<{
+  eligible: true;
+  alreadyProvisioned: boolean;
+  email: string;
+  displayName: string;
+  teacherCount: number;
+}> {
+  const { db } = requireAdmin();
+  const user = await verifyFirebaseUserFromIdToken(idToken);
+
+  if (!user.emailVerified) {
+    throw new HttpRouteError(
+      403,
+      'EMAIL_NOT_VERIFIED',
+      'A verified Google email address is required for Teacher Admin setup.'
+    );
+  }
+
+  if (user.signInProvider !== 'google.com') {
+    throw new HttpRouteError(
+      403,
+      'GOOGLE_SIGNIN_REQUIRED',
+      'Teacher Admin verification requires Google Sign-In.'
+    );
+  }
+
+  const allowlisted = await isEmailAllowlisted(user.email, idToken);
+  if (!allowlisted) {
+    throw new HttpRouteError(
+      403,
+      'UNAUTHORIZED_TEACHER',
+      'This Google account is not authorized as a teacher account.'
+    );
+  }
+
+  const [teacherSnap, studentSnap, userSnap, settingsSnap, allTeachersSnap] =
+    await Promise.all([
+      db.collection('teacherProfiles').doc(user.uid).get(),
+      db.collection('studentProfiles').doc(user.uid).get(),
+      db.collection('users').doc(user.uid).get(),
+      db.collection('applicationSettings').doc('programme').get(),
+      db.collection('teacherProfiles').get(),
+    ]);
+
+  if (
+    studentSnap.exists ||
+    (userSnap.exists && userSnap.data()?.role === 'STUDENT')
+  ) {
+    throw new HttpRouteError(
+      403,
+      'STUDENT_CANNOT_BECOME_TEACHER',
+      'This Gmail account belongs to a registered student, not a teacher account.'
+    );
+  }
+
+  const activeTeacherDocs = allTeachersSnap.docs.filter(
+    (docSnap) => docSnap.data()?.active === true
+  );
+  const currentCount = activeTeacherDocs.length;
+  const alreadyProvisioned =
+    teacherSnap.exists && teacherSnap.data()?.active === true;
+
+  if (alreadyProvisioned) {
+    return {
+      eligible: true,
+      alreadyProvisioned: true,
+      email: user.email,
+      displayName: user.displayName,
+      teacherCount: currentCount,
+    };
+  }
+
+  const storedSetting = settingsSnap.exists
+    ? settingsSnap.data()?.teacherSignupEnabled
+    : undefined;
+
+  const effectiveSignupEnabled =
+    currentCount === 0
+      ? true
+      : typeof storedSetting === 'boolean'
+        ? storedSetting
+        : false;
+
+  if (!effectiveSignupEnabled) {
+    throw new HttpRouteError(
+      403,
+      'TEACHER_SIGNUP_DISABLED',
+      'Teacher sign-up is currently turned off. Ask an active Teacher Admin to turn Allow Teacher Sign-up ON in Settings.'
+    );
+  }
+
+  if (currentCount >= MAX_TEACHER_ACCOUNTS) {
+    throw new HttpRouteError(
+      403,
+      'TEACHER_LIMIT_REACHED',
+      'All 3 Teacher Admin seats are already filled.'
+    );
+  }
+
+  return {
+    eligible: true,
+    alreadyProvisioned: false,
+    email: user.email,
+    displayName: user.displayName,
+    teacherCount: currentCount,
+  };
+}
+
+export async function handleProvisionTeacher(
+  idToken: string,
+  options?: { password?: unknown }
+): Promise<{
   uid: string;
   role: 'TEACHER_ADMIN';
   alreadyProvisioned: boolean;
   teacherCount: number;
+  passwordConfigured: boolean;
 }> {
-  const { db, rtdb } = requireAdmin();
+  const { auth, db, rtdb } = requireAdmin();
   const user = await verifyFirebaseUserFromIdToken(idToken);
+  const validatedPassword =
+    options && options.password !== undefined
+      ? validateTeacherPasswordInput(options.password)
+      : null;
 
   if (!user.emailVerified) {
     throw new HttpRouteError(
@@ -325,13 +469,20 @@ export async function handleProvisionTeacher(idToken: string): Promise<{
     };
   });
 
+  if (validatedPassword) {
+    await auth.updateUser(user.uid, { password: validatedPassword });
+  }
+
   try {
     await rtdb.ref(`authorizedTeachers/${user.uid}`).set(true);
   } catch {
     // Non-fatal if RTDB is temporarily unreachable
   }
 
-  return txResult;
+  return {
+    ...txResult,
+    passwordConfigured: Boolean(validatedPassword),
+  };
 }
 
 export async function handleUpdateTeacherSignupSetting(

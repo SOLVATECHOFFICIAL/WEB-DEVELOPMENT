@@ -34,11 +34,6 @@ const StudentModulePage = lazy(() =>
     default: m.StudentModulePage,
   }))
 );
-const TeacherLoginPage = lazy(() =>
-  import('./pages/teacher/TeacherLoginPage').then((m) => ({
-    default: m.TeacherLoginPage,
-  }))
-);
 const TeacherModulePage = lazy(() =>
   import('./pages/teacher/TeacherModulePage').then((m) => ({
     default: m.TeacherModulePage,
@@ -100,7 +95,7 @@ export function App() {
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/account-status" element={<AccountStatusPage />} />
-              <Route path="/teacher/login" element={<TeacherLoginPage />} />
+              <Route path="/teacher/login" element={<Navigate to="/login" replace />} />
               <Route path="/teacher/signup" element={<TeacherSignupPage />} />
 
               {/* Student Portal Routes */}

@@ -140,6 +140,7 @@ export default defineConfig({
       'firebase/database',
       'firebase/firestore',
       'firebase/messaging',
+      'leaflet',
       'jspdf',
       'jspdf-autotable',
       'write-excel-file/browser',

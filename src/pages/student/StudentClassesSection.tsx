@@ -209,6 +209,13 @@ export function StudentClassesSection({
                       >
                         {item.title}
                       </button>
+                      {item.subName ? (
+                        <StatusBadge
+                          label={item.subName}
+                          tone="info"
+                          withIcon={false}
+                        />
+                      ) : null}
                       <StatusBadge
                         label={isOnline ? 'Online' : 'Physical'}
                         tone={isOnline ? 'info' : 'neutral'}
@@ -419,6 +426,13 @@ export function StudentClassesSection({
                     label={statusMeta.label}
                     tone={statusMeta.tone}
                   />
+                  {selectedClass.subName ? (
+                    <StatusBadge
+                      label={selectedClass.subName}
+                      tone="info"
+                      withIcon={false}
+                    />
+                  ) : null}
                   <StatusBadge
                     label={isOnline ? 'Online (WhatsApp)' : 'Physical'}
                     tone={isOnline ? 'info' : 'neutral'}
@@ -514,6 +528,10 @@ export function StudentClassesSection({
                         <OpenStreetMapPreview
                           latitude={selectedClass.latitude!}
                           longitude={selectedClass.longitude!}
+                          radiusMeters={
+                            selectedClass.attendanceRadiusMeters ||
+                            DEFAULT_ATTENDANCE_RADIUS_METERS
+                          }
                           label={selectedClass.location || 'Classroom Location'}
                           address={selectedClass.locationAddress}
                           heightClassName="h-48 sm:h-56"

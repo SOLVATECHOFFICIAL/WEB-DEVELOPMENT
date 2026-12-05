@@ -10,7 +10,6 @@ export const PUBLIC_NAV_LINKS = [
   { label: 'Home', href: '/' },
   { label: 'About', href: '/about' },
   { label: 'Sign In', href: '/login' },
-  { label: 'Instructors', href: '/teacher/login' },
 ] as const;
 
 export const STUDENT_NAV_ITEMS = [

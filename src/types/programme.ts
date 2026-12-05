@@ -112,6 +112,7 @@ export interface AuditLogRecord {
 export interface ClassRecord {
   id: string;
   title: string;
+  subName?: string;
   description?: string;
   trackId?: string;
   instructorUid: string;

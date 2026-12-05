@@ -541,6 +541,10 @@ export function TeacherSettingsPanel({
             title="Default Physical Classroom Pin"
             description="Pin and confirm your classroom GPS coordinates so they can be reused in future physical classes."
             savedCoordinates={activeCoords}
+            radiusMeters={
+              Number(defaultAttendanceRadiusMeters) ||
+              DEFAULT_ATTENDANCE_RADIUS_METERS
+            }
             onConfirmLocation={(coords) =>
               setPrefsDraft((prev) => ({
                 ...prev,
@@ -583,7 +587,7 @@ export function TeacherSettingsPanel({
                 Up to {PROGRAMME_BRAND.maxTeacherAccounts} equal Teacher Admin seats
               </p>
               <p className="text-xs leading-relaxed text-[#64748B]">
-                Add an instructor&apos;s Gmail below so they can enter as a Teacher Admin using Google on Teacher Sign In or Teacher Create Account.
+                Add an instructor&apos;s Gmail below. While Allow Teacher Sign-up is ON, they can tap the &ldquo;Teacher&rdquo; button on the Sign In page to verify their Gmail and set a login password, then sign in anytime with email and password.
               </p>
             </div>
           </div>
@@ -626,7 +630,7 @@ export function TeacherSettingsPanel({
           !teacherSeatsFull ? (
             <AlertBanner
               tone="info"
-              message="Pending admin emails need Allow Teacher Sign-up turned ON above to complete their first Google sign-in."
+              message="Pending admin emails need Allow Teacher Sign-up turned ON above so they can verify via the Teacher button and create their password."
             />
           ) : null}
 

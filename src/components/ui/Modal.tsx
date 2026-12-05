@@ -41,18 +41,18 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
     >
       <div
-        className="animate-webdev-backdrop fixed inset-0 bg-[#102A43]/50 backdrop-blur-[2px]"
+        className="animate-webdev-backdrop fixed inset-0 bg-[#102A43]/55 backdrop-blur-xs"
         onClick={onClose}
         aria-hidden="true"
       />
       <div
-        className={`animate-webdev-modal relative z-10 flex max-h-[90vh] w-full flex-col rounded-t-2xl border border-[#E2E8F0] bg-white shadow-xl sm:rounded-xl ${SIZE_CLASSES[size]}`}
+        className={`animate-webdev-modal relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl ${SIZE_CLASSES[size]}`}
       >
         <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] px-5 py-4 sm:px-6">
           <div className="min-w-0">

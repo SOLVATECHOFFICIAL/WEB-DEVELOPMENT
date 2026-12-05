@@ -21,6 +21,7 @@ import {
   type TeacherDecisionAction,
 } from './registrationHandlers.js';
 import {
+  handleCheckTeacherEligibility,
   handleGetTeacherSignupStatus,
   handleListTeacherAdmins,
   handleMutateTeacherAdmin,
@@ -370,6 +371,21 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.post('/api/teacher/check-eligibility', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleCheckTeacherEligibility(idToken);
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
   app.post('/api/teacher/provision', async (req, res) => {
     const idToken = extractBearerToken(req.headers.authorization);
     if (!idToken) {
@@ -378,7 +394,10 @@ export function createApiApp(): express.Express {
     }
 
     try {
-      const result = await handleProvisionTeacher(idToken);
+      const body = (req.body ?? {}) as { password?: unknown };
+      const result = await handleProvisionTeacher(idToken, {
+        password: body.password,
+      });
       res.status(result.alreadyProvisioned ? 200 : 201).json(result);
     } catch (error) {
       sendRouteError(res, error);

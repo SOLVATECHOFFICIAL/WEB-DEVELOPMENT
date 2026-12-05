@@ -34,6 +34,7 @@ export interface TeacherClassMutationInput {
   action: TeacherClassAction;
   classId?: string;
   title?: string;
+  subName?: string;
   description?: string;
   trackId?: string;
   scheduledDate?: string;
@@ -372,6 +373,7 @@ export async function mutateTeacherClass(
       await setDoc(ref, {
         id: ref.id,
         title: (input.title || '').trim(),
+        ...(input.subName?.trim() ? { subName: input.subName.trim() } : {}),
         description: (input.description || '').trim(),
         ...(input.trackId ? { trackId: input.trackId } : {}),
         instructorUid: auth.currentUser.uid,
@@ -482,6 +484,7 @@ export async function mutateTeacherClass(
       if (input.action === 'EDIT') {
         await updateDoc(ref, {
           title: (input.title || '').trim(),
+          subName: (input.subName || '').trim(),
           description: (input.description || '').trim(),
           trackId: input.trackId || '',
           ...(input.scheduledDate ? { scheduledDate: input.scheduledDate } : {}),

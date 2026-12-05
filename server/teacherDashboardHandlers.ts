@@ -153,6 +153,7 @@ export interface TeacherClassPayload {
   action?: unknown;
   classId?: unknown;
   title?: unknown;
+  subName?: unknown;
   description?: unknown;
   trackId?: unknown;
   scheduledDate?: unknown;
@@ -195,6 +196,7 @@ export async function handleTeacherClassMutation(
 
   if (action === 'CREATE') {
     const title = sanitizeText(payload.title, 160);
+    const subName = sanitizeText(payload.subName, 80);
     const description = sanitizeText(payload.description, 1200);
     const trackId = sanitizeText(payload.trackId, 64);
     const scheduledDate = sanitizeText(payload.scheduledDate, 16);
@@ -261,6 +263,7 @@ export async function handleTeacherClassMutation(
     const classRecord = {
       id: classRef.id,
       title,
+      ...(subName ? { subName } : {}),
       description,
       ...(trackId ? { trackId } : {}),
       instructorUid: teacher.uid,
@@ -532,6 +535,7 @@ export async function handleTeacherClassMutation(
 
   if (action === 'EDIT') {
     const title = sanitizeText(payload.title, 160);
+    const subName = sanitizeText(payload.subName, 80);
     const description = sanitizeText(payload.description, 1200);
     const trackId = sanitizeText(payload.trackId, 64);
     const scheduledDate =
@@ -562,13 +566,18 @@ export async function handleTeacherClassMutation(
       );
     }
 
+    const scheduleChanged =
+      scheduledDate !== (existing.scheduledDate as string) ||
+      startTime !== (existing.startTime as string) ||
+      endTime !== (existing.endTime as string);
+
     const scheduleErr = validateClassSchedule({
       scheduledDate,
       startTime,
       endTime,
       attendanceOpensAt,
       attendanceClosesAt,
-      allowPastDate: true,
+      allowPastDate: !scheduleChanged,
       nowMs,
     });
     if (scheduleErr) {
@@ -601,6 +610,7 @@ export async function handleTeacherClassMutation(
     await classRef.set(
       {
         title,
+        subName,
         description,
         trackId: trackId || '',
         scheduledDate,

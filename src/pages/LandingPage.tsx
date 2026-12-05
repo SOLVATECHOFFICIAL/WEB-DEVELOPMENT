@@ -166,20 +166,9 @@ export function LandingPage() {
               </div>
 
               <div className="mt-7 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[#DBEAFE] pt-4 text-xs font-medium text-[#64748B]">
-                <span className="text-[#102A43]">Student &amp; Instructor Portals</span>
+                <span className="text-[#102A43]">Unified Student &amp; Teacher Portal</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-[#2563EB]">WAT</span>
-                {!isSignedIn ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <Link
-                      to="/teacher/login"
-                      className="text-[#102A43] hover:text-[#2563EB] transition-colors"
-                    >
-                      Instructor Portal
-                    </Link>
-                  </>
-                ) : null}
               </div>
             </div>
 
@@ -292,14 +281,15 @@ export function LandingPage() {
                     to="/login"
                     className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#3B82F6] whitespace-nowrap shrink-0"
                   >
-                    <span>Student Sign In</span>
+                    <span>Sign In</span>
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Link>
                   <Link
-                    to="/teacher/login"
+                    to={registerTarget}
+                    state={registerState}
                     className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-white/25 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
                   >
-                    Instructor Portal
+                    Register
                   </Link>
                 </>
               )}

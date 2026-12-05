@@ -128,13 +128,16 @@ export function suggestAttendanceWindow(
     };
   }
 
-  const opensMin = Math.max(0, startMin - 15);
+  const opensMin = startMin;
   const windowSize = Math.max(10, Math.min(180, defaultWindowMinutes));
-  const closesMin = Math.min(endMin, startMin + windowSize);
+  const closesMin = Math.min(
+    endMin,
+    Math.max(opensMin + 10, startMin + windowSize)
+  );
 
   return {
     attendanceOpensAt: minutesToTime(opensMin),
-    attendanceClosesAt: minutesToTime(Math.max(opensMin + 10, closesMin)),
+    attendanceClosesAt: minutesToTime(closesMin),
   };
 }
 
@@ -177,6 +180,10 @@ export function validateClassSchedule(
   const openMin = timeToMinutes(attendanceOpensAt)!;
   const closeMin = timeToMinutes(attendanceClosesAt)!;
 
+  if (openMin < startMin) {
+    return 'Attendance check-in start time must be the same as or later than the class start time.';
+  }
+
   if (closeMin <= openMin) {
     return 'Attendance closing time must be later than the opening time.';
   }
@@ -185,16 +192,8 @@ export function validateClassSchedule(
     return 'Attendance window must remain open for at least 5 minutes.';
   }
 
-  if (openMin < startMin - 180) {
-    return 'Attendance cannot open more than 3 hours before the class starts.';
-  }
-
   if (openMin >= endMin) {
     return 'Attendance must open before the class ends.';
-  }
-
-  if (closeMin <= startMin) {
-    return 'Attendance cannot close before or at the exact moment the class starts.';
   }
 
   if (closeMin > endMin + 120) {
@@ -205,6 +204,9 @@ export function validateClassSchedule(
     const lagosNow = getLagosNow(nowMs);
     if (scheduledDate < lagosNow.date) {
       return 'Class date cannot be in the past (Africa/Lagos time).';
+    }
+    if (scheduledDate === lagosNow.date && startMin <= lagosNow.minutesOfDay) {
+      return `Class start time must be later than the current time (${lagosNow.time} WAT).`;
     }
     if (scheduledDate === lagosNow.date && endMin <= lagosNow.minutesOfDay) {
       return 'For a class scheduled today, the end time must be in the future (Africa/Lagos time).';

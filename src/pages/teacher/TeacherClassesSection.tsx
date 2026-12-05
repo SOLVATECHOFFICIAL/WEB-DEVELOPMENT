@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   XCircle,
 } from 'lucide-react';
 import {
@@ -92,6 +93,14 @@ function getEffectiveStatusMeta(status: EffectiveClassStatus): {
   }
 }
 
+const SUB_NAME_PRESETS = [
+  'Real Class',
+  'Tutorial',
+  'Revision',
+  'Practical Lab',
+  'Workshop',
+] as const;
+
 function computeDefaultTimes(nowMs: number): {
   date: string;
   startTime: string;
@@ -100,11 +109,11 @@ function computeDefaultTimes(nowMs: number): {
   attendanceClosesAt: string;
 } {
   const lagosNow = getLagosNow(nowMs);
-  // Pick next whole hour at least 30 minutes ahead so default class today is valid
-  const nextStartMin = Math.ceil((lagosNow.minutesOfDay + 30) / 30) * 30;
-  if (nextStartMin <= 21 * 60) {
+  // Pick next interval strictly ahead of the current WAT time
+  const nextStartMin = Math.ceil((lagosNow.minutesOfDay + 20) / 15) * 15;
+  if (nextStartMin <= 22 * 60 + 30) {
     const startTime = minutesToTime(nextStartMin);
-    const endTime = minutesToTime(Math.min(23 * 60 + 30, nextStartMin + 120));
+    const endTime = minutesToTime(Math.min(23 * 60 + 55, nextStartMin + 120));
     const win = suggestAttendanceWindow(startTime, endTime);
     return {
       date: lagosNow.date,
@@ -113,9 +122,10 @@ function computeDefaultTimes(nowMs: number): {
       ...win,
     };
   }
+  const tomorrow = getLagosNow(nowMs + 86_400_000);
   const win = suggestAttendanceWindow('10:00', '12:00');
   return {
-    date: lagosNow.date,
+    date: tomorrow.date,
     startTime: '10:00',
     endTime: '12:00',
     ...win,
@@ -145,12 +155,13 @@ export function TeacherClassesSection({
   const [formOpen, setFormOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<ClassRecord | null>(null);
   const [title, setTitle] = useState('');
+  const [subName, setSubName] = useState('Real Class');
   const [description, setDescription] = useState('');
   const [trackId, setTrackId] = useState('');
   const [scheduledDate, setScheduledDate] = useState('');
   const [startTime, setStartTime] = useState('10:00');
   const [endTime, setEndTime] = useState('12:00');
-  const [attendanceOpensAt, setAttendanceOpensAt] = useState('09:45');
+  const [attendanceOpensAt, setAttendanceOpensAt] = useState('10:00');
   const [attendanceClosesAt, setAttendanceClosesAt] = useState('10:30');
   const [windowCustomized, setWindowCustomized] = useState(false);
   const [attendanceType, setAttendanceType] = useState<'physical' | 'online'>('physical');
@@ -161,6 +172,8 @@ export function TeacherClassesSection({
   const [locationAddress, setLocationAddress] = useState('');
   const [pinnedCoords, setPinnedCoords] =
     useState<ConfirmedClassroomCoordinates | null>(null);
+  const [editingLocation, setEditingLocation] = useState(false);
+  const [showOptionalDetails, setShowOptionalDetails] = useState(false);
   const [saveAsDefaultLocation, setSaveAsDefaultLocation] = useState(true);
   const [meetingLink, setMeetingLink] = useState('');
   const [whatsappInstructions, setWhatsappInstructions] = useState('');
@@ -214,6 +227,7 @@ export function TeacherClassesSection({
     return base.filter((item) =>
       [
         item.title,
+        item.subName ?? '',
         item.description ?? '',
         item.instructorName,
         item.location ?? '',
@@ -269,6 +283,7 @@ export function TeacherClassesSection({
 
     setEditingClass(null);
     setTitle('');
+    setSubName('Real Class');
     setDescription('');
     setTrackId('');
     setScheduledDate(defaults.date);
@@ -279,6 +294,8 @@ export function TeacherClassesSection({
     setWindowCustomized(false);
     setAttendanceType(defaultType);
     applySavedDefaultLocation();
+    setEditingLocation(!hasSavedSettingsLocation);
+    setShowOptionalDetails(false);
     setSaveAsDefaultLocation(true);
     setMeetingLink('');
     setWhatsappInstructions('');
@@ -291,9 +308,12 @@ export function TeacherClassesSection({
     const isOnline =
       item.attendanceType === 'online' || item.deliveryMode === 'virtual';
     const fallbackWin = suggestAttendanceWindow(item.startTime, item.endTime);
+    const resolvedLocation =
+      item.location ?? settings?.physicalLocationName ?? '';
 
     setEditingClass(item);
     setTitle(item.title);
+    setSubName(item.subName ?? '');
     setDescription(item.description ?? '');
     setTrackId(item.trackId ?? '');
     setScheduledDate(item.scheduledDate);
@@ -312,7 +332,7 @@ export function TeacherClassesSection({
           DEFAULT_ATTENDANCE_RADIUS_METERS
       )
     );
-    setLocation(item.location ?? settings?.physicalLocationName ?? '');
+    setLocation(resolvedLocation);
     setLocationAddress(
       item.locationAddress ?? settings?.physicalLocationAddress ?? ''
     );
@@ -338,6 +358,8 @@ export function TeacherClassesSection({
     } else {
       setPinnedCoords(null);
     }
+    setEditingLocation(!resolvedLocation);
+    setShowOptionalDetails(Boolean(item.trackId || item.description));
     setSaveAsDefaultLocation(false);
     setMeetingLink(item.meetingLink ?? '');
     setWhatsappInstructions(item.whatsappInstructions ?? '');
@@ -352,7 +374,11 @@ export function TeacherClassesSection({
     setNewDate(item.scheduledDate);
     setNewStartTime(item.startTime);
     setNewEndTime(item.endTime);
-    setNewOpensAt(item.attendanceOpensAt || fallbackWin.attendanceOpensAt);
+    setNewOpensAt(
+      item.attendanceOpensAt && item.attendanceOpensAt >= item.startTime
+        ? item.attendanceOpensAt
+        : fallbackWin.attendanceOpensAt
+    );
     setNewClosesAt(item.attendanceClosesAt || fallbackWin.attendanceClosesAt);
     setRescheduleReason('');
     setRescheduleError(null);
@@ -361,14 +387,26 @@ export function TeacherClassesSection({
   const handleScheduleTimeChange = (nextStart: string, nextEnd: string) => {
     setStartTime(nextStart);
     setEndTime(nextEnd);
-    if (!windowCustomized && nextStart && nextEnd && nextEnd > nextStart) {
-      const win = suggestAttendanceWindow(
-        nextStart,
-        nextEnd,
-        settings?.defaultAttendanceWindowMinutes || 30
-      );
-      setAttendanceOpensAt(win.attendanceOpensAt);
-      setAttendanceClosesAt(win.attendanceClosesAt);
+    if (nextStart && nextEnd && nextEnd > nextStart) {
+      if (!windowCustomized) {
+        const win = suggestAttendanceWindow(
+          nextStart,
+          nextEnd,
+          settings?.defaultAttendanceWindowMinutes || 30
+        );
+        setAttendanceOpensAt(win.attendanceOpensAt);
+        setAttendanceClosesAt(win.attendanceClosesAt);
+      } else if (attendanceOpensAt < nextStart) {
+        setAttendanceOpensAt(nextStart);
+        if (attendanceClosesAt <= nextStart) {
+          const win = suggestAttendanceWindow(
+            nextStart,
+            nextEnd,
+            settings?.defaultAttendanceWindowMinutes || 30
+          );
+          setAttendanceClosesAt(win.attendanceClosesAt);
+        }
+      }
     }
   };
 
@@ -377,7 +415,12 @@ export function TeacherClassesSection({
     setFormError(null);
 
     if (!title.trim()) {
-      setFormError('Enter a class title.');
+      setFormError('Enter the name of the class.');
+      return;
+    }
+
+    if (!subName.trim()) {
+      setFormError('Select or enter a sub-name (e.g. Real Class, Tutorial, Revision).');
       return;
     }
 
@@ -403,6 +446,7 @@ export function TeacherClassesSection({
 
     if (attendanceType === 'physical') {
       if (!location.trim()) {
+        setEditingLocation(true);
         setFormError('Enter the physical classroom location name.');
         return;
       }
@@ -422,6 +466,7 @@ export function TeacherClassesSection({
         action: editingClass ? 'EDIT' : 'CREATE',
         classId: editingClass?.id,
         title: title.trim(),
+        subName: subName.trim(),
         description: description.trim(),
         trackId: trackId || undefined,
         scheduledDate,
@@ -556,13 +601,20 @@ export function TeacherClassesSection({
           row.attendanceType === 'online' || row.deliveryMode === 'virtual';
         return (
           <div className="min-w-[190px]">
-            <button
-              type="button"
-              onClick={() => setDetailsClass(row)}
-              className="text-left font-medium text-[#172033] hover:text-[#2563EB] hover:underline cursor-pointer"
-            >
-              {row.title}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDetailsClass(row)}
+                className="text-left font-medium text-[#172033] hover:text-[#2563EB] hover:underline cursor-pointer"
+              >
+                {row.title}
+              </button>
+              {row.subName ? (
+                <span className="inline-flex items-center rounded border border-[#DBEAFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#1D4ED8]">
+                  {row.subName}
+                </span>
+              ) : null}
+            </div>
             <p className="mt-0.5 text-xs text-[#64748B]">
               {isOnline ? 'Online (WhatsApp)' : 'Physical'}
               {!isOnline && row.location ? ` · ${row.location}` : ''}
@@ -877,6 +929,13 @@ export function TeacherClassesSection({
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge label={meta.label} tone={meta.tone} />
+                  {detailsClass.subName ? (
+                    <StatusBadge
+                      label={detailsClass.subName}
+                      tone="info"
+                      withIcon={false}
+                    />
+                  ) : null}
                   <StatusBadge
                     label={isOnline ? 'Online (WhatsApp)' : 'Physical'}
                     tone={isOnline ? 'info' : 'neutral'}
@@ -965,6 +1024,10 @@ export function TeacherClassesSection({
                       <OpenStreetMapPreview
                         latitude={detailsClass.latitude}
                         longitude={detailsClass.longitude}
+                        radiusMeters={
+                          detailsClass.attendanceRadiusMeters ||
+                          DEFAULT_ATTENDANCE_RADIUS_METERS
+                        }
                         label={detailsClass.location || 'Classroom Location'}
                         address={detailsClass.locationAddress}
                         accuracyMeters={detailsClass.locationAccuracyMeters}
@@ -1060,210 +1123,270 @@ export function TeacherClassesSection({
         <form
           id="teacher-class-form"
           onSubmit={(e) => void handleSaveClass(e)}
-          className="space-y-5"
+          className="space-y-4"
         >
           {formError ? <AlertBanner tone="error" message={formError} /> : null}
 
-          <div className="grid gap-4 sm:grid-cols-12">
-            <div className="sm:col-span-8">
-              <FormInput
-                label="Class Title"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Responsive CSS & Tailwind Workshop"
-                required
-              />
-            </div>
-            <div className="sm:col-span-4">
-              <FormSelect
-                label="Track (Optional)"
-                value={trackId}
-                onChange={(e) => setTrackId(e.target.value)}
-                placeholder="All Tracks"
-                options={PROGRAMME_TRACKS.map((track) => ({
-                  value: track.id,
-                  label: track.title,
-                }))}
-              />
-            </div>
-          </div>
+          {/* 1. Name of Class */}
+          <FormInput
+            label="Name of Class"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Responsive CSS & Tailwind Layout"
+            required
+          />
 
+          {/* 2. Sub Name (Real Class, Tutorial, Revision, etc.) */}
           <div className="space-y-1.5">
-            <label
-              htmlFor="class-description"
-              className="block text-sm font-medium text-[#172033]"
-            >
-              Short Class Description
-            </label>
-            <textarea
-              id="class-description"
-              rows={2}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Brief overview of topics covered in this session..."
-              className="block w-full rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm text-[#172033] placeholder:text-[#64748B]/70 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20"
+            <FormInput
+              label="Sub Name (Class Type / Session Label)"
+              value={subName}
+              onChange={(e) => setSubName(e.target.value)}
+              placeholder="e.g. Real Class, Tutorial, Revision"
+              required
             />
-          </div>
-
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-[#102A43]">
-                Schedule & Attendance Window ({PROGRAMME_TIMEZONE_LABEL})
-              </p>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <FormInput
-                label="Class Date"
-                type="date"
-                value={scheduledDate}
-                onChange={(e) => setScheduledDate(e.target.value)}
-                required
-              />
-              <FormInput
-                label="Start Time"
-                type="time"
-                value={startTime}
-                onChange={(e) =>
-                  handleScheduleTimeChange(e.target.value, endTime)
-                }
-                required
-              />
-              <FormInput
-                label="End Time"
-                type="time"
-                value={endTime}
-                onChange={(e) =>
-                  handleScheduleTimeChange(startTime, e.target.value)
-                }
-                required
-              />
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <FormInput
-                label="Attendance Opening Time"
-                type="time"
-                value={attendanceOpensAt}
-                onChange={(e) => {
-                  setWindowCustomized(true);
-                  setAttendanceOpensAt(e.target.value);
-                }}
-                hint="When students can begin checking in"
-                required
-              />
-              <FormInput
-                label="Attendance Closing Time"
-                type="time"
-                value={attendanceClosesAt}
-                onChange={(e) => {
-                  setWindowCustomized(true);
-                  setAttendanceClosesAt(e.target.value);
-                }}
-                hint="When check-in closes for this class"
-                required
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <span className="block text-sm font-medium text-[#172033]">
-              Attendance Type
-            </span>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setAttendanceType('physical')}
-                className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-medium transition-colors cursor-pointer ${
-                  attendanceType === 'physical'
-                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#102A43]'
-                    : 'border-[#E2E8F0] bg-white text-[#64748B] hover:bg-[#F8FAFC]'
-                }`}
-              >
-                <MapPin className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
-                <span>Physical</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setAttendanceType('online')}
-                className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-medium transition-colors cursor-pointer ${
-                  attendanceType === 'online'
-                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#102A43]'
-                    : 'border-[#E2E8F0] bg-white text-[#64748B] hover:bg-[#F8FAFC]'
-                }`}
-              >
-                <MessageSquare
-                  className="h-4 w-4 text-[#2563EB]"
-                  aria-hidden="true"
-                />
-                <span>Online</span>
-              </button>
-            </div>
-          </div>
-
-          {attendanceType === 'physical' ? (
-            <div className="space-y-4 rounded-xl border border-[#E2E8F0] bg-white p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-semibold text-[#102A43]">
-                  Physical Classroom Setup
-                </p>
-                {hasSavedSettingsLocation ? (
-                  <Button
+            <div className="flex flex-wrap gap-1.5">
+              {SUB_NAME_PRESETS.map((preset) => {
+                const active =
+                  subName.trim().toLowerCase() === preset.toLowerCase();
+                return (
+                  <button
+                    key={preset}
                     type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={applySavedDefaultLocation}
+                    onClick={() => setSubName(preset)}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                    }`}
                   >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Use Saved Location</span>
-                  </Button>
-                ) : null}
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Schedule & Check-in Times */}
+          {(() => {
+            const lagosNow = getLagosNow(trustedNowMs);
+            const isTodaySelected = scheduledDate === lagosNow.date;
+            const minFutureTime = minutesToTime(lagosNow.minutesOfDay + 1);
+            const scheduleEditable =
+              !editingClass ||
+              scheduledDate !== editingClass.scheduledDate ||
+              startTime !== editingClass.startTime ||
+              endTime !== editingClass.endTime;
+
+            return (
+              <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[#102A43]">
+                    Time &amp; Check-in Window (WAT)
+                  </p>
+                  <span className="font-mono text-[11px] font-medium text-[#2563EB] tabular-nums">
+                    Current time: {lagosNow.time} WAT
+                  </span>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <FormInput
+                    label="Class Date"
+                    type="date"
+                    value={scheduledDate}
+                    min={scheduleEditable ? lagosNow.date : undefined}
+                    onChange={(e) => setScheduledDate(e.target.value)}
+                    required
+                  />
+                  <FormInput
+                    label="Start Time"
+                    type="time"
+                    value={startTime}
+                    min={
+                      scheduleEditable && isTodaySelected
+                        ? minFutureTime
+                        : undefined
+                    }
+                    onChange={(e) =>
+                      handleScheduleTimeChange(e.target.value, endTime)
+                    }
+                    hint={
+                      isTodaySelected
+                        ? `Must be after ${lagosNow.time}`
+                        : undefined
+                    }
+                    required
+                  />
+                  <FormInput
+                    label="End Time"
+                    type="time"
+                    value={endTime}
+                    min={startTime || undefined}
+                    onChange={(e) =>
+                      handleScheduleTimeChange(startTime, e.target.value)
+                    }
+                    required
+                  />
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <FormInput
+                    label="Attendance Opening Time"
+                    type="time"
+                    value={attendanceOpensAt}
+                    min={startTime || undefined}
+                    max={endTime || undefined}
+                    onChange={(e) => {
+                      setWindowCustomized(true);
+                      setAttendanceOpensAt(e.target.value);
+                    }}
+                    hint={`Same as or after Start Time (${startTime || '—'})`}
+                    required
+                  />
+                  <FormInput
+                    label="Attendance Closing Time"
+                    type="time"
+                    value={attendanceClosesAt}
+                    min={attendanceOpensAt || startTime || undefined}
+                    onChange={(e) => {
+                      setWindowCustomized(true);
+                      setAttendanceClosesAt(e.target.value);
+                    }}
+                    hint="When check-in closes"
+                    required
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* 4. Class Mode */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setAttendanceType('physical')}
+              className={`flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                attendanceType === 'physical'
+                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#102A43]'
+                  : 'border-[#E2E8F0] bg-white text-[#64748B] hover:bg-[#F8FAFC]'
+              }`}
+            >
+              <MapPin className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+              <span>Physical Class</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAttendanceType('online')}
+              className={`flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                attendanceType === 'online'
+                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#102A43]'
+                  : 'border-[#E2E8F0] bg-white text-[#64748B] hover:bg-[#F8FAFC]'
+              }`}
+            >
+              <MessageSquare
+                className="h-4 w-4 text-[#2563EB]"
+                aria-hidden="true"
+              />
+              <span>Online Class</span>
+            </button>
+          </div>
+
+          {/* 5. Physical Default Location (from Settings) + Change Location OR Online WhatsApp */}
+          {attendanceType === 'physical' ? (
+            <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-[#102A43]">
+                    {editingLocation
+                      ? 'Classroom Location & Radius'
+                      : 'Default Location (From Settings)'}
+                  </p>
+                  {!editingLocation && location ? (
+                    <p className="mt-0.5 text-xs text-[#64748B]">
+                      {location}
+                      {locationAddress ? ` · ${locationAddress}` : ''} ·{' '}
+                      <span className="font-semibold text-[#1D4ED8]">
+                        {attendanceRadiusMeters} m circle
+                      </span>
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {editingLocation && hasSavedSettingsLocation ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        applySavedDefaultLocation();
+                        setEditingLocation(false);
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Use Settings Default</span>
+                    </Button>
+                  ) : null}
+                  {!editingLocation ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setEditingLocation(true)}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Change Location</span>
+                    </Button>
+                  ) : null}
+                </div>
               </div>
 
-              {hasSavedSettingsLocation && settings?.physicalLocationName ? (
-                <div className="rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs text-[#1E40AF]">
-                  <span className="font-semibold">Previously Saved Classroom:</span>{' '}
-                  {settings.physicalLocationName}
-                  {settings.physicalLocationAddress
-                    ? ` — ${settings.physicalLocationAddress}`
-                    : ''}
-                  {typeof settings.physicalLatitude === 'number' &&
-                  typeof settings.physicalLongitude === 'number'
-                    ? ` (${settings.physicalLatitude.toFixed(5)}, ${settings.physicalLongitude.toFixed(5)})`
-                    : ''}
+              {editingLocation ? (
+                <div className="space-y-3 border-t border-[#E2E8F0] pt-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <FormInput
+                      label="Classroom Location Name"
+                      value={location}
+                      onChange={(e) => setLocation(e.target.value)}
+                      placeholder="e.g. WEBDEV Training Lab"
+                      required
+                    />
+                    <FormSelect
+                      label="Permitted Attendance Radius"
+                      value={attendanceRadiusMeters}
+                      onChange={(e) => setAttendanceRadiusMeters(e.target.value)}
+                      options={ALLOWED_ATTENDANCE_RADII.map((radius) => ({
+                        value: String(radius),
+                        label:
+                          radius === 30
+                            ? '30 metres (Strict)'
+                            : radius === 50
+                              ? '50 metres (Recommended)'
+                              : `${radius} metres`,
+                      }))}
+                    />
+                  </div>
+
+                  <FormInput
+                    label="Address or Campus Directions (Optional)"
+                    value={locationAddress}
+                    onChange={(e) => setLocationAddress(e.target.value)}
+                    placeholder="Building, floor, or campus landmark"
+                  />
+
+                  <label className="flex items-start gap-2 text-xs text-[#172033] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={saveAsDefaultLocation}
+                      onChange={(e) => setSaveAsDefaultLocation(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+                    />
+                    <span>
+                      Save this location and radius as the new Settings default.
+                    </span>
+                  </label>
                 </div>
               ) : null}
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <FormInput
-                  label="Classroom Location Name"
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  placeholder="e.g. WEBDEV Training Lab"
-                  required
-                />
-                <FormSelect
-                  label="Permitted Attendance Radius"
-                  value={attendanceRadiusMeters}
-                  onChange={(e) => setAttendanceRadiusMeters(e.target.value)}
-                  options={ALLOWED_ATTENDANCE_RADII.map((radius) => ({
-                    value: String(radius),
-                    label:
-                      radius === 30
-                        ? '30 metres (Strict)'
-                        : radius === 50
-                          ? '50 metres (Recommended)'
-                          : `${radius} metres`,
-                  }))}
-                />
-              </div>
-
-              <FormInput
-                label="Address or Campus Directions (Optional)"
-                value={locationAddress}
-                onChange={(e) => setLocationAddress(e.target.value)}
-                placeholder="Building, floor, or campus landmark"
-              />
 
               <PhysicalLocationPicker
                 savedCoordinates={
@@ -1290,33 +1413,23 @@ export function TeacherClassesSection({
                         }
                       : null
                 }
+                radiusMeters={
+                  Number(attendanceRadiusMeters) ||
+                  DEFAULT_ATTENDANCE_RADIUS_METERS
+                }
                 onConfirmLocation={(coords) => setPinnedCoords(coords)}
               />
-
-              <label className="flex items-start gap-2.5 text-xs text-[#172033] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={saveAsDefaultLocation}
-                  onChange={(e) => setSaveAsDefaultLocation(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
-                />
-                <span>
-                  Save this location and radius for reuse in future physical classes.
-                </span>
-              </label>
             </div>
           ) : (
-            <div className="space-y-4 rounded-xl border border-[#E2E8F0] bg-white p-4">
-              <p className="text-sm font-semibold text-[#102A43]">
-                Online Class Setup
-              </p>
-
-              <FormSelect
-                label="Meeting Platform"
-                value="whatsapp"
-                onChange={() => undefined}
-                options={[{ value: 'whatsapp', label: 'WhatsApp' }]}
-              />
+            <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-semibold text-[#102A43]">
+                  Online Class Setup (WhatsApp)
+                </p>
+                <span className="text-[11px] font-medium text-[#64748B]">
+                  Codes generated when live
+                </span>
+              </div>
 
               <FormInput
                 label="WhatsApp Meeting or Joining Link"
@@ -1327,42 +1440,80 @@ export function TeacherClassesSection({
                 required
               />
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="whatsapp-instructions"
-                  className="block text-sm font-medium text-[#172033]"
-                >
-                  Participant Instructions (Optional)
-                </label>
-                <textarea
-                  id="whatsapp-instructions"
-                  rows={2}
-                  value={whatsappInstructions}
-                  onChange={(e) => setWhatsappInstructions(e.target.value)}
-                  placeholder="e.g. Join the WhatsApp session 5 minutes early with your code editor ready."
-                  className="block w-full rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm text-[#172033] placeholder:text-[#64748B]/70 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20"
-                />
-              </div>
-
-              <p className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#64748B]">
-                Online attendance codes are generated separately during the live session in Attendance Management.
-              </p>
+              <FormInput
+                label="Participant Instructions (Optional)"
+                value={whatsappInstructions}
+                onChange={(e) => setWhatsappInstructions(e.target.value)}
+                placeholder="e.g. Join the WhatsApp session 5 minutes early"
+              />
             </div>
           )}
 
-          {!editingClass ? (
-            <label className="flex items-start gap-2.5 text-xs text-[#172033] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={notifyParticipants}
-                onChange={(e) => setNotifyParticipants(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
-              />
-              <span>
-                Queue an in-app notification for approved participants when this class is scheduled.
+          {/* 6. Optional Track, Description & Notification Toggle */}
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => setShowOptionalDetails((prev) => !prev)}
+              className="flex w-full items-center justify-between text-xs font-semibold text-[#102A43] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <SlidersHorizontal
+                  className="h-3.5 w-3.5 text-[#2563EB]"
+                  aria-hidden="true"
+                />
+                <span>More Options (Track, Notes &amp; Student Alert)</span>
               </span>
-            </label>
-          ) : null}
+              <span className="text-[#2563EB]">
+                {showOptionalDetails ? 'Hide' : 'Show'}
+              </span>
+            </button>
+
+            {showOptionalDetails ? (
+              <div className="mt-3 space-y-3 border-t border-[#E2E8F0] pt-3">
+                <FormSelect
+                  label="Track (Optional)"
+                  value={trackId}
+                  onChange={(e) => setTrackId(e.target.value)}
+                  placeholder="All Tracks"
+                  options={PROGRAMME_TRACKS.map((track) => ({
+                    value: track.id,
+                    label: track.title,
+                  }))}
+                />
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="class-description"
+                    className="block text-sm font-medium text-[#172033]"
+                  >
+                    Short Class Description (Optional)
+                  </label>
+                  <textarea
+                    id="class-description"
+                    rows={2}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Brief overview of topics covered in this session..."
+                    className="block w-full rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-sm text-[#172033] placeholder:text-[#64748B]/70 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20"
+                  />
+                </div>
+
+                {!editingClass ? (
+                  <label className="flex items-start gap-2.5 text-xs text-[#172033] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={notifyParticipants}
+                      onChange={(e) => setNotifyParticipants(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+                    />
+                    <span>
+                      Notify approved students when this class is scheduled.
+                    </span>
+                  </label>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </form>
       </Modal>
 
@@ -1407,61 +1558,85 @@ export function TeacherClassesSection({
             <AlertBanner tone="error" message={rescheduleError} />
           ) : null}
 
-          <FormInput
-            label="New Date"
-            type="date"
-            value={newDate}
-            onChange={(e) => setNewDate(e.target.value)}
-            required
-          />
-          <div className="grid grid-cols-2 gap-3">
-            <FormInput
-              label="Start Time"
-              type="time"
-              value={newStartTime}
-              onChange={(e) => {
-                const nextStart = e.target.value;
-                setNewStartTime(nextStart);
-                if (nextStart && newEndTime && newEndTime > nextStart) {
-                  const win = suggestAttendanceWindow(nextStart, newEndTime);
-                  setNewOpensAt(win.attendanceOpensAt);
-                  setNewClosesAt(win.attendanceClosesAt);
-                }
-              }}
-              required
-            />
-            <FormInput
-              label="End Time"
-              type="time"
-              value={newEndTime}
-              onChange={(e) => {
-                const nextEnd = e.target.value;
-                setNewEndTime(nextEnd);
-                if (newStartTime && nextEnd && nextEnd > newStartTime) {
-                  const win = suggestAttendanceWindow(newStartTime, nextEnd);
-                  setNewOpensAt(win.attendanceOpensAt);
-                  setNewClosesAt(win.attendanceClosesAt);
-                }
-              }}
-              required
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <FormInput
-              label="Attendance Opens"
-              type="time"
-              value={newOpensAt}
-              onChange={(e) => setNewOpensAt(e.target.value)}
-              required
-            />
-            <FormInput
-              label="Attendance Closes"
-              type="time"
-              value={newClosesAt}
-              onChange={(e) => setNewClosesAt(e.target.value)}
-              required
-            />
-          </div>
+          {(() => {
+            const lagosNow = getLagosNow(trustedNowMs);
+            const isToday = newDate === lagosNow.date;
+            return (
+              <>
+                <FormInput
+                  label="New Date"
+                  type="date"
+                  value={newDate}
+                  min={lagosNow.date}
+                  onChange={(e) => setNewDate(e.target.value)}
+                  required
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <FormInput
+                    label="Start Time"
+                    type="time"
+                    value={newStartTime}
+                    min={
+                      isToday
+                        ? minutesToTime(lagosNow.minutesOfDay + 1)
+                        : undefined
+                    }
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setNewStartTime(nextStart);
+                      if (nextStart && newEndTime && newEndTime > nextStart) {
+                        const win = suggestAttendanceWindow(
+                          nextStart,
+                          newEndTime
+                        );
+                        setNewOpensAt(win.attendanceOpensAt);
+                        setNewClosesAt(win.attendanceClosesAt);
+                      }
+                    }}
+                    required
+                  />
+                  <FormInput
+                    label="End Time"
+                    type="time"
+                    value={newEndTime}
+                    min={newStartTime || undefined}
+                    onChange={(e) => {
+                      const nextEnd = e.target.value;
+                      setNewEndTime(nextEnd);
+                      if (newStartTime && nextEnd && nextEnd > newStartTime) {
+                        const win = suggestAttendanceWindow(
+                          newStartTime,
+                          nextEnd
+                        );
+                        setNewOpensAt(win.attendanceOpensAt);
+                        setNewClosesAt(win.attendanceClosesAt);
+                      }
+                    }}
+                    required
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <FormInput
+                    label="Attendance Opens"
+                    type="time"
+                    value={newOpensAt}
+                    min={newStartTime || undefined}
+                    max={newEndTime || undefined}
+                    onChange={(e) => setNewOpensAt(e.target.value)}
+                    required
+                  />
+                  <FormInput
+                    label="Attendance Closes"
+                    type="time"
+                    value={newClosesAt}
+                    min={newOpensAt || newStartTime || undefined}
+                    onChange={(e) => setNewClosesAt(e.target.value)}
+                    required
+                  />
+                </div>
+              </>
+            );
+          })()}
           <FormInput
             label="Reason (Optional)"
             value={rescheduleReason}

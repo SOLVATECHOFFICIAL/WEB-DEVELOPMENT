@@ -20,7 +20,7 @@ export function ProtectedRoute({ allowedRole, children }: ProtectedRouteProps) {
   if (!firebaseConfigured || !user) {
     return (
       <Navigate
-        to={allowedRole === 'TEACHER_ADMIN' ? '/teacher/login' : '/login'}
+        to="/login"
         state={{ from: `${location.pathname}${location.search}` }}
         replace
       />

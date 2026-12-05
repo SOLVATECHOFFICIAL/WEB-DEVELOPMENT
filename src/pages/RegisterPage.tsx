@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { PublicLayout } from '../components/layout/PublicLayout';
@@ -27,7 +27,6 @@ import { useToast } from '../context/toastContext';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 import { useSmoothLoading } from '../hooks/useSmoothLoading';
 import { isFirebaseReady } from '../lib/firebase';
-import { fetchTeacherSignupStatus } from '../services/authService';
 import { submitStudentRegistration } from '../services/registrationService';
 import { getReadableAuthError } from '../utils/firebaseErrors';
 
@@ -159,29 +158,6 @@ export function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [teacherSignupVisible, setTeacherSignupVisible] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const loadTeacherVisibility = async () => {
-      try {
-        const status = await fetchTeacherSignupStatus();
-        if (active) {
-          setTeacherSignupVisible(
-            status.teacherSignupEnabled && !status.seatsFull
-          );
-        }
-      } catch {
-        if (active) {
-          setTeacherSignupVisible(false);
-        }
-      }
-    };
-    void loadTeacherVisibility();
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const departments = useMemo(
     () => getDepartmentsForCollege(values.collegeId),
@@ -410,17 +386,6 @@ export function RegisterPage() {
               Already registered?{' '}
               <Link to="/login" className="font-medium text-[#2563EB] hover:underline">
                 Sign in
-              </Link>
-            </p>
-            <p>
-              Programme instructor?{' '}
-              <Link
-                to={teacherSignupVisible ? '/teacher/signup' : '/teacher/login'}
-                className="font-medium text-[#102A43] hover:text-[#2563EB] hover:underline"
-              >
-                {teacherSignupVisible
-                  ? 'Create Teacher Account'
-                  : 'Instructor Sign In'}
               </Link>
             </p>
           </div>

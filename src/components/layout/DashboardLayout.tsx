@@ -121,7 +121,7 @@ export function DashboardLayout({
     setAccountMenuOpen(false);
     setSidebarOpen(false);
     await signOutUser();
-    navigate(role === 'TEACHER_ADMIN' ? '/teacher/login' : '/login');
+    navigate('/login');
   };
 
   const renderSidebarContent = () => (

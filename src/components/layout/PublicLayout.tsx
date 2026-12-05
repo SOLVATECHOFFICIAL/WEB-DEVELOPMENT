@@ -223,9 +223,6 @@ export function PublicLayout({ children }: PublicLayoutProps) {
                   <Link to="/login" className="hover:text-[#102A43] transition-colors whitespace-nowrap">
                     Sign In
                   </Link>
-                  <Link to="/teacher/login" className="hover:text-[#102A43] transition-colors whitespace-nowrap">
-                    Instructors
-                  </Link>
                   <Link
                     to={registerTarget}
                     state={registerState}

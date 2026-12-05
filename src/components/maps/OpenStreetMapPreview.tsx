@@ -1,13 +1,15 @@
 import { ExternalLink, MapPin, Navigation } from 'lucide-react';
 import {
+  DEFAULT_ATTENDANCE_RADIUS_METERS,
   buildGoogleMapsDirectionsUrl,
-  buildOpenStreetMapEmbedUrl,
   buildOpenStreetMapViewUrl,
 } from '../../../shared/classSchedule';
+import { InteractiveRadiusMap } from './InteractiveRadiusMap';
 
 interface OpenStreetMapPreviewProps {
   latitude: number;
   longitude: number;
+  radiusMeters?: number;
   label?: string;
   address?: string;
   accuracyMeters?: number;
@@ -18,27 +20,26 @@ interface OpenStreetMapPreviewProps {
 export function OpenStreetMapPreview({
   latitude,
   longitude,
+  radiusMeters = DEFAULT_ATTENDANCE_RADIUS_METERS,
   label,
   address,
   accuracyMeters,
   heightClassName = 'h-48 sm:h-56',
   showGoToClassroom = false,
 }: OpenStreetMapPreviewProps) {
-  const embedUrl = buildOpenStreetMapEmbedUrl(latitude, longitude);
   const osmUrl = buildOpenStreetMapViewUrl(latitude, longitude);
   const googleMapsUrl = buildGoogleMapsDirectionsUrl(latitude, longitude);
 
   return (
     <div className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-      <div className={`relative w-full bg-slate-100 ${heightClassName}`}>
-        <iframe
-          title={label ? `OpenStreetMap preview for ${label}` : 'Classroom map preview'}
-          src={embedUrl}
-          loading="lazy"
-          referrerPolicy="no-referrer-when-downgrade"
-          className="h-full w-full border-0"
-        />
-      </div>
+      <InteractiveRadiusMap
+        latitude={latitude}
+        longitude={longitude}
+        radiusMeters={radiusMeters}
+        accuracyMeters={accuracyMeters}
+        interactive={false}
+        heightClassName={heightClassName}
+      />
 
       <div className="flex flex-col gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 space-y-0.5">
@@ -51,6 +52,9 @@ export function OpenStreetMapPreview({
           {address ? (
             <p className="text-xs text-[#64748B]">{address}</p>
           ) : null}
+          <p className="text-[11px] font-medium text-[#1D4ED8] tabular-nums">
+            Check-in zone: {radiusMeters} m circle around center pin
+          </p>
           <p className="font-mono text-[11px] text-[#64748B] tabular-nums">
             {latitude.toFixed(6)}, {longitude.toFixed(6)}
             {typeof accuracyMeters === 'number' && Number.isFinite(accuracyMeters)

@@ -1,12 +1,15 @@
 import {
+  EmailAuthProvider,
   GoogleAuthProvider,
   browserPopupRedirectResolver,
   deleteUser,
+  linkWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   type User,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
@@ -529,6 +532,8 @@ export async function loginStudentWithEmail(
   };
 }
 
+export const loginWithEmailPassword = loginStudentWithEmail;
+
 const TEACHER_REJECTION_CODES = new Set([
   'UNAUTHORIZED_TEACHER',
   'STUDENT_CANNOT_BECOME_TEACHER',
@@ -619,11 +624,166 @@ async function completeTeacherGoogleSignIn(
   );
 }
 
+export interface TeacherEligibilityResult {
+  eligible: true;
+  alreadyProvisioned: boolean;
+  email: string;
+  displayName: string;
+  teacherCount: number;
+}
+
+/**
+ * Step 1 of Teacher Sign-Up:
+ * Opens Google Sign-In, checks that the email is allowlisted, not a student,
+ * and seats are available, keeping teacherAuthFlowActive=true until Step 2
+ * (password setup) finishes or is cancelled.
+ */
+export async function verifyTeacherGoogleEligibility(): Promise<TeacherEligibilityResult> {
+  const { auth: firebaseAuth } = assertFirebaseInitialized();
+
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  teacherAuthFlowActive = true;
+  let firebaseUser: User | null = null;
+  try {
+    const credential = await signInWithPopup(
+      firebaseAuth,
+      provider,
+      browserPopupRedirectResolver
+    );
+    firebaseUser = credential.user;
+
+    const idToken = await firebaseUser.getIdToken(true);
+    const response = await fetch('/api/teacher/check-eligibility', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+    });
+    const parsed = await parseApiResponse<TeacherEligibilityResult>(response);
+
+    if (parsed.ok && parsed.data) {
+      return parsed.data;
+    }
+
+    if (parsed.code && TEACHER_REJECTION_CODES.has(parsed.code)) {
+      const rejectionMessage =
+        parsed.code === 'UNAUTHORIZED_TEACHER'
+          ? 'This Gmail account is not an authorized teacher account. All sign-in details for this attempt have been cleared so you can register as a student later.'
+          : parsed.code === 'STUDENT_CANNOT_BECOME_TEACHER'
+            ? 'This Gmail account is registered as a student, not an authorized teacher account.'
+            : parsed.error ||
+              'This Gmail account is not eligible for Teacher Admin access.';
+      await cleanupUnauthorizedTeacherGoogleAccount(
+        firebaseUser,
+        rejectionMessage
+      );
+    }
+
+    await signOut(firebaseAuth).catch(() => undefined);
+    throw new AuthDomainError(
+      parsed.code || 'API_UNAVAILABLE',
+      parsed.error ||
+        `Teacher eligibility check failed (HTTP ${parsed.status}).`
+    );
+  } catch (err) {
+    if (!(err instanceof AuthDomainError)) {
+      teacherAuthFlowActive = false;
+      if (firebaseUser) {
+        await signOut(firebaseAuth).catch(() => undefined);
+      }
+      throw err;
+    }
+    teacherAuthFlowActive = false;
+    throw err;
+  }
+}
+
+/**
+ * Step 2 of Teacher Sign-Up:
+ * Provisions the Teacher Admin account and sets their email/password login credentials.
+ */
+export async function completeTeacherSignupWithPassword(
+  password: string
+): Promise<ResolvedAccountState> {
+  const { auth: firebaseAuth } = assertFirebaseInitialized();
+  const firebaseUser = firebaseAuth.currentUser;
+  if (!firebaseUser || !firebaseUser.email) {
+    teacherAuthFlowActive = false;
+    throw new AuthDomainError(
+      'not-authenticated',
+      'Verify your authorized Teacher Gmail first.'
+    );
+  }
+
+  const email = normalizeEmail(firebaseUser.email);
+  teacherAuthFlowActive = true;
+
+  try {
+    const idToken = await firebaseUser.getIdToken(true);
+    const response = await fetch('/api/teacher/provision', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ password }),
+    });
+    const parsed = await parseApiResponse<{
+      passwordConfigured?: boolean;
+    }>(response);
+
+    if (!parsed.ok) {
+      if (parsed.code && TEACHER_REJECTION_CODES.has(parsed.code)) {
+        await cleanupUnauthorizedTeacherGoogleAccount(
+          firebaseUser,
+          parsed.error || 'Teacher account setup was rejected.'
+        );
+      }
+      throw new AuthDomainError(
+        parsed.code || 'API_UNAVAILABLE',
+        parsed.error || `Teacher provisioning failed (HTTP ${parsed.status}).`
+      );
+    }
+
+    if (!parsed.data?.passwordConfigured) {
+      const hasPasswordProvider = firebaseUser.providerData.some(
+        (p) => p.providerId === 'password'
+      );
+      if (hasPasswordProvider) {
+        await updatePassword(firebaseUser, password);
+      } else {
+        await linkWithCredential(
+          firebaseUser,
+          EmailAuthProvider.credential(email, password)
+        );
+      }
+    }
+
+    // Re-authenticate cleanly using the new email + password credentials
+    await signInWithEmailAndPassword(firebaseAuth, email, password);
+
+    return {
+      role: 'TEACHER_ADMIN',
+      studentStatus: null,
+    };
+  } finally {
+    teacherAuthFlowActive = false;
+  }
+}
+
+export async function cancelTeacherSignupFlow(): Promise<void> {
+  teacherAuthFlowActive = false;
+  if (auth?.currentUser) {
+    await signOut(auth).catch(() => undefined);
+  }
+}
+
 /**
  * Authenticates an authorized Teacher Admin via Google Sign-In.
- * If the Google account is allowlisted (e.g. initial admin) and setup is available,
- * provisions it automatically so authorized instructors enter straight away.
- * Immediately clears non-teacher Google accounts.
+ * Maintained for compatibility; standard sign-in uses email & password on /login.
  */
 export async function loginTeacherWithGoogle(): Promise<ResolvedAccountState> {
   const { auth: firebaseAuth } = assertFirebaseInitialized();
