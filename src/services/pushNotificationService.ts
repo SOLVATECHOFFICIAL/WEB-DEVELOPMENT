@@ -158,6 +158,7 @@ async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration> {
       existing.installing?.scriptURL ||
       '';
     if (scriptUrl.endsWith(swUrl)) {
+      void existing.update().catch(() => undefined);
       return waitForServiceWorkerActivation(existing);
     }
   }

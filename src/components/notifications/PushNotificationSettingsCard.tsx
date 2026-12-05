@@ -208,7 +208,7 @@ export function PushNotificationSettingsCard({
                   : caps.isAndroid
                     ? 'Android device or browser'
                     : 'device'}{' '}
-                when new {roleLabel} updates arrive.
+                when {roleLabel} updates or class reminders arrive—even when your browser tab is closed.
               </p>
             </div>
 
@@ -246,9 +246,10 @@ export function PushNotificationSettingsCard({
                 aria-hidden="true"
               />
               <p>
-                Real-time push alerts are active on this device. Your
-                notification category preferences below determine which alerts
-                trigger push delivery.
+                Background push alerts are active on this device. You will
+                receive timed class reminders (30 min, 15 min, and 5 min before
+                start), attendance open/closing alerts, and schedule updates even
+                when Chrome or the site is closed.
               </p>
             </div>
           ) : null}
@@ -291,14 +292,14 @@ export function PushNotificationSettingsCard({
           ) : !caps.vapidConfigured ? (
             <AlertBanner
               tone="info"
-              message="Push delivery credentials are not yet configured on this deployment. In-app Notification Centre alerts remain active."
+              message="Push delivery is not configured for this environment yet. In-app notifications remain active."
             />
           ) : null}
 
           {!compact && caps.isAndroid ? (
             <p className="text-xs text-[#64748B] leading-relaxed">
-              On Android Chrome, notifications work both in your browser and
-              when added to your Home Screen, even when the tab is closed.
+              On Android Chrome, notifications arrive both in your browser and
+              when added to your Home Screen, even when Chrome is closed.
             </p>
           ) : null}
         </div>
@@ -308,24 +309,23 @@ export function PushNotificationSettingsCard({
         <Card padding="md">
           <div className="space-y-4">
             <div>
-              <h2 className="font-display text-base font-semibold text-[#102A43]">
+              <h2 className="font-display text-base font-bold text-[#102A43]">
                 Notification Categories
               </h2>
               <p className="mt-0.5 text-sm text-[#64748B]">
-                Choose which non-essential updates create notifications and push
-                alerts for your account.
+                Choose which updates create in-app and background push alerts
+                for your account.
               </p>
             </div>
 
             <div className="divide-y divide-[#E2E8F0]">
               <label className="flex items-start justify-between gap-4 py-3 first:pt-0 cursor-pointer">
                 <div>
-                  <p className="text-sm font-medium text-[#172033]">
+                  <p className="text-sm font-semibold text-[#172033]">
                     Announcements
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    New and pinned programme notices published by Teacher
-                    Admins.
+                    New and pinned programme notices published by instructors.
                   </p>
                 </div>
                 <input
@@ -341,12 +341,12 @@ export function PushNotificationSettingsCard({
 
               <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
                 <div>
-                  <p className="text-sm font-medium text-[#172033]">
-                    Class Schedule Updates
+                  <p className="text-sm font-semibold text-[#172033]">
+                    Class Schedule &amp; Reminders
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    Newly scheduled classes, reschedules, venue updates, and
-                    cancellations.
+                    30-minute and 15-minute pre-class reminders, new sessions,
+                    reschedules, and cancellations.
                   </p>
                 </div>
                 <input
@@ -362,12 +362,12 @@ export function PushNotificationSettingsCard({
 
               <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
                 <div>
-                  <p className="text-sm font-medium text-[#172033]">
-                    Attendance Confirmations &amp; Corrections
+                  <p className="text-sm font-semibold text-[#172033]">
+                    Attendance Alerts &amp; Confirmations
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    Confirmation when your attendance is recorded or updated to
-                    Excused.
+                    Check-in confirmations, window opening/closing alerts, and
+                    excused attendance updates.
                   </p>
                 </div>
                 <input

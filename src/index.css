@@ -224,15 +224,13 @@
   animation: webdev-fill-level 1.4s ease-out infinite;
 }
 
-/* Subtle SaaS page & overlay micro-transitions */
+/* Smooth SaaS page & overlay transitions */
 @keyframes webdev-page-enter {
   from {
     opacity: 0;
-    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -248,11 +246,11 @@
 @keyframes webdev-modal-enter {
   from {
     opacity: 0;
-    transform: scale(0.955);
+    transform: translate3d(0, 8px, 0) scale(0.975);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -279,7 +277,7 @@
 }
 
 .animate-webdev-page {
-  animation: webdev-page-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: webdev-page-enter 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .animate-webdev-backdrop {
@@ -287,11 +285,11 @@
 }
 
 .animate-webdev-modal {
-  animation: webdev-modal-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: webdev-modal-enter 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-webdev-menu {
-  animation: webdev-menu-enter 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: webdev-menu-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .animate-webdev-top-banner {

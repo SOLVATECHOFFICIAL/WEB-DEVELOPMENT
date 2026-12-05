@@ -201,29 +201,19 @@ export function StudentClassesSection({
               <Card key={item.id} padding="md" interactive>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedClass(item)}
-                        className="text-left font-display text-base font-semibold text-[#172033] hover:text-[#2563EB] hover:underline cursor-pointer"
-                      >
-                        {item.title}
-                      </button>
-                      {item.subName ? (
-                        <StatusBadge
-                          label={item.subName}
-                          tone="info"
-                          withIcon={false}
-                        />
-                      ) : null}
-                      <StatusBadge
-                        label={isOnline ? 'Online' : 'Physical'}
-                        tone={isOnline ? 'info' : 'neutral'}
-                        withIcon={false}
-                      />
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedClass(item)}
+                      className="text-left font-display text-base font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      {item.title}
+                    </button>
+                    <p className="text-xs font-semibold text-[#2563EB]">
+                      {item.subName ? `${item.subName} · ` : ''}
+                      {isOnline ? 'Online Session' : 'Physical Session'}
+                    </p>
                     {item.description ? (
-                      <p className="text-sm leading-relaxed text-[#64748B]">
+                      <p className="text-sm leading-relaxed text-[#475569]">
                         {item.description}
                       </p>
                     ) : null}

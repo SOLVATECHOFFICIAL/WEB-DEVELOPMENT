@@ -12,6 +12,9 @@
   included_files = ["shared/**", "server/**"]
   external_node_modules = ["firebase-admin"]
 
+[functions."reminders-cron"]
+  schedule = "* * * * *"
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/api/:splat"

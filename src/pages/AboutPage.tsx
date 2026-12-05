@@ -85,20 +85,17 @@ export function AboutPage() {
         canonicalPath="/about"
       />
 
-      <section className="bg-gradient-to-b from-[#EFF6FF]/80 via-[#F8FAFC]/40 to-white">
+      <section className="bg-gradient-to-b from-[#EFF6FF]/90 via-[#F8FAFC]/60 to-white">
         <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-16">
           <div className="max-w-xl">
-            <div className="flex items-center gap-2.5">
-              <span className="h-2 w-2 rounded-full bg-[#2563EB]" aria-hidden="true" />
-              <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[#2563EB]">
-                Web Development Attendance
-              </p>
-            </div>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-[#2563EB]">
+              Web Development Attendance
+            </p>
             <h1 className="font-display mt-3 text-3xl font-extrabold tracking-tight text-[#102A43] [text-wrap:balance] sm:text-4xl">
               Smart Attendance{' '}
               <span className="text-[#2563EB]">Modern Classes</span>
             </h1>
-            <p className="mt-3 text-base leading-relaxed text-[#475569]">
+            <p className="mt-3 text-base font-medium leading-relaxed text-[#475569]">
               Schedules, verified check-ins, and cohort records in one portal.
             </p>
 
@@ -107,7 +104,7 @@ export function AboutPage() {
                 <>
                   <Link
                     to={dashboardPath}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-sm shadow-[#2563EB]/25 transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
                   >
                     <span>Open Dashboard</span>
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -115,7 +112,7 @@ export function AboutPage() {
                   <button
                     type="button"
                     onClick={() => void handleSignOut()}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-colors hover:border-[#DC2626] hover:text-[#DC2626] whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-bold text-[#102A43] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#DC2626] hover:text-[#DC2626] whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <LogOut className="h-4 w-4" aria-hidden="true" />
                     <span>Sign Out</span>
@@ -125,7 +122,7 @@ export function AboutPage() {
                 <>
                   <Link
                     to="/login"
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-bold text-white shadow-sm shadow-[#2563EB]/25 transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
                   >
                     <span>Sign In</span>
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -133,7 +130,7 @@ export function AboutPage() {
                   <Link
                     to={registerTarget}
                     state={registerState}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-semibold text-[#102A43] transition-colors hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-5 py-2.5 text-sm font-bold text-[#102A43] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:text-[#2563EB] whitespace-nowrap shrink-0"
                   >
                     Register
                   </Link>
@@ -149,15 +146,15 @@ export function AboutPage() {
               return (
                 <div
                   key={item.title}
-                  className="rounded-2xl border border-[#E2E8F0] bg-white p-5 transition-colors hover:border-[#BFDBFE]"
+                  className="rounded-2xl border border-[#E2E8F0] bg-white p-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#93C5FD] hover:shadow-md"
                 >
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#EFF6FF] text-[#2563EB]">
-                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EFF6FF] text-[#2563EB]">
+                    <Icon className="h-5 w-5" aria-hidden="true" />
                   </div>
-                  <h2 className="font-display mt-3.5 text-base font-semibold text-[#102A43]">
+                  <h2 className="font-display mt-3.5 text-base font-bold text-[#102A43]">
                     {item.title}
                   </h2>
-                  <p className="mt-1 text-sm leading-relaxed text-[#64748B]">
+                  <p className="mt-1.5 text-sm leading-relaxed text-[#475569]">
                     {item.description}
                   </p>
                 </div>

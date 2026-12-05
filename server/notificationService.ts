@@ -218,6 +218,9 @@ export async function deliverNotificationsToUsers(
       ? params.actionRoute
       : '/';
 
+  const isUrgentPush =
+    essential || params.category === 'class' || params.category === 'attendance';
+
   for (let i = 0; i < tokenDocs.length; i += 500) {
     const slice = tokenDocs.slice(i, i + 500);
     try {
@@ -234,6 +237,8 @@ export async function deliverNotificationsToUsers(
           eventType: params.eventType,
           actionRoute: safeLink,
           dedupeKey: params.dedupeKey,
+          essential: essential ? 'true' : 'false',
+          urgent: isUrgentPush ? 'true' : 'false',
           ...(params.classId ? { classId: params.classId } : {}),
           ...(params.announcementId
             ? { announcementId: params.announcementId }
@@ -241,7 +246,8 @@ export async function deliverNotificationsToUsers(
         },
         webpush: {
           headers: {
-            Urgency: essential ? 'high' : 'normal',
+            TTL: isUrgentPush ? '3600' : '86400',
+            Urgency: isUrgentPush ? 'high' : 'normal',
           },
           notification: {
             title: params.title,
@@ -249,6 +255,8 @@ export async function deliverNotificationsToUsers(
             icon: '/pwa-192x192.png',
             badge: '/pwa-192x192.png',
             tag: params.dedupeKey,
+            renotify: Boolean(isUrgentPush),
+            requireInteraction: Boolean(essential),
           },
           fcmOptions: {
             link: safeLink,

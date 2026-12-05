@@ -52,23 +52,27 @@ if (fcmInitialized && hasRequiredSwConfig) {
 
   const messaging = firebase.messaging();
   messaging.onBackgroundMessage((payload) => {
+    // When `notification` or `webpush.notification` is included, the browser push service
+    // already renders the notification automatically in the background. Avoid showing twice.
+    if (payload.notification) {
+      return undefined;
+    }
+
     const data = payload.data || {};
-    const title =
-      (payload.notification && payload.notification.title) ||
-      data.title ||
-      'WEBDEV Update';
-    const body =
-      (payload.notification && payload.notification.body) || data.body || '';
+    const title = data.title || 'WEBDEV Update';
+    const body = data.body || '';
     const targetRoute = resolveSafePath(data.actionRoute || '/');
     const tag =
       data.dedupeKey || data.notificationId || `webdev-${Date.now()}`;
+    const isUrgent = data.urgent === 'true' || data.essential === 'true';
 
     const options = {
       body,
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
       tag,
-      renotify: false,
+      renotify: isUrgent,
+      requireInteraction: data.essential === 'true',
       data: {
         ...data,
         actionRoute: targetRoute,

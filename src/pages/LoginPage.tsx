@@ -6,7 +6,6 @@ import { BrandLogo } from '../components/brand/BrandLogo';
 import { SeoHead } from '../components/seo/SeoHead';
 import { FirebaseConfigNotice } from '../components/common/FirebaseConfigNotice';
 import { TeacherSignupFlow } from '../components/auth/TeacherSignupFlow';
-import { getFirebaseConfigStatus } from '../config/firebaseConfig';
 import {
   AlertBanner,
   AppLoadingScreen,
@@ -121,11 +120,8 @@ export function LoginPage() {
     setFeedback(null);
 
     if (!firebaseConfigured) {
-      const missing = getFirebaseConfigStatus().missingFields;
       setFeedback(
-        missing.length > 0
-          ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
-          : 'Firebase client SDK failed to initialize.'
+        'This portal is currently completing configuration. Please try again shortly.'
       );
       return;
     }
@@ -209,17 +205,15 @@ export function LoginPage() {
       <section className="mx-auto max-w-md px-4 py-10 sm:px-6 sm:py-16">
         <div className="mb-6 flex flex-col items-center text-center">
           <BrandLogo to="" size="lg" showWordmark={false} />
-          <h1 className="font-display mt-4 text-2xl font-bold tracking-tight text-[#102A43] sm:text-3xl">
+          <h1 className="font-display mt-4 text-2xl font-extrabold tracking-tight text-[#102A43] sm:text-3xl">
             Sign in to WEBDEV
           </h1>
-          <p className="mt-1.5 text-sm text-[#64748B]">
-            Students and teachers sign in here with email and password.
+          <p className="mt-1.5 text-sm font-medium text-[#64748B]">
+            Sign in with your email address and password.
           </p>
         </div>
 
-        <div className="mb-5">
-          <FirebaseConfigNotice compact />
-        </div>
+        <FirebaseConfigNotice compact />
 
         <Card padding="lg">
           {shouldShowClosedNotice ? (

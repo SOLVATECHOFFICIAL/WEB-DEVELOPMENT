@@ -21,7 +21,6 @@ import {
   getProgrammesForDepartment,
 } from '../constants/academicCatalogue';
 import { normalizeEmail } from '../config/accessControl';
-import { getFirebaseConfigStatus } from '../config/firebaseConfig';
 import { useAuth } from '../context/authContext';
 import { useToast } from '../context/toastContext';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
@@ -272,11 +271,8 @@ export function RegisterPage() {
     }
 
     if (!isFirebaseReady) {
-      const missing = getFirebaseConfigStatus().missingFields;
       setSubmitError(
-        missing.length > 0
-          ? `Firebase client SDK is not initialized. Missing config fields: ${missing.join(', ')}.`
-          : 'Firebase client SDK failed to initialize.'
+        'Registration is temporarily unavailable while the portal completes setup. Please try again shortly.'
       );
       return;
     }
@@ -376,7 +372,7 @@ export function RegisterPage() {
               <p className="text-xs font-medium text-[#2563EB]">
                 Web Development Skill Acquisition Programme
               </p>
-              <h1 className="font-display text-2xl font-bold tracking-tight text-[#102A43] sm:text-3xl">
+              <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#102A43] sm:text-3xl">
                 Student Registration
               </h1>
             </div>
@@ -384,16 +380,14 @@ export function RegisterPage() {
           <div className="space-y-1 text-left text-xs text-[#64748B] sm:text-right">
             <p>
               Already registered?{' '}
-              <Link to="/login" className="font-medium text-[#2563EB] hover:underline">
+              <Link to="/login" className="font-semibold text-[#2563EB] hover:underline">
                 Sign in
               </Link>
             </p>
           </div>
         </div>
 
-        <div className="mb-6">
-          <FirebaseConfigNotice />
-        </div>
+        <FirebaseConfigNotice compact />
 
         {showStatusLoader || checkingStatus ? (
           <LoadingState

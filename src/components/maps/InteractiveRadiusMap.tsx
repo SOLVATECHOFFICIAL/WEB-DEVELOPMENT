@@ -2,19 +2,39 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Layers } from 'lucide-react';
+import { calculateDistanceMeters } from '../../../shared/attendance';
 import { DEFAULT_ATTENDANCE_RADIUS_METERS } from '../../../shared/classSchedule';
+
+export interface MapSecondaryPoint {
+  latitude: number;
+  longitude: number;
+  label?: string;
+  accuracyMeters?: number;
+}
 
 interface InteractiveRadiusMapProps {
   latitude: number;
   longitude: number;
   radiusMeters?: number;
   accuracyMeters?: number;
+  secondaryPoint?: MapSecondaryPoint | null;
+  showRadiusLine?: boolean;
   interactive?: boolean;
   onChangeLocation?: (latitude: number, longitude: number) => void;
   heightClassName?: string;
 }
 
 type BaseMapLayer = 'street' | 'satellite';
+
+function computeEastRadiusEndpoint(
+  lat: number,
+  lng: number,
+  radiusMeters: number
+): [number, number] {
+  const cosLat = Math.max(0.05, Math.abs(Math.cos((lat * Math.PI) / 180)));
+  const deltaLng = radiusMeters / (111_320 * cosLat);
+  return [lat, lng + deltaLng];
+}
 
 function createTargetPinIcon(interactive: boolean): L.DivIcon {
   return L.divIcon({
@@ -50,11 +70,92 @@ function createTargetPinIcon(interactive: boolean): L.DivIcon {
   });
 }
 
+function createSecondaryPinIcon(insideZone: boolean): L.DivIcon {
+  const color = insideZone ? '#16A34A' : '#DC2626';
+  const halo = insideZone ? 'rgba(22,163,74,0.25)' : 'rgba(220,38,38,0.25)';
+  return L.divIcon({
+    className: 'webdev-map-secondary-pin',
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+    html: `<div style="
+      position:relative;
+      width:26px;
+      height:26px;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+    ">
+      <span style="
+        position:absolute;
+        inset:1px;
+        border-radius:9999px;
+        background:${halo};
+        border:2px solid #FFFFFF;
+        box-shadow:0 2px 6px rgba(16,42,67,0.3);
+      "></span>
+      <span style="
+        position:relative;
+        width:10px;
+        height:10px;
+        border-radius:9999px;
+        background:${color};
+        border:2px solid #FFFFFF;
+      "></span>
+    </div>`,
+  });
+}
+
+function createPillLabelIcon(text: string, tone: 'blue' | 'green' | 'red'): L.DivIcon {
+  const bg =
+    tone === 'green' ? '#16A34A' : tone === 'red' ? '#DC2626' : '#102A43';
+  return L.divIcon({
+    className: 'webdev-map-distance-pill',
+    iconSize: [86, 22],
+    iconAnchor: [43, 11],
+    html: `<div style="
+      display:inline-flex;
+      align-items:center;
+      justify-content:center;
+      min-width:54px;
+      height:22px;
+      padding:0 8px;
+      border-radius:6px;
+      background:${bg};
+      color:#FFFFFF;
+      font-family:'JetBrains Mono',monospace;
+      font-size:10px;
+      font-weight:700;
+      letter-spacing:0.01em;
+      white-space:nowrap;
+      border:1.5px solid #FFFFFF;
+      box-shadow:0 2px 6px rgba(16,42,67,0.28);
+    ">${text}</div>`,
+  });
+}
+
+function createEdgeDotIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'webdev-map-edge-dot',
+    iconSize: [10, 10],
+    iconAnchor: [5, 5],
+    html: `<div style="
+      width:10px;
+      height:10px;
+      border-radius:9999px;
+      background:#2563EB;
+      border:2px solid #FFFFFF;
+      box-shadow:0 1px 4px rgba(16,42,67,0.3);
+    "></div>`,
+  });
+}
+
 export function InteractiveRadiusMap({
   latitude,
   longitude,
   radiusMeters = DEFAULT_ATTENDANCE_RADIUS_METERS,
   accuracyMeters,
+  secondaryPoint = null,
+  showRadiusLine = true,
   interactive = false,
   onChangeLocation,
   heightClassName = 'h-56 sm:h-64',
@@ -64,16 +165,135 @@ export function InteractiveRadiusMap({
   const markerRef = useRef<L.Marker | null>(null);
   const circleRef = useRef<L.Circle | null>(null);
   const accuracyCircleRef = useRef<L.Circle | null>(null);
+
+  const radiusSpokeRef = useRef<L.Polyline | null>(null);
+  const radiusEdgeDotRef = useRef<L.Marker | null>(null);
+  const radiusLabelMarkerRef = useRef<L.Marker | null>(null);
+
+  const secondaryMarkerRef = useRef<L.Marker | null>(null);
+  const secondaryAccuracyRef = useRef<L.Circle | null>(null);
+  const distanceLineRef = useRef<L.Polyline | null>(null);
+  const distanceLabelRef = useRef<L.Marker | null>(null);
+
   const streetLayerRef = useRef<L.TileLayer | null>(null);
   const satelliteLayerRef = useRef<L.TileLayer | null>(null);
   const onChangeRef = useRef(onChangeLocation);
   const prevRadiusRef = useRef(radiusMeters);
+  const secondaryRef = useRef<MapSecondaryPoint | null>(secondaryPoint);
+  const showRadiusLineRef = useRef(showRadiusLine);
+  const radiusRef = useRef(radiusMeters);
 
   const [baseLayer, setBaseLayer] = useState<BaseMapLayer>('street');
 
   useEffect(() => {
     onChangeRef.current = onChangeLocation;
   }, [onChangeLocation]);
+
+  useEffect(() => {
+    secondaryRef.current = secondaryPoint;
+    showRadiusLineRef.current = showRadiusLine;
+    radiusRef.current = radiusMeters;
+  }, [secondaryPoint, showRadiusLine, radiusMeters]);
+
+  const syncMeasurementOverlays = (
+    map: L.Map,
+    centerLat: number,
+    centerLng: number,
+    currentRadius: number,
+    showSpoke: boolean,
+    secPoint: MapSecondaryPoint | null
+  ) => {
+    const spoke = radiusSpokeRef.current;
+    const edgeDot = radiusEdgeDotRef.current;
+    const spokeLabel = radiusLabelMarkerRef.current;
+
+    if (spoke && edgeDot && spokeLabel) {
+      if (showSpoke && currentRadius > 0) {
+        const edge = computeEastRadiusEndpoint(centerLat, centerLng, currentRadius);
+        const mid: [number, number] = [
+          (centerLat + edge[0]) / 2,
+          (centerLng + edge[1]) / 2,
+        ];
+        spoke.setLatLngs([
+          [centerLat, centerLng],
+          edge,
+        ]);
+        edgeDot.setLatLng(edge);
+        spokeLabel.setLatLng(mid);
+        spokeLabel.setIcon(createPillLabelIcon(`${currentRadius} m`, 'blue'));
+        if (!map.hasLayer(spoke)) spoke.addTo(map);
+        if (!map.hasLayer(edgeDot)) edgeDot.addTo(map);
+        if (!map.hasLayer(spokeLabel)) spokeLabel.addTo(map);
+      } else {
+        if (map.hasLayer(spoke)) map.removeLayer(spoke);
+        if (map.hasLayer(edgeDot)) map.removeLayer(edgeDot);
+        if (map.hasLayer(spokeLabel)) map.removeLayer(spokeLabel);
+      }
+    }
+
+    const secMarker = secondaryMarkerRef.current;
+    const secAcc = secondaryAccuracyRef.current;
+    const distLine = distanceLineRef.current;
+    const distLabel = distanceLabelRef.current;
+
+    if (secMarker && secAcc && distLine && distLabel) {
+      if (
+        secPoint &&
+        Number.isFinite(secPoint.latitude) &&
+        Number.isFinite(secPoint.longitude)
+      ) {
+        const dist = Math.round(
+          calculateDistanceMeters(
+            centerLat,
+            centerLng,
+            secPoint.latitude,
+            secPoint.longitude
+          )
+        );
+        const isInside = dist <= currentRadius;
+        const lineColor = isInside ? '#16A34A' : '#DC2626';
+
+        secMarker.setLatLng([secPoint.latitude, secPoint.longitude]);
+        secMarker.setIcon(createSecondaryPinIcon(isInside));
+        if (!map.hasLayer(secMarker)) secMarker.addTo(map);
+
+        if (
+          typeof secPoint.accuracyMeters === 'number' &&
+          Number.isFinite(secPoint.accuracyMeters) &&
+          secPoint.accuracyMeters > 0
+        ) {
+          secAcc.setLatLng([secPoint.latitude, secPoint.longitude]);
+          secAcc.setRadius(secPoint.accuracyMeters);
+          secAcc.setStyle({ color: lineColor, fillColor: lineColor });
+          if (!map.hasLayer(secAcc)) secAcc.addTo(map);
+        } else if (map.hasLayer(secAcc)) {
+          map.removeLayer(secAcc);
+        }
+
+        distLine.setLatLngs([
+          [centerLat, centerLng],
+          [secPoint.latitude, secPoint.longitude],
+        ]);
+        distLine.setStyle({ color: lineColor });
+        if (!map.hasLayer(distLine)) distLine.addTo(map);
+
+        const lineMid: [number, number] = [
+          (centerLat + secPoint.latitude) / 2,
+          (centerLng + secPoint.longitude) / 2,
+        ];
+        distLabel.setLatLng(lineMid);
+        distLabel.setIcon(
+          createPillLabelIcon(`${dist} m away`, isInside ? 'green' : 'red')
+        );
+        if (!map.hasLayer(distLabel)) distLabel.addTo(map);
+      } else {
+        if (map.hasLayer(secMarker)) map.removeLayer(secMarker);
+        if (map.hasLayer(secAcc)) map.removeLayer(secAcc);
+        if (map.hasLayer(distLine)) map.removeLayer(distLine);
+        if (map.hasLayer(distLabel)) map.removeLayer(distLabel);
+      }
+    }
+  };
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -115,7 +335,7 @@ export function InteractiveRadiusMap({
       color: '#2563EB',
       weight: 2.5,
       fillColor: '#2563EB',
-      fillOpacity: 0.18,
+      fillOpacity: 0.16,
       interactive: false,
     }).addTo(map);
 
@@ -135,49 +355,132 @@ export function InteractiveRadiusMap({
       accuracyCircle.addTo(map);
     }
 
+    const radiusSpoke = L.polyline([], {
+      color: '#1D4ED8',
+      weight: 2,
+      dashArray: '5 4',
+      interactive: false,
+    });
+    const radiusEdgeDot = L.marker([latitude, longitude], {
+      icon: createEdgeDotIcon(),
+      interactive: false,
+    });
+    const radiusLabelMarker = L.marker([latitude, longitude], {
+      icon: createPillLabelIcon(`${radiusMeters} m`, 'blue'),
+      interactive: false,
+    });
+
+    const secondaryMarker = L.marker([latitude, longitude], {
+      icon: createSecondaryPinIcon(true),
+      interactive: false,
+    });
+    const secondaryAccuracy = L.circle([latitude, longitude], {
+      radius: 10,
+      color: '#16A34A',
+      weight: 1.2,
+      dashArray: '3 3',
+      fillOpacity: 0.06,
+      interactive: false,
+    });
+    const distanceLine = L.polyline([], {
+      color: '#16A34A',
+      weight: 3,
+      interactive: false,
+    });
+    const distanceLabel = L.marker([latitude, longitude], {
+      icon: createPillLabelIcon('0 m away', 'green'),
+      interactive: false,
+    });
+
     const marker = L.marker([latitude, longitude], {
       icon: createTargetPinIcon(interactive),
       draggable: interactive,
     }).addTo(map);
 
+    mapRef.current = map;
+    markerRef.current = marker;
+    circleRef.current = circle;
+    accuracyCircleRef.current = accuracyCircle;
+    radiusSpokeRef.current = radiusSpoke;
+    radiusEdgeDotRef.current = radiusEdgeDot;
+    radiusLabelMarkerRef.current = radiusLabelMarker;
+    secondaryMarkerRef.current = secondaryMarker;
+    secondaryAccuracyRef.current = secondaryAccuracy;
+    distanceLineRef.current = distanceLine;
+    distanceLabelRef.current = distanceLabel;
+    streetLayerRef.current = streetLayer;
+    satelliteLayerRef.current = satelliteLayer;
+
+    syncMeasurementOverlays(
+      map,
+      latitude,
+      longitude,
+      radiusMeters,
+      showRadiusLine,
+      secondaryPoint
+    );
+
     if (interactive) {
       marker.on('drag', () => {
         const pos = marker.getLatLng();
         circle.setLatLng(pos);
+        syncMeasurementOverlays(
+          map,
+          pos.lat,
+          pos.lng,
+          radiusRef.current,
+          showRadiusLineRef.current,
+          secondaryRef.current
+        );
       });
       marker.on('dragend', () => {
         const pos = marker.getLatLng();
         circle.setLatLng(pos);
+        syncMeasurementOverlays(
+          map,
+          pos.lat,
+          pos.lng,
+          radiusRef.current,
+          showRadiusLineRef.current,
+          secondaryRef.current
+        );
         onChangeRef.current?.(pos.lat, pos.lng);
       });
       map.on('click', (event: L.LeafletMouseEvent) => {
         const { lat, lng } = event.latlng;
         marker.setLatLng([lat, lng]);
         circle.setLatLng([lat, lng]);
+        syncMeasurementOverlays(
+          map,
+          lat,
+          lng,
+          radiusRef.current,
+          showRadiusLineRef.current,
+          secondaryRef.current
+        );
         onChangeRef.current?.(lat, lng);
       });
     }
 
-    mapRef.current = map;
-    markerRef.current = marker;
-    circleRef.current = circle;
-    accuracyCircleRef.current = accuracyCircle;
-    streetLayerRef.current = streetLayer;
-    satelliteLayerRef.current = satelliteLayer;
-
-    // Fit cleanly around the permitted attendance zone after initial layout
     const fitTimer = window.setTimeout(() => {
       if (!mapRef.current || !circleRef.current) return;
       mapRef.current.invalidateSize();
       try {
-        mapRef.current.fitBounds(circleRef.current.getBounds(), {
-          padding: [36, 36],
+        const bounds = circleRef.current.getBounds();
+        if (secondaryRef.current) {
+          bounds.extend([
+            secondaryRef.current.latitude,
+            secondaryRef.current.longitude,
+          ]);
+        }
+        mapRef.current.fitBounds(bounds, {
+          padding: [40, 40],
           maxZoom: 19,
         });
       } catch {
         mapRef.current.setView([latitude, longitude], 18);
       }
-    }, 60);
+    }, 80);
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
@@ -195,13 +498,20 @@ export function InteractiveRadiusMap({
       markerRef.current = null;
       circleRef.current = null;
       accuracyCircleRef.current = null;
+      radiusSpokeRef.current = null;
+      radiusEdgeDotRef.current = null;
+      radiusLabelMarkerRef.current = null;
+      secondaryMarkerRef.current = null;
+      secondaryAccuracyRef.current = null;
+      distanceLineRef.current = null;
+      distanceLabelRef.current = null;
       streetLayerRef.current = null;
       satelliteLayerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [interactive]);
 
-  // Keep pin, circle, radius & accuracy synced without recreating map
+  // Keep pin, circle, radius spoke & distance line synced cleanly
   useEffect(() => {
     const map = mapRef.current;
     const marker = markerRef.current;
@@ -230,10 +540,23 @@ export function InteractiveRadiusMap({
       map.removeLayer(accuracyCircle);
     }
 
-    if (coordsMovedExternally || radiusChanged) {
+    syncMeasurementOverlays(
+      map,
+      latitude,
+      longitude,
+      radiusMeters,
+      showRadiusLine,
+      secondaryPoint
+    );
+
+    if (coordsMovedExternally || radiusChanged || secondaryPoint) {
       try {
-        map.fitBounds(circle.getBounds(), {
-          padding: [36, 36],
+        const bounds = circle.getBounds();
+        if (secondaryPoint) {
+          bounds.extend([secondaryPoint.latitude, secondaryPoint.longitude]);
+        }
+        map.fitBounds(bounds, {
+          padding: [40, 40],
           maxZoom: 19,
           animate: true,
         });
@@ -241,7 +564,14 @@ export function InteractiveRadiusMap({
         map.panTo([latitude, longitude]);
       }
     }
-  }, [latitude, longitude, radiusMeters, accuracyMeters]);
+  }, [
+    latitude,
+    longitude,
+    radiusMeters,
+    accuracyMeters,
+    secondaryPoint,
+    showRadiusLine,
+  ]);
 
   // Switch between Street and Satellite base map
   useEffect(() => {
@@ -259,6 +589,20 @@ export function InteractiveRadiusMap({
     }
   }, [baseLayer]);
 
+  const measuredDistanceMeters =
+    secondaryPoint &&
+    Number.isFinite(secondaryPoint.latitude) &&
+    Number.isFinite(secondaryPoint.longitude)
+      ? Math.round(
+          calculateDistanceMeters(
+            latitude,
+            longitude,
+            secondaryPoint.latitude,
+            secondaryPoint.longitude
+          )
+        )
+      : null;
+
   return (
     <div className={`relative z-0 w-full overflow-hidden bg-slate-100 ${heightClassName}`}>
       <div ref={containerRef} className="h-full w-full" />
@@ -269,15 +613,23 @@ export function InteractiveRadiusMap({
           onClick={() =>
             setBaseLayer((prev) => (prev === 'street' ? 'satellite' : 'street'))
           }
-          className="pointer-events-auto inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white/95 px-2.5 py-1.5 text-[11px] font-semibold text-[#102A43] shadow-sm backdrop-blur-xs transition-colors hover:bg-[#EFF6FF] cursor-pointer"
+          className="pointer-events-auto inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white/95 px-2.5 py-1.5 text-[11px] font-semibold text-[#102A43] shadow-sm backdrop-blur-xs transition-all duration-150 hover:bg-[#EFF6FF] cursor-pointer"
         >
           <Layers className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
           <span>{baseLayer === 'street' ? 'Satellite' : 'Street Map'}</span>
         </button>
 
-        <span className="rounded-md bg-[#102A43]/85 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs tabular-nums">
-          {radiusMeters} m circle
-        </span>
+        {measuredDistanceMeters !== null ? (
+          <span
+            className={`rounded-md px-2 py-0.5 text-[10px] font-bold text-white shadow-xs tabular-nums ${
+              measuredDistanceMeters <= radiusMeters
+                ? 'bg-[#16A34A]'
+                : 'bg-[#DC2626]'
+            }`}
+          >
+            {measuredDistanceMeters} m / {radiusMeters} m max
+          </span>
+        ) : null}
       </div>
     </div>
   );

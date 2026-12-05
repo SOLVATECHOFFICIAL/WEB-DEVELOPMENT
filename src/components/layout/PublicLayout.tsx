@@ -189,12 +189,12 @@ export function PublicLayout({ children }: PublicLayoutProps) {
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#64748B]">
               <BrandLogo to="/" size="sm" />
               <span aria-hidden="true">·</span>
-              <span className="font-medium text-[#102A43]">
+              <span className="font-semibold text-[#102A43]">
                 Web Development Attendance
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono text-[11px] text-[#2563EB] tabular-nums">
-                WAT
+              <span className="font-semibold text-[#2563EB]">
+                West Africa Time
               </span>
             </div>
 

@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -17,6 +18,9 @@ const SIZE_CLASSES = {
   lg: 'sm:max-w-2xl',
 };
 
+let activeModalCount = 0;
+let previousBodyOverflow = '';
+
 export function Modal({
   open,
   onClose,
@@ -26,51 +30,69 @@ export function Modal({
   footer,
   size = 'md',
 }: ModalProps) {
+  const titleId = useId();
+
   useEffect(() => {
     if (!open) return;
+
+    if (activeModalCount === 0) {
+      previousBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    activeModalCount += 1;
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         onClose();
       }
     };
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
+
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      activeModalCount = Math.max(0, activeModalCount - 1);
+      if (activeModalCount === 0) {
+        document.body.style.overflow = previousBodyOverflow;
+      }
+    };
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[1000] flex h-[100dvh] w-screen items-center justify-center p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
     >
       <div
-        className="animate-webdev-backdrop fixed inset-0 bg-[#102A43]/55 backdrop-blur-xs"
+        className="animate-webdev-backdrop fixed inset-0 bg-[#102A43]/60 backdrop-blur-xs"
         onClick={onClose}
         aria-hidden="true"
       />
       <div
-        className={`animate-webdev-modal relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl ${SIZE_CLASSES[size]}`}
+        className={`animate-webdev-modal relative z-10 flex max-h-[86dvh] w-full flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-2xl ${SIZE_CLASSES[size]}`}
       >
         <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2
-              id="modal-title"
-              className="font-display text-base font-semibold text-[#172033]"
+              id={titleId}
+              className="font-display text-base font-bold tracking-tight text-[#102A43] sm:text-lg"
             >
               {title}
             </h2>
             {description ? (
-              <p className="mt-1 text-xs text-[#64748B]">{description}</p>
+              <p className="mt-1 text-xs leading-relaxed text-[#64748B]">
+                {description}
+              </p>
             ) : null}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#F8FAFC] hover:text-[#172033] cursor-pointer"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#64748B] transition-colors duration-150 hover:bg-[#F1F5F9] hover:text-[#102A43] cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
@@ -84,6 +106,7 @@ export function Modal({
           </div>
         ) : null}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

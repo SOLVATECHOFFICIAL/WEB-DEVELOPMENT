@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   KeyRound,
@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import {
   MAX_STUDENT_GPS_ACCURACY_METERS,
+  calculateDistanceMeters,
   getAttendanceWindowState,
   isValidOnlineCodeFormat,
   normalizeOnlineCode,
@@ -23,6 +24,7 @@ import {
 } from '../../services/attendanceService';
 import type { ClassRecord } from '../../types/programme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
+import { InteractiveRadiusMap } from '../maps/InteractiveRadiusMap';
 import {
   AlertBanner,
   Button,
@@ -45,7 +47,7 @@ interface GpsSample {
   timestamp: number;
 }
 
-function captureFreshHighAccuracyGps(timeoutMs = 12000): Promise<GpsSample> {
+function captureFreshHighAccuracyGps(timeoutMs = 10000): Promise<GpsSample> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       reject(
@@ -76,13 +78,13 @@ function captureFreshHighAccuracyGps(timeoutMs = 12000): Promise<GpsSample> {
       } else {
         reject(
           new Error(
-            'Unable to obtain a fresh GPS reading. Move to an area with clearer signal and retry.'
+            'Unable to obtain a fresh GPS reading. Move near a window or outdoors and retry.'
           )
         );
       }
     };
 
-    const sampleTimer = window.setTimeout(finishWithBest, 2600);
+    const sampleTimer = window.setTimeout(finishWithBest, 2400);
     const hardTimeout = window.setTimeout(() => {
       window.clearTimeout(sampleTimer);
       finishWithBest();
@@ -99,7 +101,6 @@ function captureFreshHighAccuracyGps(timeoutMs = 12000): Promise<GpsSample> {
         if (!best || sample.accuracy < best.accuracy) {
           best = sample;
         }
-        // If we get an ultra-precise reading <= 20m quickly, complete promptly
         if (sample.accuracy <= 20) {
           window.clearTimeout(sampleTimer);
           window.clearTimeout(hardTimeout);
@@ -120,19 +121,19 @@ function captureFreshHighAccuracyGps(timeoutMs = 12000): Promise<GpsSample> {
         if (geoErr.code === geoErr.PERMISSION_DENIED) {
           reject(
             new Error(
-              'Location permission was denied. Enable location access in your browser settings and try again.'
+              'Location permission was denied. Allow location access in your browser settings and retry.'
             )
           );
         } else if (geoErr.code === geoErr.POSITION_UNAVAILABLE) {
           reject(
             new Error(
-              'Your device location is currently unavailable. Retry in an area with better GPS reception.'
+              'Your device location is currently unavailable. Move to an open spot and retry.'
             )
           );
         } else {
           reject(
             new Error(
-              'Location request timed out. Move near a window or outdoors and retry.'
+              'Location check timed out. Move near a window or outdoors and retry.'
             )
           );
         }
@@ -158,45 +159,166 @@ export function StudentCheckInModal({
   const [phaseLabel, setPhaseLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [lastAccuracyMeters, setLastAccuracyMeters] = useState<number | null>(
-    null
-  );
+
+  const [liveGps, setLiveGps] = useState<GpsSample | null>(null);
+  const [locatingLive, setLocatingLive] = useState(false);
+  const [liveGeoWarning, setLiveGeoWarning] = useState<string | null>(null);
 
   const [codeInput, setCodeInput] = useState('');
+  const watchRef = useRef<number | null>(null);
+
+  const stopLiveWatch = useCallback(() => {
+    if (
+      watchRef.current !== null &&
+      typeof navigator !== 'undefined' &&
+      navigator.geolocation
+    ) {
+      navigator.geolocation.clearWatch(watchRef.current);
+      watchRef.current = null;
+    }
+  }, []);
+
+  const isOnline = Boolean(
+    classItem &&
+      (classItem.attendanceType === 'online' ||
+        classItem.deliveryMode === 'virtual')
+  );
+  const hasCoordinates = Boolean(
+    classItem &&
+      typeof classItem.latitude === 'number' &&
+      typeof classItem.longitude === 'number'
+  );
+  const geolocationSupported =
+    typeof navigator !== 'undefined' && 'geolocation' in navigator;
+
+  // Continuously watch live GPS distance line while modal is open for physical classes
+  useEffect(() => {
+    if (
+      !open ||
+      !classItem ||
+      isOnline ||
+      !hasCoordinates ||
+      successMsg ||
+      !geolocationSupported
+    ) {
+      stopLiveWatch();
+      return;
+    }
+
+    watchRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        setLocatingLive(false);
+        setLiveGeoWarning(null);
+        setLiveGps({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          timestamp: Date.now(),
+        });
+      },
+      (err) => {
+        setLocatingLive(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLiveGeoWarning(
+            'Enable browser location permission so your live distance to the circle appears.'
+          );
+        } else {
+          setLiveGeoWarning(
+            'Searching for a clear GPS signal. Move near a window or outdoors if needed.'
+          );
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 10000,
+      }
+    );
+
+    return () => {
+      stopLiveWatch();
+    };
+  }, [
+    open,
+    classItem,
+    isOnline,
+    hasCoordinates,
+    successMsg,
+    geolocationSupported,
+    stopLiveWatch,
+  ]);
 
   if (!classItem) return null;
 
-  const isOnline =
-    classItem.attendanceType === 'online' ||
-    classItem.deliveryMode === 'virtual';
+  const isLocatingLive =
+    locatingLive ||
+    (open &&
+      !isOnline &&
+      hasCoordinates &&
+      !successMsg &&
+      geolocationSupported &&
+      !liveGps &&
+      !liveGeoWarning);
+  const activeGeoWarning =
+    liveGeoWarning ||
+    (!geolocationSupported && !isOnline
+      ? 'Location services are unavailable in this browser.'
+      : null);
+
   const windowInfo = getAttendanceWindowState(classItem, trustedNowMs);
   const permittedRadius =
     classItem.attendanceRadiusMeters || DEFAULT_ATTENDANCE_RADIUS_METERS;
-  const hasCoordinates =
-    typeof classItem.latitude === 'number' &&
-    typeof classItem.longitude === 'number';
+
+  const liveDistanceMeters =
+    hasCoordinates && liveGps
+      ? Math.round(
+          calculateDistanceMeters(
+            classItem.latitude!,
+            classItem.longitude!,
+            liveGps.latitude,
+            liveGps.longitude
+          )
+        )
+      : null;
+  const isInsideCircle =
+    liveDistanceMeters !== null && liveDistanceMeters <= permittedRadius;
 
   const resetAndClose = () => {
     if (submitting) return;
+    stopLiveWatch();
     setErrorMsg(null);
     setSuccessMsg(null);
     setPhaseLabel('');
-    setLastAccuracyMeters(null);
+    setLiveGps(null);
+    setLiveGeoWarning(null);
     setCodeInput('');
     onClose();
+  };
+
+  const handleRefreshLiveGps = async () => {
+    setLocatingLive(true);
+    setLiveGeoWarning(null);
+    setErrorMsg(null);
+    try {
+      const sample = await captureFreshHighAccuracyGps(8000);
+      setLiveGps(sample);
+    } catch (err) {
+      setLiveGeoWarning(getReadableAuthError(err));
+    } finally {
+      setLocatingLive(false);
+    }
   };
 
   const handlePhysicalMarkAttendance = async () => {
     if (submitting) return;
     setErrorMsg(null);
     setSuccessMsg(null);
-    setLastAccuracyMeters(null);
 
     if (windowInfo.state !== 'open') {
       setErrorMsg(
         windowInfo.state === 'before_open'
-          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT.`
-          : 'The attendance window for this class is closed.'
+          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime}.`
+          : 'The attendance window for this class has closed.'
       );
       return;
     }
@@ -209,19 +331,24 @@ export function StudentCheckInModal({
     }
 
     setSubmitting(true);
-    setPhaseLabel('Requesting fresh high-accuracy GPS location...');
+    setPhaseLabel('Confirming live GPS distance...');
     try {
-      const gps = await captureFreshHighAccuracyGps();
-      setLastAccuracyMeters(Math.round(gps.accuracy));
+      const gpsAge = liveGps ? Date.now() - liveGps.timestamp : Infinity;
+      const gps =
+        liveGps && gpsAge <= 5000 && liveGps.accuracy <= 25
+          ? liveGps
+          : await captureFreshHighAccuracyGps();
+
+      setLiveGps(gps);
 
       if (gps.accuracy > MAX_STUDENT_GPS_ACCURACY_METERS) {
         setErrorMsg(
-          `Your current GPS accuracy is ±${Math.round(gps.accuracy)}m, which is not precise enough. Move to an area with better GPS reception and try again.`
+          `Your current GPS spread is ±${Math.round(gps.accuracy)} m, which is too wide to verify accurately. Move outdoors or near an open area and retry.`
         );
         return;
       }
 
-      setPhaseLabel('Verifying classroom distance...');
+      setPhaseLabel('Recording your attendance...');
       const res = await submitPhysicalAttendance({
         classId: classItem.id,
         latitude: gps.latitude,
@@ -230,7 +357,7 @@ export function StudentCheckInModal({
         sampledAtMs: gps.timestamp,
       });
 
-      const confirmation = `Attendance recorded as Present (${res.distanceMeters}m from classroom, limit ${res.permittedRadiusMeters}m).`;
+      const confirmation = `Present recorded (${res.distanceMeters} m from center pin, within ${res.permittedRadiusMeters} m zone).`;
       setSuccessMsg(confirmation);
       showToast({
         tone: 'success',
@@ -254,8 +381,8 @@ export function StudentCheckInModal({
     if (windowInfo.state !== 'open') {
       setErrorMsg(
         windowInfo.state === 'before_open'
-          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT.`
-          : 'The attendance window for this class is closed.'
+          ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime}.`
+          : 'The attendance window for this class has closed.'
       );
       return;
     }
@@ -263,20 +390,20 @@ export function StudentCheckInModal({
     const normalized = normalizeOnlineCode(codeInput);
     if (!isValidOnlineCodeFormat(normalized)) {
       setErrorMsg(
-        'Enter the exact 12-character alphanumeric code shared in your WhatsApp group.'
+        'Enter the exact 12-character alphanumeric code shared by your instructor.'
       );
       return;
     }
 
     setSubmitting(true);
-    setPhaseLabel('Verifying 12-character attendance code...');
+    setPhaseLabel('Verifying attendance code...');
     try {
       await submitOnlineAttendance({
         classId: classItem.id,
         code: normalized,
       });
       const confirmation =
-        'Your attendance has been recorded as Present for this online class.';
+        'Your attendance has been recorded as Present for this online session.';
       setSuccessMsg(confirmation);
       showToast({
         tone: 'success',
@@ -296,19 +423,15 @@ export function StudentCheckInModal({
       open={open}
       onClose={resetAndClose}
       title={isOnline ? 'Mark Online Attendance' : 'Mark Physical Attendance'}
-      description={`${classItem.title} · ${formatLagosDateDisplay(classItem.scheduledDate)} · ${classItem.attendanceOpensAt || classItem.startTime}–${classItem.attendanceClosesAt || classItem.endTime} WAT`}
-      size="sm"
+      description={`${classItem.title} · ${formatLagosDateDisplay(classItem.scheduledDate)} · ${classItem.attendanceOpensAt || classItem.startTime}–${classItem.attendanceClosesAt || classItem.endTime}`}
+      size={isOnline ? 'sm' : 'md'}
       footer={
         successMsg ? (
           <Button variant="primary" onClick={resetAndClose}>
             Done
           </Button>
         ) : (
-          <Button
-            variant="outline"
-            onClick={resetAndClose}
-            disabled={submitting}
-          >
+          <Button variant="outline" onClick={resetAndClose} disabled={submitting}>
             Close
           </Button>
         )
@@ -316,8 +439,8 @@ export function StudentCheckInModal({
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs">
-          <span className="text-[#475569]">
-            {isOnline ? 'Online Verification' : 'Physical Classroom'}
+          <span className="font-medium text-[#475569]">
+            {isOnline ? 'Online Session Verification' : 'In-Person Classroom Check-In'}
           </span>
           <StatusBadge
             label={
@@ -338,14 +461,14 @@ export function StudentCheckInModal({
         </div>
 
         {successMsg ? (
-          <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-xs text-green-900">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
             <div className="flex items-start gap-2.5">
               <CheckCircle2
                 className="mt-0.5 h-4 w-4 shrink-0 text-[#16A34A]"
                 aria-hidden="true"
               />
               <div>
-                <p className="font-semibold">Present Recorded</p>
+                <p className="font-bold">Present Recorded</p>
                 <p className="mt-1 leading-relaxed">{successMsg}</p>
               </div>
             </div>
@@ -353,7 +476,7 @@ export function StudentCheckInModal({
         ) : submitting ? (
           <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] py-8 px-4 text-center">
             <WebdevMarkLoader size="md" />
-            <p className="text-xs font-medium text-[#102A43]">{phaseLabel}</p>
+            <p className="text-xs font-semibold text-[#102A43]">{phaseLabel}</p>
           </div>
         ) : isOnline ? (
           <form onSubmit={handleOnlineCodeSubmit} className="space-y-4">
@@ -362,12 +485,12 @@ export function StudentCheckInModal({
             <div>
               <label
                 htmlFor="student-online-attendance-code"
-                className="block text-sm font-medium text-[#172033]"
+                className="block text-sm font-semibold text-[#172033]"
               >
                 12-Character Attendance Code
               </label>
               <p className="mt-0.5 text-xs text-[#64748B]">
-                Enter the code shared by your instructor on WhatsApp.
+                Enter the code shared by your instructor during the session.
               </p>
               <div className="relative mt-2">
                 <KeyRound
@@ -405,34 +528,97 @@ export function StudentCheckInModal({
             </Button>
           </form>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3.5">
             {errorMsg ? <AlertBanner tone="error" message={errorMsg} /> : null}
+            {activeGeoWarning ? (
+              <AlertBanner tone="warning" message={activeGeoWarning} />
+            ) : null}
 
-            <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 text-xs space-y-1.5">
-              <p className="flex items-center gap-1.5 font-semibold text-[#102A43]">
-                <MapPin
-                  className="h-4 w-4 shrink-0 text-[#2563EB]"
-                  aria-hidden="true"
-                />
-                <span>
-                  {classItem.location ||
-                    classItem.locationOrLink ||
-                    'Physical Classroom'}
+            <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 text-xs space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 font-bold text-[#102A43]">
+                  <MapPin
+                    className="h-4 w-4 shrink-0 text-[#2563EB]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {classItem.location ||
+                      classItem.locationOrLink ||
+                      'Physical Classroom'}
+                  </span>
+                </p>
+                <span className="font-mono text-[11px] font-semibold text-[#1D4ED8] tabular-nums">
+                  {permittedRadius} m circle
                 </span>
-              </p>
+              </div>
               {classItem.locationAddress ? (
                 <p className="text-[#64748B]">{classItem.locationAddress}</p>
               ) : null}
-              <p className="text-[#475569] tabular-nums">
-                Permitted distance:{' '}
-                <span className="font-semibold text-[#102A43]">
-                  {permittedRadius} metres
-                </span>
-                {lastAccuracyMeters !== null
-                  ? ` · Last GPS accuracy: ±${lastAccuracyMeters}m`
-                  : ''}
-              </p>
             </div>
+
+            {hasCoordinates ? (
+              <div className="overflow-hidden rounded-xl border border-[#CBD5E1]">
+                <InteractiveRadiusMap
+                  latitude={classItem.latitude!}
+                  longitude={classItem.longitude!}
+                  radiusMeters={permittedRadius}
+                  secondaryPoint={
+                    liveGps
+                      ? {
+                          latitude: liveGps.latitude,
+                          longitude: liveGps.longitude,
+                          accuracyMeters: liveGps.accuracy,
+                          label: 'Your live spot',
+                        }
+                      : null
+                  }
+                  showRadiusLine
+                  heightClassName="h-48 sm:h-56"
+                />
+              </div>
+            ) : null}
+
+            {hasCoordinates ? (
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  liveDistanceMeters === null
+                    ? 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
+                    : isInsideCircle
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                      : 'border-amber-200 bg-amber-50 text-amber-950'
+                }`}
+              >
+                <div className="min-w-0">
+                  {liveDistanceMeters !== null ? (
+                    <p className="font-semibold tabular-nums">
+                      {isInsideCircle
+                        ? `Inside check-in zone (${liveDistanceMeters} m from center · GPS ±${Math.round(liveGps!.accuracy)} m)`
+                        : `${liveDistanceMeters} m away — move ${liveDistanceMeters - permittedRadius} m closer into the blue circle`}
+                    </p>
+                  ) : (
+                    <p className="font-medium">
+                      {isLocatingLive
+                        ? 'Measuring your live GPS distance...'
+                        : 'Tap Refresh GPS to check your live distance to the circle.'}
+                    </p>
+                  )}
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleRefreshLiveGps()}
+                  disabled={isLocatingLive}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isLocatingLive ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh GPS</span>
+                </Button>
+              </div>
+            ) : null}
 
             <Button
               type="button"
@@ -443,12 +629,12 @@ export function StudentCheckInModal({
               {errorMsg ? (
                 <>
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  <span>Retry Location Verification</span>
+                  <span>Retry Location &amp; Mark Attendance</span>
                 </>
               ) : (
                 <>
                   <Navigation className="h-4 w-4" aria-hidden="true" />
-                  <span>Verify Location & Mark Attendance</span>
+                  <span>Mark Attendance Now</span>
                 </>
               )}
             </Button>

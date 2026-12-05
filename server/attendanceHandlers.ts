@@ -982,7 +982,7 @@ export async function finalizeClosedClassAbsences(): Promise<{
       return { finalizedClasses: 0, absentRecordsCreated: 0 };
     }
 
-    const { db, rtdb } = admin;
+    const { db, rtdb, messaging } = admin;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
@@ -1063,6 +1063,7 @@ export async function finalizeClosedClassAbsences(): Promise<{
 
         const isOnline =
           cls.attendanceType === 'online' || cls.deliveryMode === 'virtual';
+        const newlyAbsentUids: string[] = [];
 
         for (const student of missingEligible) {
           const recordId = buildAttendanceRecordId(classId, student.uid);
@@ -1088,6 +1089,7 @@ export async function finalizeClosedClassAbsences(): Promise<{
           });
           if (created) {
             absentRecordsCreated += 1;
+            newlyAbsentUids.push(student.uid);
           }
         }
 
@@ -1100,6 +1102,24 @@ export async function finalizeClosedClassAbsences(): Promise<{
           },
           { merge: true }
         );
+
+        if (newlyAbsentUids.length > 0) {
+          await deliverNotificationsToUsers({
+            db,
+            rtdb,
+            messaging,
+            recipientUids: newlyAbsentUids,
+            title: `Marked Absent: ${cls.title || 'WEBDEV Session'}`,
+            body: `The attendance window for ${cls.scheduledDate || 'this class'} closed without a recorded check-in.`,
+            category: 'attendance',
+            eventType: 'attendance_auto_absent',
+            actionRoute: '/student/attendance',
+            classId,
+            dedupeKey: `att_absent_${classId}_${cls.scheduledDate || 'session'}`,
+            essential: true,
+            now: nowIso,
+          });
+        }
 
         if (missingEligible.length > 0) {
           await db.collection('auditLogs').doc().set({

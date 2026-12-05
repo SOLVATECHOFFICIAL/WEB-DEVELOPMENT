@@ -601,22 +601,16 @@ export function TeacherClassesSection({
           row.attendanceType === 'online' || row.deliveryMode === 'virtual';
         return (
           <div className="min-w-[190px]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setDetailsClass(row)}
-                className="text-left font-medium text-[#172033] hover:text-[#2563EB] hover:underline cursor-pointer"
-              >
-                {row.title}
-              </button>
-              {row.subName ? (
-                <span className="inline-flex items-center rounded border border-[#DBEAFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#1D4ED8]">
-                  {row.subName}
-                </span>
-              ) : null}
-            </div>
+            <button
+              type="button"
+              onClick={() => setDetailsClass(row)}
+              className="text-left font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
+            >
+              {row.title}
+            </button>
             <p className="mt-0.5 text-xs text-[#64748B]">
-              {isOnline ? 'Online (WhatsApp)' : 'Physical'}
+              {row.subName ? `${row.subName} · ` : ''}
+              {isOnline ? 'Online' : 'Physical'}
               {!isOnline && row.location ? ` · ${row.location}` : ''}
               {!isOnline && row.attendanceRadiusMeters
                 ? ` · ${row.attendanceRadiusMeters} m`
@@ -1127,19 +1121,19 @@ export function TeacherClassesSection({
         >
           {formError ? <AlertBanner tone="error" message={formError} /> : null}
 
-          {/* 1. Name of Class */}
+          {/* 1. Class Name */}
           <FormInput
-            label="Name of Class"
+            label="Class Name"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Responsive CSS & Tailwind Layout"
             required
           />
 
-          {/* 2. Sub Name (Real Class, Tutorial, Revision, etc.) */}
+          {/* 2. Session Type (Sub-name: Real Class, Tutorial, Revision, etc.) */}
           <div className="space-y-1.5">
             <FormInput
-              label="Sub Name (Class Type / Session Label)"
+              label="Session Type"
               value={subName}
               onChange={(e) => setSubName(e.target.value)}
               placeholder="e.g. Real Class, Tutorial, Revision"

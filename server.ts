@@ -2,8 +2,8 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { finalizeClosedClassAbsences } from './server/attendanceHandlers.js';
 import { createApiApp } from './server/createApiApp.js';
+import { runBackgroundClassMaintenance } from './server/reminderService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,10 +31,10 @@ async function startServer() {
     console.log(`WEBDEV server listening on http://${HOST}:${PORT}`);
   });
 
-  // Trusted background processor for automatic Absent generation & live session state
-  void finalizeClosedClassAbsences().catch(() => undefined);
+  // Background processor for timed class reminders (30m/15m/5m), attendance window alerts, and auto-absent finalization
+  void runBackgroundClassMaintenance(true).catch(() => undefined);
   setInterval(() => {
-    void finalizeClosedClassAbsences().catch(() => undefined);
+    void runBackgroundClassMaintenance(true).catch(() => undefined);
   }, 30_000);
 }
 

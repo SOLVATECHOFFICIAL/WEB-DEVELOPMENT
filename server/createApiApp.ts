@@ -64,6 +64,7 @@ import {
   handleGetTeacherReport,
   handleLogReportExportAudit,
 } from './reportHandlers.js';
+import { runBackgroundClassMaintenance } from './reminderService.js';
 
 function extractBearerToken(headerValue: string | undefined): string | null {
   if (!headerValue || !headerValue.startsWith('Bearer ')) {
@@ -184,6 +185,7 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/time', (_req, res) => {
+    void runBackgroundClassMaintenance(false).catch(() => undefined);
     const serverTimeMs = Date.now();
     const lagos = getLagosNow(serverTimeMs);
     res.status(200).json({
@@ -192,6 +194,33 @@ export function createApiApp(): express.Express {
       lagosDate: lagos.date,
       lagosTime: lagos.time,
     });
+  });
+
+  app.all('/api/cron/notifications', async (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
+
+    const configuredSecret = process.env.CRON_SECRET?.trim();
+    if (configuredSecret) {
+      const provided = extractBearerToken(req.headers.authorization);
+      if (provided !== configuredSecret) {
+        res.status(401).json({ error: 'Unauthorized cron invocation.' });
+        return;
+      }
+    }
+
+    try {
+      const summary = await runBackgroundClassMaintenance(true);
+      res.status(200).json({
+        ok: true,
+        ranAt: new Date().toISOString(),
+        ...summary,
+      });
+    } catch (error) {
+      sendRouteError(res, error);
+    }
   });
 
   app.get('/api/diagnostics', async (_req, res) => {
@@ -601,6 +630,7 @@ export function createApiApp(): express.Express {
 
     try {
       const result = await handleSyncAttendanceEndpoint(idToken);
+      void runBackgroundClassMaintenance(false).catch(() => undefined);
       res.status(200).json(result);
     } catch (error) {
       sendRouteError(res, error);

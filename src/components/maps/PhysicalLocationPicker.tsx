@@ -5,10 +5,14 @@ import {
   LocateFixed,
   MapPin,
   RefreshCw,
+  Search,
 } from 'lucide-react';
 import { DEFAULT_ATTENDANCE_RADIUS_METERS } from '../../../shared/classSchedule';
 import { AlertBanner, Button, Modal, StatusBadge, WebdevMarkLoader } from '../ui';
-import { InteractiveRadiusMap } from './InteractiveRadiusMap';
+import {
+  InteractiveRadiusMap,
+  type MapSecondaryPoint,
+} from './InteractiveRadiusMap';
 
 export interface ConfirmedClassroomCoordinates {
   latitude: number;
@@ -32,23 +36,74 @@ interface PhysicalLocationPickerProps {
   description?: string;
 }
 
+interface PlaceSearchResult {
+  placeId: string;
+  displayName: string;
+  latitude: number;
+  longitude: number;
+}
+
 const SAMPLE_DURATION_MS = 4000;
 const HIGH_PRECISION_THRESHOLD_METERS = 25;
 const SUFFICIENT_ACCURACY_METERS = 50;
-// Fallback map center (Nigeria) when no saved pin or GPS fix exists yet
 const FALLBACK_LAT = 9.0765;
 const FALLBACK_LNG = 7.3986;
+
+function parseCoordinatesOrMapsUrl(
+  rawInput: string
+): { latitude: number; longitude: number } | null {
+  const input = rawInput.trim();
+  if (!input) return null;
+
+  // Match @lat,lng (Google Maps share URL), q=lat,lng, query=lat,lng, or !3dlat!4dlng
+  const urlPatterns = [
+    /@(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/,
+    /[?&](?:q|query|ll|center)=(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)/i,
+    /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
+  ];
+  for (const pattern of urlPatterns) {
+    const match = input.match(pattern);
+    if (match) {
+      const lat = Number(match[1]);
+      const lng = Number(match[2]);
+      if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        return { latitude: lat, longitude: lng };
+      }
+    }
+  }
+
+  // Direct "lat, lng" or "lat lng"
+  const pairMatch = input.match(
+    /^(-?\d{1,2}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)$/
+  );
+  if (pairMatch) {
+    const lat = Number(pairMatch[1]);
+    const lng = Number(pairMatch[2]);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lng >= -180 &&
+      lng <= 180
+    ) {
+      return { latitude: lat, longitude: lng };
+    }
+  }
+
+  return null;
+}
 
 function mapGeolocationError(error: GeolocationPositionError): string {
   switch (error.code) {
     case error.PERMISSION_DENIED:
-      return 'Location permission was denied. Enable GPS/location access in browser settings or drag the map pin manually.';
+      return 'Location permission was blocked. Allow location access in your browser settings, search for your venue above, or drag the map pin manually.';
     case error.POSITION_UNAVAILABLE:
-      return 'Your device could not determine a GPS position right now. Move near a window or tap the map to set your pin.';
+      return 'Your device could not determine a GPS fix here. Search your venue or move near a window and retry.';
     case error.TIMEOUT:
-      return 'GPS sampling timed out. Tap "Use My Current GPS" to retry, or drag the pin directly onto your spot.';
+      return 'GPS measurement timed out. Tap "Measure My GPS" again, search your venue, or place the pin manually.';
     default:
-      return 'Unable to read device GPS right now. You can still place the pin directly on the map.';
+      return 'Unable to measure device GPS right now. You can search a venue or tap the map directly.';
   }
 }
 
@@ -56,8 +111,8 @@ export function PhysicalLocationPicker({
   savedCoordinates,
   radiusMeters = DEFAULT_ATTENDANCE_RADIUS_METERS,
   onConfirmLocation,
-  title = 'Classroom GPS Pin & Radius',
-  description = 'Set the exact standing spot where students must enter within the permitted radius circle.',
+  title = 'Classroom Location Pin & Radius',
+  description = 'Set the exact center spot where students must enter within the permitted radius circle.',
 }: PhysicalLocationPickerProps) {
   const hasSavedCoords =
     typeof savedCoordinates?.latitude === 'number' &&
@@ -81,8 +136,16 @@ export function PhysicalLocationPicker({
   const [draftAccuracy, setDraftAccuracy] = useState<number | undefined>(
     savedCoordinates?.accuracyMeters
   );
+  const [measuredGpsPoint, setMeasuredGpsPoint] =
+    useState<MapSecondaryPoint | null>(null);
   const [sampleCount, setSampleCount] = useState<number>(0);
   const [manualAdjusted, setManualAdjusted] = useState<boolean>(false);
+
+  // Venue search or pasted coordinates / Maps link
+  const [searchInput, setSearchInput] = useState('');
+  const [searchingPlace, setSearchingPlace] = useState(false);
+  const [searchResults, setSearchResults] = useState<PlaceSearchResult[]>([]);
+  const [searchMessage, setSearchMessage] = useState<string | null>(null);
 
   const watchIdRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -111,11 +174,12 @@ export function PhysicalLocationPicker({
 
   const startLocationPinning = useCallback(() => {
     setGeoError(null);
+    setSearchMessage(null);
     setSampleCount(0);
 
     if (typeof window === 'undefined' || !('geolocation' in navigator)) {
       setGeoError(
-        'Location services are not available in this browser. Tap or drag the map pin manually to mark your spot.'
+        'Location services are not available in this browser. Search your venue or tap the map manually.'
       );
       return;
     }
@@ -151,12 +215,11 @@ export function PhysicalLocationPicker({
         setGeoError(
           lastGeoError
             ? mapGeolocationError(lastGeoError)
-            : 'No GPS readings received within 4 seconds. Move toward an open area or tap the map pin directly.'
+            : 'No GPS readings received within 4 seconds. Move near a window, search your venue above, or tap the map directly.'
         );
         return;
       }
 
-      // Filter high-precision fixes when available, otherwise pick the sharpest single fix
       const highPrecision = readings.filter(
         (r) => r.accuracy <= HIGH_PRECISION_THRESHOLD_METERS
       );
@@ -166,7 +229,6 @@ export function PhysicalLocationPicker({
       let chosenAccuracy: number;
 
       if (highPrecision.length >= 2) {
-        // Inverse-variance weighted centroid of top accurate GPS fixes
         let weightSum = 0;
         let latSum = 0;
         let lngSum = 0;
@@ -195,6 +257,12 @@ export function PhysicalLocationPicker({
       setDraftLng(chosenLng);
       setDraftHasPin(true);
       setDraftAccuracy(chosenAccuracy);
+      setMeasuredGpsPoint({
+        latitude: chosenLat,
+        longitude: chosenLng,
+        accuracyMeters: chosenAccuracy,
+        label: 'Your GPS position',
+      });
       setSampleCount(readings.length);
       setManualAdjusted(false);
     };
@@ -228,10 +296,83 @@ export function PhysicalLocationPicker({
     timerRef.current = window.setTimeout(finalizeSampling, SAMPLE_DURATION_MS);
   }, [cleanupWatchers]);
 
+  const handlePlaceOrCoordinateLookup = async () => {
+    const query = searchInput.trim();
+    if (!query) return;
+    setSearchMessage(null);
+    setSearchResults([]);
+
+    // Fast path: direct coordinates or Google Maps share URL
+    const parsedCoords = parseCoordinatesOrMapsUrl(query);
+    if (parsedCoords) {
+      setDraftLat(parsedCoords.latitude);
+      setDraftLng(parsedCoords.longitude);
+      setDraftHasPin(true);
+      setManualAdjusted(true);
+      setSearchMessage(
+        `Jumped to ${parsedCoords.latitude.toFixed(6)}, ${parsedCoords.longitude.toFixed(6)}. Fine-tune in Satellite view if needed.`
+      );
+      return;
+    }
+
+    setSearchingPlace(true);
+    try {
+      const response = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(
+          query
+        )}`
+      );
+      if (!response.ok) {
+        throw new Error('Address lookup service is temporarily unavailable.');
+      }
+      const rows = (await response.json()) as Array<{
+        place_id?: number;
+        display_name?: string;
+        lat?: string;
+        lon?: string;
+      }>;
+
+      const normalized: PlaceSearchResult[] = rows
+        .map((row, idx) => ({
+          placeId: String(row.place_id ?? idx),
+          displayName: row.display_name || 'Selected location',
+          latitude: Number(row.lat),
+          longitude: Number(row.lon),
+        }))
+        .filter(
+          (item) =>
+            Number.isFinite(item.latitude) && Number.isFinite(item.longitude)
+        );
+
+      if (normalized.length === 0) {
+        setSearchMessage(
+          'No matching campus or address found. Try pasting exact coordinates (e.g. 6.5179, 3.3892) or a Google Maps link.'
+        );
+      } else if (normalized.length === 1) {
+        setDraftLat(normalized[0].latitude);
+        setDraftLng(normalized[0].longitude);
+        setDraftHasPin(true);
+        setManualAdjusted(true);
+        setSearchMessage(`Centered on ${normalized[0].displayName}`);
+      } else {
+        setSearchResults(normalized);
+      }
+    } catch {
+      setSearchMessage(
+        'Could not search right now. Paste exact coordinates or drag the map pin onto your building.'
+      );
+    } finally {
+      setSearchingPlace(false);
+    }
+  };
+
   const openPickerModal = () => {
     setGeoError(null);
+    setSearchMessage(null);
+    setSearchResults([]);
     setManualAdjusted(false);
     setSampleCount(0);
+    setMeasuredGpsPoint(null);
 
     if (hasSavedCoords) {
       setDraftLat(savedCoordinates!.latitude!);
@@ -245,7 +386,6 @@ export function PhysicalLocationPicker({
       setDraftHasPin(false);
       setDraftAccuracy(undefined);
       setModalOpen(true);
-      // Immediately start sampling GPS so the pin locks onto where the teacher stands
       window.setTimeout(() => {
         startLocationPinning();
       }, 120);
@@ -278,13 +418,20 @@ export function PhysicalLocationPicker({
     typeof draftAccuracy === 'number' &&
     draftAccuracy > SUFFICIENT_ACCURACY_METERS;
 
+  // Only show secondary measured point line when the teacher manually moved the pin away from their GPS spot
+  const showOffsetLine =
+    manualAdjusted &&
+    measuredGpsPoint !== null &&
+    (Math.abs(measuredGpsPoint.latitude - draftLat) > 1e-6 ||
+      Math.abs(measuredGpsPoint.longitude - draftLng) > 1e-6);
+
   return (
     <div className="space-y-2.5">
       <div className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <MapPin className="h-4 w-4 shrink-0 text-[#2563EB]" aria-hidden="true" />
-            <p className="text-sm font-semibold text-[#102A43]">{title}</p>
+            <p className="text-sm font-bold text-[#102A43]">{title}</p>
             <StatusBadge
               label={hasSavedCoords ? 'Pinned' : 'Not Pinned'}
               tone={hasSavedCoords ? 'success' : 'warning'}
@@ -312,7 +459,7 @@ export function PhysicalLocationPicker({
       {justConfirmed ? (
         <AlertBanner
           tone="success"
-          message={`Exact center pin & ${radiusMeters} m radius confirmed. Save this form to apply it.`}
+          message={`Center point and ${radiusMeters} m attendance circle confirmed. Save to apply.`}
         />
       ) : null}
 
@@ -320,21 +467,17 @@ export function PhysicalLocationPicker({
         open={modalOpen}
         onClose={closePickerModal}
         title="Pin Exact Classroom Location"
-        description={`Your pin is the exact center point. Students must be inside the ${radiusMeters} m blue circle around it to submit attendance.`}
+        description={`Students must enter inside the ${radiusMeters} m blue circle around your pin to mark attendance.`}
         size="lg"
         footer={
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+            <span className="font-mono text-[11px] font-medium text-[#64748B] tabular-nums">
               {draftHasPin
                 ? `${draftLat.toFixed(6)}, ${draftLng.toFixed(6)} (${radiusMeters} m radius)`
-                : 'Capture GPS or tap the map to place pin'}
+                : 'Measure GPS, search a venue, or tap the map'}
             </span>
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={closePickerModal}
-              >
+              <Button type="button" variant="outline" onClick={closePickerModal}>
                 Cancel
               </Button>
               <Button
@@ -351,15 +494,80 @@ export function PhysicalLocationPicker({
         }
       >
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2.5">
+          {/* Search campus/address OR paste Google Maps link / coordinates */}
+          <div className="space-y-1.5">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative flex-1">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handlePlaceOrCoordinateLookup();
+                    }
+                  }}
+                  placeholder="Search campus/building or paste Google Maps link or coordinates..."
+                  className="block w-full min-h-[40px] rounded-lg border border-[#E2E8F0] bg-white pl-9 pr-3 py-2 text-xs text-[#172033] placeholder:text-[#64748B]/80 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20"
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void handlePlaceOrCoordinateLookup()}
+                loading={searchingPlace}
+                className="shrink-0"
+              >
+                Find on Map
+              </Button>
+            </div>
+
+            {searchResults.length > 0 ? (
+              <div className="max-h-32 overflow-y-auto rounded-lg border border-[#CBD5E1] bg-white divide-y divide-[#E2E8F0]">
+                {searchResults.map((place) => (
+                  <button
+                    key={place.placeId}
+                    type="button"
+                    onClick={() => {
+                      setDraftLat(place.latitude);
+                      setDraftLng(place.longitude);
+                      setDraftHasPin(true);
+                      setManualAdjusted(true);
+                      setSearchResults([]);
+                      setSearchMessage(`Centered on ${place.displayName}`);
+                    }}
+                    className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-[#172033] hover:bg-[#EFF6FF] cursor-pointer"
+                  >
+                    <MapPin
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB]"
+                      aria-hidden="true"
+                    />
+                    <span className="line-clamp-2">{place.displayName}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {searchMessage ? (
+              <p className="text-[11px] font-medium text-[#1D4ED8]">{searchMessage}</p>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#1E3A8A]">
               <LocateFixed className="h-4 w-4 shrink-0 text-[#2563EB]" aria-hidden="true" />
               <span>
                 {manualAdjusted
-                  ? 'Manual pin placed — drag or tap map to adjust exact spot.'
+                  ? 'Pin placed — drag or tap map to adjust exact spot.'
                   : sampleCount > 0
-                    ? `GPS locked from ${sampleCount} reading${sampleCount === 1 ? '' : 's'}. Drag pin if needed.`
-                    : 'Tap "Use My Current GPS" or click/drag directly on the map.'}
+                    ? `Measured from ${sampleCount} GPS reading${sampleCount === 1 ? '' : 's'}.`
+                    : 'Tap "Measure My GPS" or click/drag the pin directly.'}
               </span>
             </div>
 
@@ -381,24 +589,24 @@ export function PhysicalLocationPicker({
                   className={`h-3.5 w-3.5 ${sampling ? 'animate-spin' : ''}`}
                   aria-hidden="true"
                 />
-                <span>{sampling ? 'Measuring...' : 'Use My Current GPS'}</span>
+                <span>{sampling ? 'Measuring...' : 'Measure My GPS'}</span>
               </Button>
             </div>
           </div>
 
           {sampling ? (
             <div
-              className="flex items-center gap-3 rounded-xl border border-[#DBEAFE] bg-white px-4 py-3"
+              className="flex items-center gap-3 rounded-xl border border-[#DBEAFE] bg-white px-4 py-2.5"
               role="status"
               aria-live="polite"
             >
               <WebdevMarkLoader size="sm" progress={samplingProgress} />
               <div className="text-xs">
                 <p className="font-semibold text-[#102A43]">
-                  Sampling high-accuracy GPS position...
+                  Measuring real GPS coordinates...
                 </p>
                 <p className="text-[#64748B]">
-                  Hold steady for ~4 seconds to center the {radiusMeters} m circle accurately.
+                  Hold steady to center your {radiusMeters} m circle cleanly.
                 </p>
               </div>
             </div>
@@ -409,7 +617,7 @@ export function PhysicalLocationPicker({
           {accuracyInsufficient ? (
             <AlertBanner
               tone="warning"
-              message={`GPS accuracy is ±${Math.round(draftAccuracy!)} m (above ${SUFFICIENT_ACCURACY_METERS} m). Switch to Satellite view and drag the center pin onto your exact building/room if needed.`}
+              message={`GPS spread is ±${Math.round(draftAccuracy!)} m. Switch to Satellite and drag the blue pin directly onto your room or courtyard spot.`}
             />
           ) : null}
 
@@ -419,6 +627,8 @@ export function PhysicalLocationPicker({
               longitude={draftLng}
               radiusMeters={radiusMeters}
               accuracyMeters={manualAdjusted ? undefined : draftAccuracy}
+              secondaryPoint={showOffsetLine ? measuredGpsPoint : null}
+              showRadiusLine
               interactive
               onChangeLocation={(lat, lng) => {
                 setDraftLat(lat);
@@ -426,12 +636,12 @@ export function PhysicalLocationPicker({
                 setDraftHasPin(true);
                 setManualAdjusted(true);
               }}
-              heightClassName="h-64 sm:h-72"
+              heightClassName="h-52 sm:h-60"
             />
           </div>
 
           <p className="text-[11px] leading-relaxed text-[#64748B]">
-            Tip: Switch to <strong>Satellite</strong> in the top-right corner of the map to see rooftops and courtyards, then tap or drag the blue pin onto your exact spot.
+            Switch to <strong>Satellite</strong> in the top-right corner of the map to clearly see buildings and walkways, then drag the pin to the exact door or spot.
           </p>
         </div>
       </Modal>

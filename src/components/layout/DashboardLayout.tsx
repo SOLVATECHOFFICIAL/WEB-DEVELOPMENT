@@ -249,7 +249,7 @@ export function DashboardLayout({
                 <span aria-hidden="true">/</span>
                 <span className="truncate">{sectionLabel}</span>
               </div>
-              <h1 className="font-display text-sm font-semibold text-[#172033] truncate sm:text-lg">
+              <h1 className="font-display text-sm font-bold text-[#102A43] truncate sm:text-lg">
                 {pageTitle}
               </h1>
             </div>
