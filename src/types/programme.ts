@@ -255,6 +255,10 @@ export interface ApplicationSettings {
   id: string;
   programmeName: string;
   registrationOpen: boolean;
+  maintenanceMode?: boolean;
+  maintenanceUpdatedAt?: string;
+  maintenanceUpdatedByUid?: string;
+  maintenanceUpdatedByEmail?: string;
   teacherSignupEnabled?: boolean;
   teacherSeatsFull?: boolean;
   defaultAttendanceType?: 'physical' | 'online';

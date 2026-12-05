@@ -16,6 +16,7 @@ import {
 } from '../components/ui';
 import { useAuth } from '../context/authContext';
 import { useToast } from '../context/toastContext';
+import { useMaintenanceMode } from '../hooks/useMaintenanceMode';
 import { useRegistrationStatus } from '../hooks/useRegistrationStatus';
 import {
   cancelTeacherSignupFlow,
@@ -41,7 +42,9 @@ export function LoginPage() {
     loadingProgress,
     firebaseConfigured,
     authError,
+    signOutUser,
   } = useAuth();
+  const { maintenanceMode } = useMaintenanceMode();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
 
@@ -104,15 +107,20 @@ export function LoginPage() {
   }
 
   if (!submitting && !teacherModalOpen && user && role) {
-    const target =
-      role === 'TEACHER_ADMIN'
-        ? requestedPath && requestedPath.startsWith('/teacher')
+    if (role === 'TEACHER_ADMIN') {
+      const target =
+        requestedPath && requestedPath.startsWith('/teacher')
           ? requestedPath
-          : '/teacher'
-        : requestedPath && requestedPath.startsWith('/student')
+          : '/teacher';
+      return <Navigate to={target} replace />;
+    }
+    if (!maintenanceMode) {
+      const target =
+        requestedPath && requestedPath.startsWith('/student')
           ? requestedPath
           : '/student';
-    return <Navigate to={target} replace />;
+      return <Navigate to={target} replace />;
+    }
   }
 
   const handleUnifiedLogin = async (event: FormEvent<HTMLFormElement>) => {
@@ -135,6 +143,13 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       const accountState = await loginWithEmailPassword(email, password);
+      if (maintenanceMode && accountState.role !== 'TEACHER_ADMIN') {
+        await signOutUser();
+        setFeedback(
+          'Maintenance mode is currently active. Only Teacher Admins can sign in right now.'
+        );
+        return;
+      }
       if (accountState.role === 'TEACHER_ADMIN') {
         const target =
           requestedPath && requestedPath.startsWith('/teacher')
@@ -223,7 +238,30 @@ export function LoginPage() {
         <FirebaseConfigNotice compact />
 
         <Card padding="lg">
-          {shouldShowClosedNotice ? (
+          {maintenanceMode ? (
+            <div className="mb-5 space-y-3">
+              <AlertBanner
+                tone="warning"
+                title="Maintenance Mode Active"
+                message="The site is temporarily down while maintenance is underway. Only authorized Teacher Admins can sign in right now."
+              />
+              {user && role !== 'TEACHER_ADMIN' ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
+                  <span className="truncate">
+                    Signed in as {user.email || 'student'}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void signOutUser()}
+                  >
+                    Sign Out
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : shouldShowClosedNotice ? (
             <div className="mb-5">
               <AlertBanner
                 tone="warning"
@@ -301,40 +339,44 @@ export function LoginPage() {
             </Button>
           </form>
 
-          <div className="mt-6 space-y-3 border-t border-[#E2E8F0] pt-5 text-center text-xs text-[#64748B]">
-            <div>
-              <span>New student? </span>
-              {!regStatusLoading && registrationOpen ? (
-                <Link
-                  to="/register"
-                  className="font-medium text-[#2563EB] hover:underline"
-                >
-                  Create an account
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setShowClosedNoticeFromClick(true)}
-                  className="font-medium text-[#2563EB] hover:underline cursor-pointer"
-                >
-                  Create an account
-                </button>
-              )}
-            </div>
+          {!maintenanceMode || teacherSignupVisible ? (
+            <div className="mt-6 space-y-3 border-t border-[#E2E8F0] pt-5 text-center text-xs text-[#64748B]">
+              {!maintenanceMode ? (
+                <div>
+                  <span>New student? </span>
+                  {!regStatusLoading && registrationOpen ? (
+                    <Link
+                      to="/register"
+                      className="font-medium text-[#2563EB] hover:underline"
+                    >
+                      Create an account
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowClosedNoticeFromClick(true)}
+                      className="font-medium text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      Create an account
+                    </button>
+                  )}
+                </div>
+              ) : null}
 
-            {teacherSignupVisible ? (
-              <div className="pt-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setTeacherModalOpen(true)}
-                >
-                  Teacher
-                </Button>
-              </div>
-            ) : null}
-          </div>
+              {teacherSignupVisible ? (
+                <div className="pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setTeacherModalOpen(true)}
+                  >
+                    Teacher
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </Card>
       </section>
 

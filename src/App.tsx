@@ -8,10 +8,13 @@ import {
   useNavigate,
 } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { useAuth } from './context/authContext';
 import { ToastProvider } from './components/ui/Toast';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
+import { MaintenanceScreen } from './components/common/MaintenanceScreen';
 import { InAppAppPrompt } from './components/pwa/InAppAppPrompt';
 import { AppLoadingScreen } from './components/ui/Loading';
+import { useMaintenanceMode } from './hooks/useMaintenanceMode';
 import { LandingPage } from './pages/LandingPage';
 import { subscribeServiceWorkerNavigation } from './services/pushNotificationService';
 
@@ -79,16 +82,39 @@ function NotificationNavigationBridge() {
   return null;
 }
 
-export function App() {
+function AppContent() {
+  const { pathname } = useLocation();
+  const { user, role, loading: authLoading } = useAuth();
+  const { loading: maintenanceLoading, maintenanceMode } = useMaintenanceMode();
+
+  if (maintenanceLoading) {
+    return <AppLoadingScreen message="Loading site..." />;
+  }
+
+  const isSignInPath = pathname === '/login' || pathname === '/teacher/login';
+  const isTeacherPath =
+    pathname === '/teacher' || pathname.startsWith('/teacher/');
+
+  if (maintenanceMode) {
+    if (!isSignInPath) {
+      if (isTeacherPath) {
+        if (authLoading) {
+          return <AppLoadingScreen message="Checking administrator access..." />;
+        }
+        if (!user || role !== 'TEACHER_ADMIN') {
+          return <MaintenanceScreen />;
+        }
+      } else {
+        return <MaintenanceScreen />;
+      }
+    }
+  }
+
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <BrowserRouter>
-          <ScrollManager />
-          <NotificationNavigationBridge />
-          <InAppAppPrompt />
-          <Suspense fallback={<AppLoadingScreen message="Loading page..." />}>
-            <Routes>
+    <>
+      {!maintenanceMode ? <InAppAppPrompt /> : null}
+      <Suspense fallback={<AppLoadingScreen message="Loading page..." />}>
+        <Routes>
               {/* Public Routes */}
               <Route path="/" element={<LandingPage />} />
               <Route path="/about" element={<AboutPage />} />
@@ -226,6 +252,18 @@ export function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <ScrollManager />
+          <NotificationNavigationBridge />
+          <AppContent />
         </BrowserRouter>
       </AuthProvider>
     </ToastProvider>

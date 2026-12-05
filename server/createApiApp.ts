@@ -13,9 +13,12 @@ import {
 import { getConfiguredTeacherEmails, verifyTeacherFromIdToken } from './teacherAuth.js';
 import {
   HttpRouteError,
+  assertSiteNotInMaintenance,
+  handleGetMaintenanceStatus,
   handleGetRegistrationStatus,
   handleSubmitRegistration,
   handleTeacherDecision,
+  handleUpdateMaintenanceSetting,
   handleUpdateRegistrationSetting,
   type SubmitRegistrationPayload,
   type TeacherDecisionAction,
@@ -323,6 +326,15 @@ export function createApiApp(): express.Express {
     });
   });
 
+  app.get('/api/maintenance/status', async (_req, res) => {
+    try {
+      const status = await handleGetMaintenanceStatus();
+      res.status(200).json(status);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
   app.get('/api/registration/status', async (_req, res) => {
     try {
       const status = await handleGetRegistrationStatus();
@@ -384,6 +396,35 @@ export function createApiApp(): express.Express {
       const result = await handleUpdateRegistrationSetting(
         idToken,
         Boolean(registrationOpen)
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/teacher/maintenance-setting', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    const { maintenanceMode } = (req.body ?? {}) as {
+      maintenanceMode?: unknown;
+    };
+    if (typeof maintenanceMode !== 'boolean') {
+      res.status(400).json({
+        error: 'maintenanceMode must be a boolean.',
+        code: 'VALIDATION_ERROR',
+      });
+      return;
+    }
+
+    try {
+      const result = await handleUpdateMaintenanceSetting(
+        idToken,
+        maintenanceMode
       );
       res.status(200).json(result);
     } catch (error) {
@@ -503,6 +544,7 @@ export function createApiApp(): express.Express {
     }
 
     try {
+      await assertSiteNotInMaintenance();
       const result = await handleUpdateStudentPersonalProfile(
         idToken,
         (req.body ?? {}) as UpdateStudentProfilePayload
@@ -593,6 +635,7 @@ export function createApiApp(): express.Express {
     }
 
     try {
+      await assertSiteNotInMaintenance();
       const result = await handleStudentPhysicalAttendance(
         idToken,
         (req.body ?? {}) as PhysicalAttendancePayload
@@ -611,6 +654,7 @@ export function createApiApp(): express.Express {
     }
 
     try {
+      await assertSiteNotInMaintenance();
       const result = await handleStudentOnlineAttendance(
         idToken,
         (req.body ?? {}) as OnlineAttendancePayload
@@ -753,6 +797,7 @@ export function createApiApp(): express.Express {
     }
 
     try {
+      await assertSiteNotInMaintenance();
       const result = await handleGetStudentReport(
         idToken,
         (req.body ?? {}) as Record<string, unknown>

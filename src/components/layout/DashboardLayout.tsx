@@ -14,12 +14,14 @@ import {
   Settings,
   User,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../brand/BrandLogo';
 import { SeoHead } from '../seo/SeoHead';
 import { STUDENT_NAV_ITEMS, TEACHER_NAV_ITEMS } from '../../constants/programme';
 import { useAuth } from '../../context/authContext';
+import { useMaintenanceMode } from '../../hooks/useMaintenanceMode';
 import type { UserRole } from '../../types/programme';
 import { Button } from '../ui/Button';
 import { WebdevMarkLoader } from '../ui/Loading';
@@ -73,6 +75,7 @@ export function DashboardLayout({
   const accountMenuRef = useRef<HTMLDivElement>(null);
 
   const { user, signOutUser } = useAuth();
+  const { maintenanceMode } = useMaintenanceMode();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -379,6 +382,31 @@ export function DashboardLayout({
             key={location.pathname}
             className="animate-webdev-page mx-auto w-full max-w-6xl space-y-6"
           >
+            {role === 'TEACHER_ADMIN' && maintenanceMode ? (
+              <div
+                role="status"
+                className="flex flex-col gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex items-start gap-2.5">
+                  <Wrench
+                    className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
+                    aria-hidden="true"
+                  />
+                  <p className="leading-relaxed">
+                    <span className="font-semibold">Maintenance Mode is ON.</span>{' '}
+                    Public and student pages are shut down showing the maintenance sheet. Only Sign In and the Teacher portal are open.
+                  </p>
+                </div>
+                {location.pathname !== '/teacher/settings' ? (
+                  <Link
+                    to="/teacher/settings"
+                    className="inline-flex shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    Turn Off in Settings
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
             {children}
           </div>
         </main>

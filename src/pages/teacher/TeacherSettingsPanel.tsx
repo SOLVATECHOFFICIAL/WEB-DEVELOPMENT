@@ -3,9 +3,11 @@ import {
   Lock,
   LockOpen,
   MapPin,
+  Power,
   ShieldCheck,
   Trash2,
   UserPlus,
+  Wrench,
 } from 'lucide-react';
 import {
   ALLOWED_ATTENDANCE_RADII,
@@ -27,6 +29,7 @@ import {
 } from '../../components/ui';
 import { PROGRAMME_BRAND } from '../../constants/programme';
 import { useToast } from '../../context/toastContext';
+import { useMaintenanceMode } from '../../hooks/useMaintenanceMode';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import {
   fetchTeacherAdmins,
@@ -38,6 +41,7 @@ import {
 } from '../../services/authService';
 import {
   fetchRegistrationStatus,
+  updateMaintenanceSetting,
   updateRegistrationSetting,
 } from '../../services/registrationService';
 import { updateProgrammePreferences } from '../../services/teacherService';
@@ -67,6 +71,18 @@ export function TeacherSettingsPanel({
 
   const [confirmRegOpen, setConfirmRegOpen] = useState(false);
   const [updatingReg, setUpdatingReg] = useState(false);
+
+  const {
+    maintenanceMode: liveMaintenanceMode,
+    updatedByEmail: liveMaintenanceUpdatedByEmail,
+  } = useMaintenanceMode();
+  const maintenanceMode = sharedSettings
+    ? sharedSettings.maintenanceMode === true
+    : liveMaintenanceMode;
+  const maintenanceUpdatedByEmail =
+    sharedSettings?.maintenanceUpdatedByEmail || liveMaintenanceUpdatedByEmail;
+  const [confirmMaintenanceOpen, setConfirmMaintenanceOpen] = useState(false);
+  const [updatingMaintenance, setUpdatingMaintenance] = useState(false);
 
   const [confirmTeacherOpen, setConfirmTeacherOpen] = useState(false);
   const [updatingTeacher, setUpdatingTeacher] = useState(false);
@@ -235,6 +251,30 @@ export function TeacherSettingsPanel({
     }
   };
 
+  const handleConfirmMaintenanceToggle = async () => {
+    const nextValue = !maintenanceMode;
+    setUpdatingMaintenance(true);
+    setError(null);
+    try {
+      const updated = await updateMaintenanceSetting(nextValue);
+      setConfirmMaintenanceOpen(false);
+      showToast({
+        tone: updated.maintenanceMode ? 'warning' : 'success',
+        title: updated.maintenanceMode
+          ? 'Maintenance Mode turned ON'
+          : 'Maintenance Mode turned OFF',
+        description: updated.maintenanceMode
+          ? 'All public and student pages are shut down with the maintenance notice.'
+          : 'The entire site is live again for students and visitors.',
+      });
+    } catch (err) {
+      setError(getReadableAuthError(err));
+      setConfirmMaintenanceOpen(false);
+    } finally {
+      setUpdatingMaintenance(false);
+    }
+  };
+
   const handleConfirmTeacherSignupToggle = async () => {
     const nextValue = !teacherSignupEnabled;
     setUpdatingTeacher(true);
@@ -326,6 +366,57 @@ export function TeacherSettingsPanel({
   return (
     <div className="space-y-6">
       {error ? <AlertBanner tone="error" message={error} /> : null}
+
+      <SectionCard
+        title="Site Maintenance Mode"
+        description="Shut down the public and student site across all browsers while instructors fix something."
+        action={
+          <StatusBadge
+            label={maintenanceMode ? 'Maintenance ON' : 'Site Live (OFF)'}
+            tone={maintenanceMode ? 'warning' : 'success'}
+          />
+        }
+      >
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1 text-sm text-[#64748B]">
+            <p className="font-medium text-[#172033]">
+              {maintenanceMode
+                ? 'Maintenance Mode is ON across the board.'
+                : 'Maintenance Mode is OFF (Site is live).'}
+            </p>
+            <p className="text-xs leading-relaxed">
+              {maintenanceMode
+                ? 'Every visitor and student sees a blank page with the maintenance notice. Only the Sign In page and Teacher Admin portal stay open so any authorized teacher can turn it back OFF.'
+                : 'Turn Maintenance Mode ON to take the site down with a small maintenance notice while keeping Sign In available for teachers.'}
+            </p>
+            {maintenanceUpdatedByEmail ? (
+              <p className="text-[11px] text-[#64748B]">
+                Last updated by {maintenanceUpdatedByEmail}
+              </p>
+            ) : null}
+          </div>
+
+          <Button
+            type="button"
+            variant={maintenanceMode ? 'success' : 'danger'}
+            onClick={() => setConfirmMaintenanceOpen(true)}
+            loading={updatingMaintenance}
+            className="shrink-0"
+          >
+            {maintenanceMode ? (
+              <>
+                <Power className="h-4 w-4" aria-hidden="true" />
+                <span>Turn Maintenance Mode OFF</span>
+              </>
+            ) : (
+              <>
+                <Wrench className="h-4 w-4" aria-hidden="true" />
+                <span>Turn Maintenance Mode ON</span>
+              </>
+            )}
+          </Button>
+        </div>
+      </SectionCard>
 
       <SectionCard
         title="Allow Teacher Sign-up"
@@ -736,6 +827,31 @@ export function TeacherSettingsPanel({
           registrationOpen ? 'Close Registration' : 'Open Registration'
         }
         loading={updatingReg}
+      />
+
+      <ConfirmDialog
+        open={confirmMaintenanceOpen}
+        onClose={() => {
+          if (!updatingMaintenance) setConfirmMaintenanceOpen(false);
+        }}
+        onConfirm={() => void handleConfirmMaintenanceToggle()}
+        tone={maintenanceMode ? 'primary' : 'danger'}
+        title={
+          maintenanceMode
+            ? 'Turn Maintenance Mode OFF?'
+            : 'Turn Maintenance Mode ON?'
+        }
+        message={
+          maintenanceMode
+            ? 'This will immediately reopen the entire website for students and public visitors across all devices.'
+            : 'This will immediately shut down all public and student pages and show a small maintenance notice. Only the Sign In page and Teacher portal will remain open so any teacher can turn it back OFF.'
+        }
+        confirmLabel={
+          maintenanceMode
+            ? 'Turn Maintenance Mode OFF'
+            : 'Turn Maintenance Mode ON'
+        }
+        loading={updatingMaintenance}
       />
 
       <ConfirmDialog

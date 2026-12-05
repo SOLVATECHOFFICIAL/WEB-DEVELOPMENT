@@ -87,6 +87,72 @@ export async function handleGetRegistrationStatus(): Promise<{
   return { registrationOpen: true, adminConfigured: false };
 }
 
+export async function handleGetMaintenanceStatus(): Promise<{
+  maintenanceMode: boolean;
+  updatedAt?: string;
+  adminConfigured: boolean;
+}> {
+  const admin = getAdminServices();
+  if (admin) {
+    const snap = await admin.db
+      .collection('applicationSettings')
+      .doc('programme')
+      .get();
+    const data = snap.exists ? snap.data() : undefined;
+    return {
+      maintenanceMode: data?.maintenanceMode === true,
+      updatedAt:
+        typeof data?.maintenanceUpdatedAt === 'string'
+          ? data.maintenanceUpdatedAt
+          : undefined,
+      adminConfigured: true,
+    };
+  }
+
+  const projectId = getResolvedServerProjectId();
+  if (projectId) {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/(default)/documents/applicationSettings/programme`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          fields?: {
+            maintenanceMode?: { booleanValue?: boolean };
+            maintenanceUpdatedAt?: { stringValue?: string };
+          };
+        };
+        return {
+          maintenanceMode: data.fields?.maintenanceMode?.booleanValue === true,
+          updatedAt: data.fields?.maintenanceUpdatedAt?.stringValue,
+          adminConfigured: false,
+        };
+      }
+    } catch {
+      // Fallback when document does not yet exist
+    }
+  }
+
+  return { maintenanceMode: false, adminConfigured: false };
+}
+
+export async function assertSiteNotInMaintenance(): Promise<void> {
+  const admin = getAdminServices();
+  if (!admin) return;
+  const snap = await admin.db
+    .collection('applicationSettings')
+    .doc('programme')
+    .get();
+  if (snap.exists && snap.data()?.maintenanceMode === true) {
+    throw new HttpRouteError(
+      503,
+      'SITE_MAINTENANCE',
+      'The site is currently down for maintenance while instructors fix something. Please try again shortly.'
+    );
+  }
+}
+
 export interface SubmitRegistrationPayload {
   firstName: string;
   middleName?: string;
@@ -179,6 +245,13 @@ export async function handleSubmitRegistration(
   await db.runTransaction(async (tx) => {
     const settingsRef = db.collection('applicationSettings').doc('programme');
     const settingsSnap = await tx.get(settingsRef);
+    if (settingsSnap.exists && settingsSnap.data()?.maintenanceMode === true) {
+      throw new HttpRouteError(
+        503,
+        'SITE_MAINTENANCE',
+        'The site is currently down for maintenance. Please try again later.'
+      );
+    }
     if (settingsSnap.exists && settingsSnap.data()?.registrationOpen === false) {
       throw new HttpRouteError(
         403,
@@ -672,5 +745,67 @@ export async function handleUpdateRegistrationSetting(
   return {
     registrationOpen: Boolean(registrationOpen),
     updatedAt: now,
+  };
+}
+
+export async function handleUpdateMaintenanceSetting(
+  idToken: string,
+  maintenanceMode: boolean
+): Promise<{
+  maintenanceMode: boolean;
+  updatedAt: string;
+  updatedByEmail: string;
+}> {
+  const teacher = await verifyTeacherFromIdToken(idToken);
+  if (!teacher.authorized || teacher.role !== 'TEACHER_ADMIN') {
+    throw new HttpRouteError(
+      403,
+      'UNAUTHORIZED_TEACHER',
+      'Only authorized Teacher Admins can turn maintenance mode on or off.'
+    );
+  }
+
+  const { db } = requireAdmin();
+  const now = new Date().toISOString();
+  const nextValue = Boolean(maintenanceMode);
+
+  await db.runTransaction(async (tx) => {
+    const settingsRef = db.collection('applicationSettings').doc('programme');
+    const currentSnap = await tx.get(settingsRef);
+    const previousState = currentSnap.exists
+      ? currentSnap.data()?.maintenanceMode === true
+      : false;
+
+    tx.set(
+      settingsRef,
+      {
+        id: 'programme',
+        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+        maintenanceMode: nextValue,
+        maintenanceUpdatedAt: now,
+        maintenanceUpdatedByUid: teacher.uid,
+        maintenanceUpdatedByEmail: teacher.email,
+        updatedAt: now,
+        updatedByUid: teacher.uid,
+      },
+      { merge: true }
+    );
+
+    const auditRef = db.collection('auditLogs').doc();
+    tx.set(auditRef, {
+      id: auditRef.id,
+      action: nextValue ? 'MAINTENANCE_MODE_ENABLED' : 'MAINTENANCE_MODE_DISABLED',
+      actorUid: teacher.uid,
+      actorEmail: teacher.email,
+      previousState,
+      newState: nextValue,
+      timestamp: now,
+    });
+  });
+
+  return {
+    maintenanceMode: nextValue,
+    updatedAt: now,
+    updatedByEmail: teacher.email,
   };
 }

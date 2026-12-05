@@ -187,6 +187,161 @@ export function subscribeToRegistrationStatus(
   };
 }
 
+export interface MaintenanceStatusSnapshot {
+  maintenanceMode: boolean;
+  updatedAt?: string;
+  updatedByEmail?: string;
+  resolved: boolean;
+}
+
+export async function fetchMaintenanceStatus(): Promise<{
+  maintenanceMode: boolean;
+  updatedAt?: string;
+  updatedByEmail?: string;
+  adminConfigured: boolean;
+}> {
+  let apiSucceeded = false;
+  let apiResult: {
+    maintenanceMode: boolean;
+    updatedAt?: string;
+    updatedByEmail?: string;
+    adminConfigured: boolean;
+  } | null = null;
+
+  try {
+    const response = await fetch('/api/maintenance/status');
+    const parsed = await parseApiResponse<{
+      maintenanceMode: boolean;
+      updatedAt?: string;
+      updatedByEmail?: string;
+      adminConfigured: boolean;
+    }>(response);
+    if (parsed.ok && parsed.data) {
+      apiSucceeded = true;
+      apiResult = parsed.data;
+    }
+  } catch {
+    // Non-fatal fallback to Firestore read below
+  }
+
+  if (db) {
+    try {
+      const settingsSnap = await getDoc(
+        doc(db, 'applicationSettings', 'programme')
+      );
+      if (settingsSnap.exists()) {
+        const data = settingsSnap.data();
+        return {
+          maintenanceMode: data?.maintenanceMode === true,
+          updatedAt:
+            typeof data?.maintenanceUpdatedAt === 'string'
+              ? data.maintenanceUpdatedAt
+              : apiResult?.updatedAt,
+          updatedByEmail:
+            typeof data?.maintenanceUpdatedByEmail === 'string'
+              ? data.maintenanceUpdatedByEmail
+              : apiResult?.updatedByEmail,
+          adminConfigured: apiResult?.adminConfigured ?? false,
+        };
+      }
+      return apiResult ?? { maintenanceMode: false, adminConfigured: false };
+    } catch {
+      // Fall back to API result if rules/network blocked direct read
+    }
+  }
+
+  if (apiSucceeded && apiResult) {
+    return apiResult;
+  }
+
+  return { maintenanceMode: false, adminConfigured: false };
+}
+
+export function subscribeToMaintenanceStatus(
+  onUpdate: (status: MaintenanceStatusSnapshot) => void
+): Unsubscribe {
+  let active = true;
+  let firestoreKnown = false;
+  let firestoreBlocked = false;
+  let firestoreMode = false;
+  let firestoreUpdatedAt: string | undefined;
+  let firestoreUpdatedByEmail: string | undefined;
+
+  let apiKnown = false;
+  let apiMode = false;
+  let apiUpdatedAt: string | undefined;
+  let apiUpdatedByEmail: string | undefined;
+
+  const emit = () => {
+    if (!active) return;
+    if (!firestoreKnown && !apiKnown) return;
+    if (firestoreKnown && !firestoreBlocked) {
+      onUpdate({
+        maintenanceMode: firestoreMode,
+        updatedAt: firestoreUpdatedAt,
+        updatedByEmail: firestoreUpdatedByEmail,
+        resolved: true,
+      });
+      return;
+    }
+    onUpdate({
+      maintenanceMode: apiKnown ? apiMode : false,
+      updatedAt: apiUpdatedAt,
+      updatedByEmail: apiUpdatedByEmail,
+      resolved: true,
+    });
+  };
+
+  void fetchMaintenanceStatus()
+    .then((status) => {
+      apiKnown = true;
+      apiMode = status.maintenanceMode;
+      apiUpdatedAt = status.updatedAt;
+      apiUpdatedByEmail = status.updatedByEmail;
+      emit();
+    })
+    .catch(() => {
+      apiKnown = true;
+      apiMode = false;
+      emit();
+    });
+
+  if (!db) {
+    return () => {
+      active = false;
+    };
+  }
+
+  const unsub = onSnapshot(
+    doc(db, 'applicationSettings', 'programme'),
+    (snapshot) => {
+      firestoreKnown = true;
+      firestoreBlocked = false;
+      const data = snapshot.exists() ? snapshot.data() : undefined;
+      firestoreMode = data?.maintenanceMode === true;
+      firestoreUpdatedAt =
+        typeof data?.maintenanceUpdatedAt === 'string'
+          ? data.maintenanceUpdatedAt
+          : undefined;
+      firestoreUpdatedByEmail =
+        typeof data?.maintenanceUpdatedByEmail === 'string'
+          ? data.maintenanceUpdatedByEmail
+          : undefined;
+      emit();
+    },
+    () => {
+      firestoreKnown = true;
+      firestoreBlocked = true;
+      emit();
+    }
+  );
+
+  return () => {
+    active = false;
+    unsub();
+  };
+}
+
 export async function submitStudentRegistration(
   input: StudentRegistrationInput
 ): Promise<{ uid: string; accountStatus: string }> {
@@ -755,5 +910,92 @@ export async function updateRegistrationSetting(
   throw new AuthDomainError(
     parsed.code || 'setting-update-failed',
     parsed.error || 'Failed to update registration availability setting.'
+  );
+}
+
+export async function updateMaintenanceSetting(
+  maintenanceMode: boolean
+): Promise<{
+  maintenanceMode: boolean;
+  updatedAt: string;
+  updatedByEmail?: string;
+}> {
+  if (!auth?.currentUser) {
+    throw new AuthDomainError(
+      'not-authenticated',
+      'Sign in as an authorized Teacher Admin first.'
+    );
+  }
+
+  const idToken = await auth.currentUser.getIdToken(true);
+  let parsed: {
+    ok: boolean;
+    data?: {
+      maintenanceMode: boolean;
+      updatedAt: string;
+      updatedByEmail?: string;
+    } | null;
+    code?: string;
+    error?: string;
+  };
+
+  try {
+    const response = await fetch('/api/teacher/maintenance-setting', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ maintenanceMode: Boolean(maintenanceMode) }),
+    });
+
+    parsed = await parseApiResponse<{
+      maintenanceMode: boolean;
+      updatedAt: string;
+      updatedByEmail?: string;
+    }>(response);
+  } catch {
+    parsed = {
+      ok: false,
+      code: 'API_UNAVAILABLE',
+      error: 'Maintenance setting endpoint unavailable.',
+    };
+  }
+
+  if (parsed.ok && parsed.data) {
+    return parsed.data;
+  }
+
+  if (
+    (parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+      parsed.code === 'API_UNAVAILABLE') &&
+    db
+  ) {
+    const now = new Date().toISOString();
+    const actorEmail = auth.currentUser.email?.trim().toLowerCase() || '';
+    await setDoc(
+      doc(db, 'applicationSettings', 'programme'),
+      {
+        id: 'programme',
+        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+        maintenanceMode: Boolean(maintenanceMode),
+        maintenanceUpdatedAt: now,
+        maintenanceUpdatedByUid: auth.currentUser.uid,
+        ...(actorEmail ? { maintenanceUpdatedByEmail: actorEmail } : {}),
+        updatedAt: now,
+        updatedByUid: auth.currentUser.uid,
+      },
+      { merge: true }
+    );
+    return {
+      maintenanceMode: Boolean(maintenanceMode),
+      updatedAt: now,
+      ...(actorEmail ? { updatedByEmail: actorEmail } : {}),
+    };
+  }
+
+  throw new AuthDomainError(
+    parsed.code || 'maintenance-setting-update-failed',
+    parsed.error || 'Failed to update maintenance mode.'
   );
 }
