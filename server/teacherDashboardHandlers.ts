@@ -2,21 +2,15 @@ import {
   ALLOWED_ATTENDANCE_RADII,
   DEFAULT_ATTENDANCE_RADIUS_METERS,
   PROGRAMME_TIMEZONE,
-  sanitizeSafeHttpUrl,
-  suggestAttendanceWindow,
+  isValidWhatsAppLink,
   validateClassSchedule,
 } from '../shared/classSchedule.js';
-import type { Database } from 'firebase-admin/database';
-import type { Firestore } from 'firebase-admin/firestore';
-import type { Messaging } from 'firebase-admin/messaging';
+import { syncLiveAttendanceRtdb } from './attendanceHandlers.js';
 import {
   getAdminConfigurationMessage,
   getAdminServices,
 } from './firebaseAdmin.js';
-import {
-  deliverNotificationsToApprovedStudents,
-  deliverNotificationsToUsers,
-} from './notificationService.js';
+import { deliverNotificationsToApprovedStudents, deliverNotificationsToUsers } from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
@@ -32,11 +26,6 @@ function requireAdmin() {
   return admin;
 }
 
-function sanitizeText(value: unknown, maxLength = 500): string {
-  if (typeof value !== 'string') return '';
-  return value.trim().slice(0, maxLength);
-}
-
 async function requireVerifiedTeacher(idToken: string) {
   const teacher = await verifyTeacherFromIdToken(idToken);
   if (!teacher.authorized || teacher.role !== 'TEACHER_ADMIN') {
@@ -49,8 +38,31 @@ async function requireVerifiedTeacher(idToken: string) {
   return teacher;
 }
 
+function sanitizeText(value: unknown, maxLength = 500): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, maxLength);
+}
+
+function isValidDocId(value: string): boolean {
+  return Boolean(value) && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+}
+
+function normalizeRadius(value: unknown): number {
+  const parsed = Number(value);
+  if (
+    Number.isFinite(parsed) &&
+    (ALLOWED_ATTENDANCE_RADII as readonly number[]).includes(parsed)
+  ) {
+    return parsed;
+  }
+  if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 500) {
+    return Math.round(parsed);
+  }
+  return DEFAULT_ATTENDANCE_RADIUS_METERS;
+}
+
 // =============================================================================
-// 1. Authorized Student Account Deletion (Backend Auth + Firestore + Audit Log)
+// 1. Delete Student Account
 // =============================================================================
 export async function handleDeleteStudentAccount(
   idToken: string,
@@ -62,236 +74,106 @@ export async function handleDeleteStudentAccount(
   const studentUid = sanitizeText(payload.studentUid, 128);
   const reason = sanitizeText(payload.reason, 400);
 
-  if (!studentUid) {
-    throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Missing student UID.');
+  if (!isValidDocId(studentUid)) {
+    throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Invalid student UID.');
   }
-
   if (reason.length < 3) {
     throw new HttpRouteError(
       400,
       'REASON_REQUIRED',
-      'Provide a clear administrative reason before deleting an account.'
+      'Provide a clear administrative reason before removing a student account.'
     );
   }
 
-  if (studentUid === teacher.uid) {
+  const studentRef = db.collection('studentProfiles').doc(studentUid);
+  const studentSnap = await studentRef.get();
+  if (!studentSnap.exists) {
+    throw new HttpRouteError(
+      404,
+      'STUDENT_NOT_FOUND',
+      'Student profile record was not found.'
+    );
+  }
+
+  const userSnap = await db.collection('users').doc(studentUid).get();
+  if (userSnap.exists && userSnap.data()?.role === 'TEACHER_ADMIN') {
     throw new HttpRouteError(
       400,
       'INVALID_TARGET',
-      'You cannot delete your own Teacher Admin account.'
+      'Teacher accounts cannot be deleted through student management.'
     );
   }
 
+  const studentData = studentSnap.data()!;
   const now = new Date().toISOString();
 
-  const targetMeta = await db.runTransaction(async (tx) => {
-    const teacherProfileRef = db.collection('teacherProfiles').doc(studentUid);
-    const userRef = db.collection('users').doc(studentUid);
-    const studentRef = db.collection('studentProfiles').doc(studentUid);
-    const appRef = db.collection('applications').doc(studentUid);
+  const batch = db.batch();
+  batch.delete(studentRef);
+  batch.delete(db.collection('applications').doc(studentUid));
+  batch.delete(db.collection('users').doc(studentUid));
+  batch.delete(db.collection('notificationPreferences').doc(studentUid));
 
-    const [teacherSnap, userSnap, studentSnap, appSnap] = await Promise.all([
-      tx.get(teacherProfileRef),
-      tx.get(userRef),
-      tx.get(studentRef),
-      tx.get(appRef),
-    ]);
-
-    if (teacherSnap.exists || userSnap.data()?.role === 'TEACHER_ADMIN') {
-      throw new HttpRouteError(
-        403,
-        'INVALID_TARGET',
-        'Teacher Admin accounts cannot be deleted through student management.'
-      );
-    }
-
-    if (!studentSnap.exists && !userSnap.exists && !appSnap.exists) {
-      throw new HttpRouteError(
-        404,
-        'STUDENT_NOT_FOUND',
-        'Student account record was not found.'
-      );
-    }
-
-    const studentData = studentSnap.data() ?? userSnap.data() ?? {};
-    const deletedName =
+  const auditRef = db.collection('auditLogs').doc();
+  batch.set(auditRef, {
+    id: auditRef.id,
+    action: 'STUDENT_ACCOUNT_DELETED',
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    targetStudentUid: studentUid,
+    targetEmail:
+      typeof studentData.email === 'string' ? studentData.email : undefined,
+    targetLabel:
       typeof studentData.fullName === 'string'
         ? studentData.fullName
-        : typeof studentData.displayName === 'string'
-          ? studentData.displayName
-          : 'Student';
-    const deletedEmail =
-      typeof studentData.email === 'string' ? studentData.email : '';
-    const allocatedStudentId =
-      typeof studentData.studentId === 'string' && studentData.studentId.length > 0
-        ? studentData.studentId
-        : undefined;
-    const previousStatus =
+        : undefined,
+    previousStatus:
       typeof studentData.accountStatus === 'string'
         ? studentData.accountStatus
-        : undefined;
-
-    if (studentSnap.exists) tx.delete(studentRef);
-    if (appSnap.exists) tx.delete(appRef);
-    if (userSnap.exists) tx.delete(userRef);
-
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
-      id: auditRef.id,
-      action: 'STUDENT_ACCOUNT_DELETED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetStudentUid: studentUid,
-      targetLabel: deletedName,
-      targetEmail: deletedEmail,
-      previousStatus,
-      newStatus: 'DELETED',
-      ...(allocatedStudentId ? { studentId: allocatedStudentId } : {}),
-      reason,
-      timestamp: now,
-    });
-
-    return { deletedName, deletedEmail, allocatedStudentId };
+        : undefined,
+    newStatus: 'DELETED',
+    reason,
+    timestamp: now,
   });
 
-  // Clean up personal notification/token records outside main transaction
-  try {
-    const [notificationsSnap, tokensSnap] = await Promise.all([
-      db.collection('notifications').where('userId', '==', studentUid).get(),
-      db.collection('fcmTokens').where('userId', '==', studentUid).get(),
-    ]);
-    const batch = db.batch();
-    notificationsSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-    tokensSnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
-    if (!notificationsSnap.empty || !tokensSnap.empty) {
-      await batch.commit();
-    }
-  } catch {
-    // Non-fatal cleanup
-  }
+  await batch.commit();
 
-  try {
-    await auth.deleteUser(studentUid);
-  } catch (err) {
-    const code = (err as { code?: string })?.code;
-    if (code !== 'auth/user-not-found') {
-      throw new HttpRouteError(
-        500,
-        'AUTH_DELETE_FAILED',
-        `Firestore records for ${targetMeta.deletedName} were removed, but sign-in removal failed.`
-      );
-    }
-  }
+  // Best-effort cleanup of auth user and related tokens/notifications
+  await auth.deleteUser(studentUid).catch(() => undefined);
 
-  return { studentUid, deletedAt: now };
+  return {
+    studentUid,
+    deletedAt: now,
+  };
 }
 
 // =============================================================================
-// 2. Class Management (Scheduling, Physical Location, Online Setup & Notifications)
+// 2. Teacher Class Create / Edit / Reschedule / Cancel
 // =============================================================================
-export type TeacherClassAction = 'CREATE' | 'EDIT' | 'RESCHEDULE' | 'CANCEL';
-
 export interface TeacherClassPayload {
-  action: TeacherClassAction;
-  classId?: string;
-  title?: string;
-  description?: string;
-  trackId?: string;
-  scheduledDate?: string;
-  startTime?: string;
-  endTime?: string;
-  attendanceOpensAt?: string;
-  attendanceClosesAt?: string;
-  attendanceType?: 'physical' | 'online';
-  attendanceRadiusMeters?: number;
-  location?: string;
-  locationAddress?: string;
-  latitude?: number;
-  longitude?: number;
-  locationAccuracyMeters?: number;
-  locationConfirmedAt?: string;
-  saveAsDefaultLocation?: boolean;
-  meetingPlatform?: 'whatsapp';
-  meetingLink?: string;
-  whatsappInstructions?: string;
-  reason?: string;
-  notifyParticipants?: boolean;
-}
-
-function parseOptionalCoordinate(
-  value: unknown,
-  min: number,
-  max: number
-): number | undefined {
-  if (value === null || value === undefined || value === '') return undefined;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num < min || num > max) {
-    throw new HttpRouteError(
-      400,
-      'VALIDATION_ERROR',
-      'Classroom GPS coordinates are invalid.'
-    );
-  }
-  return Number(num.toFixed(6));
-}
-
-function normalizeRadiusMeters(value: unknown): number {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return DEFAULT_ATTENDANCE_RADIUS_METERS;
-  const rounded = Math.round(num);
-  if (
-    (ALLOWED_ATTENDANCE_RADII as readonly number[]).includes(rounded) ||
-    (rounded >= 10 && rounded <= 500)
-  ) {
-    return rounded;
-  }
-  throw new HttpRouteError(
-    400,
-    'VALIDATION_ERROR',
-    'Select a valid attendance radius between 10 and 500 metres.'
-  );
-}
-
-async function queueClassNotificationsForApprovedStudents(params: {
-  db: Firestore;
-  rtdb: Database;
-  messaging: Messaging;
-  classId: string;
-  eventType:
-    | 'class_scheduled'
-    | 'class_rescheduled'
-    | 'class_cancelled'
-    | 'class_updated';
-  title: string;
-  body: string;
-  now: string;
-  dedupeVersion: string;
-}): Promise<number> {
-  const res = await deliverNotificationsToApprovedStudents({
-    db: params.db,
-    rtdb: params.rtdb,
-    messaging: params.messaging,
-    title: params.title,
-    body: params.body,
-    category: 'class',
-    eventType: params.eventType,
-    actionRoute: `/student/classes?classId=${encodeURIComponent(params.classId)}`,
-    classId: params.classId,
-    dedupeKey: `cls_${params.eventType}_${params.classId}_${params.dedupeVersion}`,
-    now: params.now,
-  });
-  return res.notificationsCreated;
-}
-
-async function pulseRealtimeScheduleState(
-  rtdb: import('firebase-admin/database').Database,
-  nowMs: number
-) {
-  try {
-    await rtdb.ref('liveState/classesUpdatedAt').set(nowMs);
-  } catch {
-    // Non-fatal if RTDB is temporarily unreachable
-  }
+  action?: unknown;
+  classId?: unknown;
+  title?: unknown;
+  description?: unknown;
+  trackId?: unknown;
+  scheduledDate?: unknown;
+  startTime?: unknown;
+  endTime?: unknown;
+  attendanceOpensAt?: unknown;
+  attendanceClosesAt?: unknown;
+  attendanceType?: unknown;
+  attendanceRadiusMeters?: unknown;
+  location?: unknown;
+  locationAddress?: unknown;
+  latitude?: unknown;
+  longitude?: unknown;
+  locationAccuracyMeters?: unknown;
+  locationConfirmedAt?: unknown;
+  saveAsDefaultLocation?: unknown;
+  meetingPlatform?: unknown;
+  meetingLink?: unknown;
+  whatsappInstructions?: unknown;
+  reason?: unknown;
+  notifyParticipants?: unknown;
 }
 
 export async function handleTeacherClassMutation(
@@ -301,29 +183,28 @@ export async function handleTeacherClassMutation(
   classId: string;
   status: string;
   updatedAt: string;
-  notificationsQueued: number;
+  notificationsQueued?: number;
 }> {
   const teacher = await requireVerifiedTeacher(idToken);
   const { db, rtdb, messaging } = requireAdmin();
 
-  const action = payload.action;
+  const action = sanitizeText(payload.action, 24).toUpperCase();
   const nowMs = Date.now();
-  const now = new Date(nowMs).toISOString();
+  const nowIso = new Date(nowMs).toISOString();
+  const notifyParticipants = payload.notifyParticipants !== false;
 
   if (action === 'CREATE') {
     const title = sanitizeText(payload.title, 160);
     const description = sanitizeText(payload.description, 1200);
-    const trackId = sanitizeText(payload.trackId, 60);
-    const scheduledDate = sanitizeText(payload.scheduledDate, 20);
-    const startTime = sanitizeText(payload.startTime, 12);
-    const endTime = sanitizeText(payload.endTime, 12);
-    const suggested = suggestAttendanceWindow(startTime, endTime);
+    const trackId = sanitizeText(payload.trackId, 64);
+    const scheduledDate = sanitizeText(payload.scheduledDate, 16);
+    const startTime = sanitizeText(payload.startTime, 10);
+    const endTime = sanitizeText(payload.endTime, 10);
     const attendanceOpensAt =
-      sanitizeText(payload.attendanceOpensAt, 12) || suggested.attendanceOpensAt;
+      sanitizeText(payload.attendanceOpensAt, 10) || startTime;
     const attendanceClosesAt =
-      sanitizeText(payload.attendanceClosesAt, 12) || suggested.attendanceClosesAt;
-    const attendanceType =
-      payload.attendanceType === 'online' ? 'online' : 'physical';
+      sanitizeText(payload.attendanceClosesAt, 10) || endTime;
+    const isOnline = payload.attendanceType === 'online';
 
     if (!title) {
       throw new HttpRouteError(
@@ -333,62 +214,51 @@ export async function handleTeacherClassMutation(
       );
     }
 
-    const scheduleError = validateClassSchedule({
+    const scheduleErr = validateClassSchedule({
       scheduledDate,
       startTime,
       endTime,
       attendanceOpensAt,
       attendanceClosesAt,
-      allowPastDate: false,
       nowMs,
     });
-    if (scheduleError) {
-      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleError);
+    if (scheduleErr) {
+      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleErr);
     }
 
-    const location = sanitizeText(payload.location, 240);
+    const radius = normalizeRadius(payload.attendanceRadiusMeters);
+    const location = sanitizeText(payload.location, 200);
     const locationAddress = sanitizeText(payload.locationAddress, 300);
-    const latitude = parseOptionalCoordinate(payload.latitude, -90, 90);
-    const longitude = parseOptionalCoordinate(payload.longitude, -180, 180);
-    const locationAccuracyMeters =
-      typeof payload.locationAccuracyMeters === 'number' &&
-      Number.isFinite(payload.locationAccuracyMeters)
-        ? Math.max(0, Math.round(payload.locationAccuracyMeters))
-        : undefined;
-    const locationConfirmedAt = sanitizeText(payload.locationConfirmedAt, 40);
-    const attendanceRadiusMeters = normalizeRadiusMeters(
-      payload.attendanceRadiusMeters
+    const meetingLink = sanitizeText(payload.meetingLink, 500);
+    const whatsappInstructions = sanitizeText(
+      payload.whatsappInstructions,
+      800
     );
 
-    const rawMeetingLink = sanitizeText(payload.meetingLink, 400);
-    const meetingLink = rawMeetingLink ? sanitizeSafeHttpUrl(rawMeetingLink) : null;
-    if (rawMeetingLink && !meetingLink) {
+    if (isOnline) {
+      if (meetingLink && !isValidWhatsAppLink(meetingLink)) {
+        throw new HttpRouteError(
+          400,
+          'VALIDATION_ERROR',
+          'Enter a valid WhatsApp group or call link.'
+        );
+      }
+    } else if (!location) {
       throw new HttpRouteError(
         400,
         'VALIDATION_ERROR',
-        'Enter a valid http:// or https:// WhatsApp joining link.'
-      );
-    }
-    const whatsappInstructions = sanitizeText(payload.whatsappInstructions, 600);
-
-    if (attendanceType === 'physical' && !location) {
-      throw new HttpRouteError(
-        400,
-        'VALIDATION_ERROR',
-        'Enter the physical classroom location name.'
+        'Classroom location name is required for physical classes.'
       );
     }
 
-    if (attendanceType === 'online' && !meetingLink) {
-      throw new HttpRouteError(
-        400,
-        'VALIDATION_ERROR',
-        'Provide a valid WhatsApp meeting or joining link for online classes.'
-      );
-    }
+    const hasCoords =
+      typeof payload.latitude === 'number' &&
+      Number.isFinite(payload.latitude) &&
+      typeof payload.longitude === 'number' &&
+      Number.isFinite(payload.longitude);
 
     const classRef = db.collection('classes').doc();
-    const record = {
+    const classRecord = {
       id: classRef.id,
       title,
       description,
@@ -401,68 +271,68 @@ export async function handleTeacherClassMutation(
       endTime,
       attendanceOpensAt,
       attendanceClosesAt,
-      attendanceType,
-      deliveryMode: attendanceType === 'online' ? 'virtual' : 'in_person',
-      ...(attendanceType === 'physical'
+      attendanceType: isOnline ? ('online' as const) : ('physical' as const),
+      deliveryMode: isOnline ? ('virtual' as const) : ('in_person' as const),
+      ...(isOnline
         ? {
-            attendanceRadiusMeters,
-            location,
-            locationAddress,
-            ...(typeof latitude === 'number' && typeof longitude === 'number'
-              ? {
-                  latitude,
-                  longitude,
-                  ...(typeof locationAccuracyMeters === 'number'
-                    ? { locationAccuracyMeters }
-                    : {}),
-                  locationConfirmedAt: locationConfirmedAt || now,
-                }
-              : {}),
-            locationOrLink: locationAddress
-              ? `${location} — ${locationAddress}`
-              : location,
+            meetingPlatform: 'whatsapp' as const,
+            meetingLink,
+            whatsappInstructions,
+            locationOrLink: meetingLink,
           }
         : {
-            meetingPlatform: 'whatsapp' as const,
-            meetingLink: meetingLink ?? '',
-            whatsappInstructions,
-            locationOrLink: meetingLink ?? '',
+            attendanceRadiusMeters: radius,
+            location,
+            locationAddress,
+            ...(hasCoords
+              ? {
+                  latitude: payload.latitude as number,
+                  longitude: payload.longitude as number,
+                  ...(typeof payload.locationAccuracyMeters === 'number'
+                    ? {
+                        locationAccuracyMeters: payload.locationAccuracyMeters,
+                      }
+                    : {}),
+                  locationConfirmedAt:
+                    sanitizeText(payload.locationConfirmedAt, 40) || nowIso,
+                }
+              : {}),
+            locationOrLink: location,
           }),
-      status: 'scheduled',
+      status: 'scheduled' as const,
       held: false,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
     const batch = db.batch();
-    batch.set(classRef, record);
+    batch.set(classRef, classRecord);
 
-    if (
-      attendanceType === 'physical' &&
-      payload.saveAsDefaultLocation !== false &&
-      location
-    ) {
-      const settingsRef = db.collection('applicationSettings').doc('programme');
+    if (!isOnline && payload.saveAsDefaultLocation !== false && location) {
       batch.set(
-        settingsRef,
+        db.collection('applicationSettings').doc('programme'),
         {
           id: 'programme',
           programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
           physicalLocationName: location,
           ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
-          defaultAttendanceRadiusMeters: attendanceRadiusMeters,
-          ...(typeof latitude === 'number' && typeof longitude === 'number'
+          defaultAttendanceRadiusMeters: radius,
+          ...(hasCoords
             ? {
-                physicalLatitude: latitude,
-                physicalLongitude: longitude,
-                ...(typeof locationAccuracyMeters === 'number'
-                  ? { physicalLocationAccuracyMeters: locationAccuracyMeters }
+                physicalLatitude: payload.latitude as number,
+                physicalLongitude: payload.longitude as number,
+                ...(typeof payload.locationAccuracyMeters === 'number'
+                  ? {
+                      physicalLocationAccuracyMeters:
+                        payload.locationAccuracyMeters,
+                    }
                   : {}),
-                physicalLocationConfirmedAt: locationConfirmedAt || now,
+                physicalLocationConfirmedAt:
+                  sanitizeText(payload.locationConfirmedAt, 40) || nowIso,
                 physicalLocationConfirmedByUid: teacher.uid,
               }
             : {}),
-          updatedAt: now,
+          updatedAt: nowIso,
           updatedByUid: teacher.uid,
         },
         { merge: true }
@@ -476,151 +346,134 @@ export async function handleTeacherClassMutation(
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: title,
-      newStatus: 'scheduled',
-      reason: `${scheduledDate} · ${startTime}–${endTime} (${attendanceType})`,
-      timestamp: now,
+      newStatus: `${scheduledDate} ${startTime}-${endTime}`,
+      timestamp: nowIso,
     });
+
     await batch.commit();
+    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
 
-    const shouldNotify = payload.notifyParticipants !== false;
-    const notificationsQueued = shouldNotify
-      ? await queueClassNotificationsForApprovedStudents({
-          db,
-          rtdb,
-          messaging,
-          classId: classRef.id,
-          eventType: 'class_scheduled',
-          title: `New Class Scheduled: ${title}`,
-          body: `${scheduledDate} · ${startTime}–${endTime} WAT (${
-            attendanceType === 'online' ? 'Online via WhatsApp' : location
-          }).`,
-          now,
-          dedupeVersion: String(nowMs),
-        })
-      : 0;
-
-    await pulseRealtimeScheduleState(rtdb, nowMs);
+    let notificationsQueued = 0;
+    if (notifyParticipants) {
+      const notifRes = await deliverNotificationsToApprovedStudents({
+        db,
+        rtdb,
+        messaging,
+        trackIdFilter: trackId || undefined,
+        title: `New Class Scheduled: ${title}`,
+        body: `${scheduledDate} · ${startTime} – ${endTime} WAT (${isOnline ? 'Online' : location})`,
+        category: 'class',
+        eventType: 'class_created',
+        actionRoute: '/student/classes',
+        classId: classRef.id,
+        dedupeKey: `class_created_${classRef.id}`,
+        now: nowIso,
+      });
+      notificationsQueued = notifRes.notificationsCreated;
+    }
 
     return {
       classId: classRef.id,
       status: 'scheduled',
-      updatedAt: now,
+      updatedAt: nowIso,
       notificationsQueued,
     };
   }
 
   const classId = sanitizeText(payload.classId, 128);
-  if (!classId) {
-    throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Missing class ID.');
+  if (!isValidDocId(classId)) {
+    throw new HttpRouteError(400, 'VALIDATION_ERROR', 'Invalid class ID.');
   }
 
   const classRef = db.collection('classes').doc(classId);
   const classSnap = await classRef.get();
   if (!classSnap.exists) {
-    throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class record not found.');
+    throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
   }
   const existing = classSnap.data()!;
 
   if (action === 'CANCEL') {
-    if (existing.status === 'cancelled') {
-      throw new HttpRouteError(
-        409,
-        'ALREADY_CANCELLED',
-        'This class is already marked as cancelled.'
-      );
-    }
-
     const reason = sanitizeText(payload.reason, 400);
-    const batch = db.batch();
-    batch.set(
-      classRef,
+    await classRef.set(
       {
         status: 'cancelled',
         held: false,
-        cancelledAt: now,
+        cancelledAt: nowIso,
         cancelledByUid: teacher.uid,
         ...(reason ? { cancelledReason: reason } : {}),
-        updatedAt: now,
+        updatedAt: nowIso,
       },
       { merge: true }
     );
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
+
+    await db.collection('auditLogs').doc().set({
       action: 'CLASS_CANCELLED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
-      targetLabel: existing.title || classId,
+      targetLabel: (existing.title as string) || classId,
       previousStatus: existing.status,
       newStatus: 'cancelled',
       ...(reason ? { reason } : {}),
-      timestamp: now,
-    });
-    await batch.commit();
-
-    const notificationsQueued = await queueClassNotificationsForApprovedStudents({
-      db,
-      rtdb,
-      messaging,
-      classId,
-      eventType: 'class_cancelled',
-      title: `Class Cancelled: ${existing.title || 'WEBDEV Session'}`,
-      body: reason
-        ? `Scheduled for ${existing.scheduledDate} · ${existing.startTime}–${existing.endTime} WAT. Reason: ${reason}`
-        : `The class scheduled for ${existing.scheduledDate} · ${existing.startTime}–${existing.endTime} WAT has been cancelled.`,
-      now,
-      dedupeVersion: String(nowMs),
+      timestamp: nowIso,
     });
 
-    await pulseRealtimeScheduleState(rtdb, nowMs);
+    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+
+    let notificationsQueued = 0;
+    if (notifyParticipants) {
+      const notifRes = await deliverNotificationsToApprovedStudents({
+        db,
+        rtdb,
+        messaging,
+        trackIdFilter:
+          typeof existing.trackId === 'string' && existing.trackId
+            ? existing.trackId
+            : undefined,
+        title: `Class Cancelled: ${existing.title || 'WEBDEV Session'}`,
+        body: reason
+          ? `The session scheduled for ${existing.scheduledDate} has been cancelled. Reason: ${reason}`
+          : `The session scheduled for ${existing.scheduledDate} has been cancelled.`,
+        category: 'class',
+        eventType: 'class_cancelled',
+        actionRoute: '/student/classes',
+        classId,
+        dedupeKey: `class_cancelled_${classId}_${nowIso}`,
+        now: nowIso,
+      });
+      notificationsQueued = notifRes.notificationsCreated;
+    }
 
     return {
       classId,
       status: 'cancelled',
-      updatedAt: now,
+      updatedAt: nowIso,
       notificationsQueued,
     };
   }
 
   if (action === 'RESCHEDULE') {
-    if (existing.status === 'cancelled') {
-      throw new HttpRouteError(
-        409,
-        'CLASS_CANCELLED',
-        'Cancelled classes cannot be rescheduled. Create a new class instead.'
-      );
-    }
-
-    const scheduledDate = sanitizeText(payload.scheduledDate, 20);
-    const startTime = sanitizeText(payload.startTime, 12);
-    const endTime = sanitizeText(payload.endTime, 12);
-    const suggested = suggestAttendanceWindow(startTime, endTime);
+    const scheduledDate = sanitizeText(payload.scheduledDate, 16);
+    const startTime = sanitizeText(payload.startTime, 10);
+    const endTime = sanitizeText(payload.endTime, 10);
     const attendanceOpensAt =
-      sanitizeText(payload.attendanceOpensAt, 12) ||
-      (existing.attendanceOpensAt as string) ||
-      suggested.attendanceOpensAt;
+      sanitizeText(payload.attendanceOpensAt, 10) || startTime;
     const attendanceClosesAt =
-      sanitizeText(payload.attendanceClosesAt, 12) ||
-      (existing.attendanceClosesAt as string) ||
-      suggested.attendanceClosesAt;
+      sanitizeText(payload.attendanceClosesAt, 10) || endTime;
     const reason = sanitizeText(payload.reason, 400);
 
-    const scheduleError = validateClassSchedule({
+    const scheduleErr = validateClassSchedule({
       scheduledDate,
       startTime,
       endTime,
       attendanceOpensAt,
       attendanceClosesAt,
-      allowPastDate: false,
       nowMs,
     });
-    if (scheduleError) {
-      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleError);
+    if (scheduleErr) {
+      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleErr);
     }
 
-    const batch = db.batch();
-    batch.set(
-      classRef,
+    await classRef.set(
       {
         scheduledDate,
         startTime,
@@ -628,288 +481,181 @@ export async function handleTeacherClassMutation(
         attendanceOpensAt,
         attendanceClosesAt,
         status: 'rescheduled',
-        rescheduledAt: now,
+        rescheduledAt: nowIso,
         ...(reason ? { rescheduleReason: reason } : {}),
-        updatedAt: now,
+        updatedAt: nowIso,
       },
       { merge: true }
     );
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
+
+    await db.collection('auditLogs').doc().set({
       action: 'CLASS_RESCHEDULED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
-      targetLabel: existing.title || classId,
-      previousStatus: existing.status,
-      newStatus: 'rescheduled',
-      reason: reason || `Moved to ${scheduledDate} · ${startTime}–${endTime}`,
-      timestamp: now,
-    });
-    await batch.commit();
-
-    const notificationsQueued = await queueClassNotificationsForApprovedStudents({
-      db,
-      rtdb,
-      messaging,
-      classId,
-      eventType: 'class_rescheduled',
-      title: `Class Rescheduled: ${existing.title || 'WEBDEV Session'}`,
-      body: reason
-        ? `New schedule: ${scheduledDate} · ${startTime}–${endTime} WAT. Note: ${reason}`
-        : `New schedule: ${scheduledDate} · ${startTime}–${endTime} WAT.`,
-      now,
-      dedupeVersion: String(nowMs),
+      targetLabel: (existing.title as string) || classId,
+      newStatus: `${scheduledDate} ${startTime}-${endTime}`,
+      ...(reason ? { reason } : {}),
+      timestamp: nowIso,
     });
 
-    await pulseRealtimeScheduleState(rtdb, nowMs);
+    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
+
+    let notificationsQueued = 0;
+    if (notifyParticipants) {
+      const notifRes = await deliverNotificationsToApprovedStudents({
+        db,
+        rtdb,
+        messaging,
+        trackIdFilter:
+          typeof existing.trackId === 'string' && existing.trackId
+            ? existing.trackId
+            : undefined,
+        title: `Class Rescheduled: ${existing.title || 'WEBDEV Session'}`,
+        body: `New time: ${scheduledDate} · ${startTime} – ${endTime} WAT.${reason ? ` Note: ${reason}` : ''}`,
+        category: 'class',
+        eventType: 'class_rescheduled',
+        actionRoute: '/student/classes',
+        classId,
+        dedupeKey: `class_rescheduled_${classId}_${nowIso}`,
+        now: nowIso,
+      });
+      notificationsQueued = notifRes.notificationsCreated;
+    }
 
     return {
       classId,
       status: 'rescheduled',
-      updatedAt: now,
+      updatedAt: nowIso,
       notificationsQueued,
     };
   }
 
   if (action === 'EDIT') {
-    const title = sanitizeText(payload.title, 160) || (existing.title as string);
-    const description =
-      typeof payload.description === 'string'
-        ? sanitizeText(payload.description, 1200)
-        : (existing.description as string) || '';
-    const trackId =
-      typeof payload.trackId === 'string'
-        ? sanitizeText(payload.trackId, 60)
-        : (existing.trackId as string) || '';
-
+    const title = sanitizeText(payload.title, 160);
+    const description = sanitizeText(payload.description, 1200);
+    const trackId = sanitizeText(payload.trackId, 64);
     const scheduledDate =
-      sanitizeText(payload.scheduledDate, 20) || (existing.scheduledDate as string);
+      sanitizeText(payload.scheduledDate, 16) ||
+      (existing.scheduledDate as string) ||
+      '';
     const startTime =
-      sanitizeText(payload.startTime, 12) || (existing.startTime as string);
+      sanitizeText(payload.startTime, 10) ||
+      (existing.startTime as string) ||
+      '';
     const endTime =
-      sanitizeText(payload.endTime, 12) || (existing.endTime as string);
-    const suggested = suggestAttendanceWindow(startTime, endTime);
+      sanitizeText(payload.endTime, 10) || (existing.endTime as string) || '';
     const attendanceOpensAt =
-      sanitizeText(payload.attendanceOpensAt, 12) ||
+      sanitizeText(payload.attendanceOpensAt, 10) ||
       (existing.attendanceOpensAt as string) ||
-      suggested.attendanceOpensAt;
+      startTime;
     const attendanceClosesAt =
-      sanitizeText(payload.attendanceClosesAt, 12) ||
+      sanitizeText(payload.attendanceClosesAt, 10) ||
       (existing.attendanceClosesAt as string) ||
-      suggested.attendanceClosesAt;
+      endTime;
+    const isOnline = payload.attendanceType === 'online';
 
-    const scheduleChanged =
-      scheduledDate !== existing.scheduledDate ||
-      startTime !== existing.startTime ||
-      endTime !== existing.endTime;
+    if (!title) {
+      throw new HttpRouteError(
+        400,
+        'VALIDATION_ERROR',
+        'Class title is required.'
+      );
+    }
 
-    const scheduleError = validateClassSchedule({
+    const scheduleErr = validateClassSchedule({
       scheduledDate,
       startTime,
       endTime,
       attendanceOpensAt,
       attendanceClosesAt,
-      allowPastDate: !scheduleChanged,
+      allowPastDate: true,
       nowMs,
     });
-    if (scheduleError) {
-      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleError);
+    if (scheduleErr) {
+      throw new HttpRouteError(400, 'VALIDATION_ERROR', scheduleErr);
     }
 
-    const attendanceType =
-      payload.attendanceType === 'online'
-        ? 'online'
-        : payload.attendanceType === 'physical'
-          ? 'physical'
-          : existing.attendanceType === 'online'
-            ? 'online'
-            : 'physical';
+    const radius = normalizeRadius(payload.attendanceRadiusMeters);
+    const location = sanitizeText(payload.location, 200);
+    const locationAddress = sanitizeText(payload.locationAddress, 300);
+    const meetingLink = sanitizeText(payload.meetingLink, 500);
+    const whatsappInstructions = sanitizeText(
+      payload.whatsappInstructions,
+      800
+    );
 
-    const location =
-      typeof payload.location === 'string'
-        ? sanitizeText(payload.location, 240)
-        : (existing.location as string) || '';
-    const locationAddress =
-      typeof payload.locationAddress === 'string'
-        ? sanitizeText(payload.locationAddress, 300)
-        : (existing.locationAddress as string) || '';
-    const latitude =
-      payload.latitude !== undefined
-        ? parseOptionalCoordinate(payload.latitude, -90, 90)
-        : (existing.latitude as number | undefined);
-    const longitude =
-      payload.longitude !== undefined
-        ? parseOptionalCoordinate(payload.longitude, -180, 180)
-        : (existing.longitude as number | undefined);
-    const locationAccuracyMeters =
-      typeof payload.locationAccuracyMeters === 'number' &&
-      Number.isFinite(payload.locationAccuracyMeters)
-        ? Math.max(0, Math.round(payload.locationAccuracyMeters))
-        : (existing.locationAccuracyMeters as number | undefined);
-    const locationConfirmedAt =
-      sanitizeText(payload.locationConfirmedAt, 40) ||
-      (existing.locationConfirmedAt as string | undefined);
-    const attendanceRadiusMeters =
-      payload.attendanceRadiusMeters !== undefined
-        ? normalizeRadiusMeters(payload.attendanceRadiusMeters)
-        : typeof existing.attendanceRadiusMeters === 'number'
-          ? existing.attendanceRadiusMeters
-          : DEFAULT_ATTENDANCE_RADIUS_METERS;
-
-    const rawMeetingLink =
-      typeof payload.meetingLink === 'string'
-        ? sanitizeText(payload.meetingLink, 400)
-        : (existing.meetingLink as string) || '';
-    const meetingLink = rawMeetingLink ? sanitizeSafeHttpUrl(rawMeetingLink) : null;
-    if (rawMeetingLink && !meetingLink) {
+    if (isOnline && meetingLink && !isValidWhatsAppLink(meetingLink)) {
       throw new HttpRouteError(
         400,
         'VALIDATION_ERROR',
-        'Enter a valid http:// or https:// WhatsApp joining link.'
-      );
-    }
-    const whatsappInstructions =
-      typeof payload.whatsappInstructions === 'string'
-        ? sanitizeText(payload.whatsappInstructions, 600)
-        : (existing.whatsappInstructions as string) || '';
-
-    if (attendanceType === 'physical' && !location) {
-      throw new HttpRouteError(
-        400,
-        'VALIDATION_ERROR',
-        'Enter the physical classroom location name.'
+        'Enter a valid WhatsApp group or call link.'
       );
     }
 
-    if (attendanceType === 'online' && !meetingLink) {
-      throw new HttpRouteError(
-        400,
-        'VALIDATION_ERROR',
-        'Provide a valid WhatsApp meeting or joining link for online classes.'
-      );
-    }
+    const hasCoords =
+      typeof payload.latitude === 'number' &&
+      Number.isFinite(payload.latitude) &&
+      typeof payload.longitude === 'number' &&
+      Number.isFinite(payload.longitude);
 
-    const batch = db.batch();
-    batch.set(
-      classRef,
+    await classRef.set(
       {
         title,
         description,
-        trackId,
-        timezone: PROGRAMME_TIMEZONE,
+        trackId: trackId || '',
         scheduledDate,
         startTime,
         endTime,
         attendanceOpensAt,
         attendanceClosesAt,
-        attendanceType,
-        deliveryMode: attendanceType === 'online' ? 'virtual' : 'in_person',
-        ...(attendanceType === 'physical'
+        attendanceType: isOnline ? 'online' : 'physical',
+        deliveryMode: isOnline ? 'virtual' : 'in_person',
+        ...(isOnline
           ? {
-              attendanceRadiusMeters,
-              location,
-              locationAddress,
-              ...(typeof latitude === 'number' && typeof longitude === 'number'
-                ? {
-                    latitude,
-                    longitude,
-                    ...(typeof locationAccuracyMeters === 'number'
-                      ? { locationAccuracyMeters }
-                      : {}),
-                    locationConfirmedAt: locationConfirmedAt || now,
-                  }
-                : {}),
-              locationOrLink: locationAddress
-                ? `${location} — ${locationAddress}`
-                : location,
+              meetingPlatform: 'whatsapp',
+              meetingLink,
+              whatsappInstructions,
+              locationOrLink: meetingLink,
             }
           : {
-              meetingPlatform: 'whatsapp' as const,
-              meetingLink: meetingLink ?? '',
-              whatsappInstructions,
-              locationOrLink: meetingLink ?? '',
+              attendanceRadiusMeters: radius,
+              location,
+              locationAddress,
+              ...(hasCoords
+                ? {
+                    latitude: payload.latitude as number,
+                    longitude: payload.longitude as number,
+                    ...(typeof payload.locationAccuracyMeters === 'number'
+                      ? {
+                          locationAccuracyMeters:
+                            payload.locationAccuracyMeters,
+                        }
+                      : {}),
+                    locationConfirmedAt:
+                      sanitizeText(payload.locationConfirmedAt, 40) || nowIso,
+                  }
+                : {}),
+              locationOrLink: location,
             }),
-        updatedAt: now,
+        updatedAt: nowIso,
       },
       { merge: true }
     );
 
-    if (
-      attendanceType === 'physical' &&
-      payload.saveAsDefaultLocation === true &&
-      location
-    ) {
-      const settingsRef = db.collection('applicationSettings').doc('programme');
-      batch.set(
-        settingsRef,
-        {
-          id: 'programme',
-          programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
-          physicalLocationName: location,
-          ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
-          defaultAttendanceRadiusMeters: attendanceRadiusMeters,
-          ...(typeof latitude === 'number' && typeof longitude === 'number'
-            ? {
-                physicalLatitude: latitude,
-                physicalLongitude: longitude,
-                ...(typeof locationAccuracyMeters === 'number'
-                  ? { physicalLocationAccuracyMeters: locationAccuracyMeters }
-                  : {}),
-                physicalLocationConfirmedAt: locationConfirmedAt || now,
-                physicalLocationConfirmedByUid: teacher.uid,
-              }
-            : {}),
-          updatedAt: now,
-          updatedByUid: teacher.uid,
-        },
-        { merge: true }
-      );
-    }
-
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
+    await db.collection('auditLogs').doc().set({
       action: 'CLASS_UPDATED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: title,
-      timestamp: now,
+      timestamp: nowIso,
     });
-    await batch.commit();
 
-    const importantDetailsChanged =
-      scheduleChanged ||
-      attendanceOpensAt !== existing.attendanceOpensAt ||
-      attendanceClosesAt !== existing.attendanceClosesAt ||
-      attendanceType !== existing.attendanceType ||
-      location !== (existing.location || '') ||
-      (meetingLink ?? '') !== (existing.meetingLink || '');
-
-    const notificationsQueued =
-      importantDetailsChanged && existing.status !== 'cancelled'
-        ? await queueClassNotificationsForApprovedStudents({
-            db,
-            rtdb,
-            messaging,
-            classId,
-            eventType: 'class_updated',
-            title: `Class Details Updated: ${title}`,
-            body: `${scheduledDate} · ${startTime}–${endTime} WAT (${
-              attendanceType === 'online' ? 'Online via WhatsApp' : location
-            }).`,
-            now,
-            dedupeVersion: String(nowMs),
-          })
-        : 0;
-
-    await pulseRealtimeScheduleState(rtdb, nowMs);
+    await syncLiveAttendanceRtdb(db, rtdb, nowMs);
 
     return {
       classId,
       status: (existing.status as string) || 'scheduled',
-      updatedAt: now,
-      notificationsQueued,
+      updatedAt: nowIso,
     };
   }
 
@@ -917,7 +663,7 @@ export async function handleTeacherClassMutation(
 }
 
 // =============================================================================
-// 3. Attendance Correction (Absent -> Present with Excused tag)
+// 3. Teacher Attendance Correction (Excused Absence -> Present)
 // =============================================================================
 export async function handleCorrectAttendanceRecord(
   idToken: string,
@@ -926,232 +672,142 @@ export async function handleCorrectAttendanceRecord(
   const teacher = await requireVerifiedTeacher(idToken);
   const { db, rtdb, messaging } = requireAdmin();
 
-  const recordId = sanitizeText(payload.recordId, 128);
+  const recordId = sanitizeText(payload.recordId, 160);
   const reason = sanitizeText(payload.reason, 400);
 
-  if (!recordId) {
+  if (!isValidDocId(recordId)) {
     throw new HttpRouteError(
       400,
       'VALIDATION_ERROR',
-      'Missing attendance record ID.'
+      'Invalid attendance record ID.'
     );
   }
   if (reason.length < 3) {
     throw new HttpRouteError(
       400,
       'REASON_REQUIRED',
-      'Provide a brief excuse reason (minimum 3 characters).'
+      'Provide a clear reason for excusing this absence.'
     );
   }
 
-  const nowMs = Date.now();
-  const now = new Date(nowMs).toISOString();
-
-  const correctedMeta = await db.runTransaction(async (tx) => {
-    const recordRef = db.collection('attendance').doc(recordId);
-    const recordSnap = await tx.get(recordRef);
-
-    if (!recordSnap.exists) {
-      throw new HttpRouteError(
-        404,
-        'ATTENDANCE_NOT_FOUND',
-        'Attendance record was not found.'
-      );
-    }
-
-    const recordData = recordSnap.data()!;
-    if (recordData.status === 'present' && recordData.excusedCorrection === true) {
-      throw new HttpRouteError(
-        409,
-        'ALREADY_EXCUSED',
-        'This attendance record is already marked Present with an Excused tag.'
-      );
-    }
-    if (recordData.status !== 'absent') {
-      throw new HttpRouteError(
-        409,
-        'ALREADY_PRESENT',
-        'Only Absent attendance records can be corrected to Present (Excused).'
-      );
-    }
-
-    tx.set(
-      recordRef,
-      {
-        status: 'present',
-        excusedCorrection: true,
-        correctionReason: reason,
-        originalStatus: recordData.originalStatus || recordData.status || 'absent',
-        verificationMethod: 'teacher_excused',
-        markedBy: 'teacher',
-        teacherUid: teacher.uid,
-        correctedByUid: teacher.uid,
-        correctedByEmail: teacher.email,
-        correctedAt: now,
-      },
-      { merge: true }
+  const recordRef = db.collection('attendance').doc(recordId);
+  const snap = await recordRef.get();
+  if (!snap.exists) {
+    throw new HttpRouteError(
+      404,
+      'RECORD_NOT_FOUND',
+      'Attendance record was not found.'
     );
+  }
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
-      id: auditRef.id,
-      action: 'ATTENDANCE_EXCUSED_CORRECTION',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetStudentUid: recordData.studentUid,
-      targetLabel:
-        recordData.studentName ||
-        recordData.classTitle ||
-        recordData.studentUid,
-      previousStatus: recordData.status || 'absent',
-      newStatus: 'present (Excused)',
-      reason,
-      timestamp: now,
-    });
+  const data = snap.data()!;
+  const nowIso = new Date().toISOString();
 
-    return {
-      studentUid: recordData.studentUid as string,
-      classId: recordData.classId as string | undefined,
-      classTitle: (recordData.classTitle as string) || 'WEBDEV Class',
-    };
+  await recordRef.set(
+    {
+      status: 'present',
+      originalStatus:
+        typeof data.originalStatus === 'string'
+          ? data.originalStatus
+          : data.status || 'absent',
+      excusedCorrection: true,
+      correctionReason: reason,
+      verificationMethod: 'teacher_excused',
+      markedBy: 'teacher',
+      teacherUid: teacher.uid,
+      correctedByUid: teacher.uid,
+      correctedByEmail: teacher.email,
+      correctedAt: nowIso,
+    },
+    { merge: true }
+  );
+
+  await db.collection('auditLogs').doc().set({
+    action: 'ATTENDANCE_EXCUSED_CORRECTION',
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    targetStudentUid:
+      typeof data.studentUid === 'string' ? data.studentUid : undefined,
+    targetLabel:
+      typeof data.classTitle === 'string'
+        ? `${data.studentName || 'Student'} — ${data.classTitle}`
+        : recordId,
+    previousStatus: typeof data.status === 'string' ? data.status : 'absent',
+    newStatus: 'present (excused)',
+    reason,
+    timestamp: nowIso,
   });
 
-  if (correctedMeta.studentUid) {
+  if (typeof data.studentUid === 'string' && data.studentUid) {
     await deliverNotificationsToUsers({
       db,
       rtdb,
       messaging,
-      recipientUids: [correctedMeta.studentUid],
-      title: `Attendance Updated: ${correctedMeta.classTitle}`,
-      body: `An instructor updated your record to Present (Excused). Note: ${reason}`,
+      recipientUids: [data.studentUid],
+      title: `Attendance Updated: ${data.classTitle || 'WEBDEV Session'}`,
+      body: `An instructor updated your attendance to Present (Excused). Reason: ${reason}`,
       category: 'attendance',
-      eventType: 'attendance_excused',
+      eventType: 'attendance_corrected',
       actionRoute: '/student/attendance',
-      ...(correctedMeta.classId ? { classId: correctedMeta.classId } : {}),
-      dedupeKey: `att_excused_${recordId}`,
-      now,
+      classId: typeof data.classId === 'string' ? data.classId : undefined,
+      dedupeKey: `att_excused_${recordId}_${nowIso}`,
+      now: nowIso,
     });
   }
 
-  try {
-    await rtdb.ref('liveState/attendanceUpdatedAt').set(nowMs);
-  } catch {
-    // Non-fatal RTDB update
-  }
-
-  return { recordId, status: 'present', correctedAt: now };
+  return {
+    recordId,
+    status: 'present',
+    correctedAt: nowIso,
+  };
 }
 
 // =============================================================================
-// 4. Shared Announcements Management (Create, Edit, Publish/Unpublish, Delete)
+// 4. Teacher Announcement Mutations
 // =============================================================================
-export type TeacherAnnouncementAction =
-  | 'CREATE'
-  | 'UPDATE'
-  | 'PUBLISH'
-  | 'UNPUBLISH'
-  | 'PIN'
-  | 'UNPIN'
-  | 'DELETE';
-
-export type AnnouncementCategory =
-  | 'general'
-  | 'schedule'
-  | 'attendance'
-  | 'programme';
-
 export interface TeacherAnnouncementPayload {
-  action: TeacherAnnouncementAction;
-  announcementId?: string;
-  title?: string;
-  body?: string;
-  category?: AnnouncementCategory;
-  audience?: 'all' | 'approved_students' | 'track';
-  trackId?: string;
-  priority?: 'normal' | 'important';
-  pinned?: boolean;
-  publishNow?: boolean;
-}
-
-function normalizeAnnouncementCategory(value: unknown): AnnouncementCategory {
-  if (value === 'schedule' || value === 'attendance' || value === 'programme') {
-    return value;
-  }
-  return 'general';
-}
-
-async function notifyApprovedStudentsForPublishedAnnouncement(params: {
-  db: Firestore;
-  rtdb: Database;
-  messaging: Messaging;
-  announcementId: string;
-  title: string;
-  body: string;
-  audience: 'all' | 'approved_students' | 'track';
-  trackId?: string;
-  now: string;
-}): Promise<number> {
-  const preview =
-    params.body.length > 140
-      ? `${params.body.slice(0, 137).trim()}...`
-      : params.body;
-  const res = await deliverNotificationsToApprovedStudents({
-    db: params.db,
-    rtdb: params.rtdb,
-    messaging: params.messaging,
-    title: `New Announcement: ${params.title}`,
-    body: preview,
-    category: 'announcement',
-    eventType: 'announcement_published',
-    actionRoute: `/student/announcements?announcementId=${encodeURIComponent(
-      params.announcementId
-    )}`,
-    announcementId: params.announcementId,
-    dedupeKey: `ann_pub_${params.announcementId}`,
-    trackIdFilter: params.audience === 'track' ? params.trackId : undefined,
-    now: params.now,
-  });
-  return res.notificationsCreated;
-}
-
-async function pulseAnnouncementsRtdb(rtdb: Database, nowMs: number) {
-  try {
-    await rtdb.ref('liveState/announcementsUpdatedAt').set(nowMs);
-  } catch {
-    // Non-fatal RTDB update
-  }
+  action?: unknown;
+  announcementId?: unknown;
+  title?: unknown;
+  body?: unknown;
+  category?: unknown;
+  audience?: unknown;
+  trackId?: unknown;
+  priority?: unknown;
+  pinned?: unknown;
+  publishNow?: unknown;
 }
 
 export async function handleTeacherAnnouncementMutation(
   idToken: string,
   payload: TeacherAnnouncementPayload
-): Promise<{
-  announcementId: string;
-  published: boolean;
-  pinned?: boolean;
-  notificationsQueued?: number;
-  updatedAt: string;
-}> {
+): Promise<{ announcementId: string; published: boolean; updatedAt: string }> {
   const teacher = await requireVerifiedTeacher(idToken);
   const { db, rtdb, messaging } = requireAdmin();
 
-  const action = payload.action;
-  const nowMs = Date.now();
-  const now = new Date(nowMs).toISOString();
+  const action = sanitizeText(payload.action, 24).toUpperCase();
+  const nowIso = new Date().toISOString();
+
+  const categoryRaw = sanitizeText(payload.category, 24);
+  const category = ['general', 'schedule', 'attendance', 'programme'].includes(
+    categoryRaw
+  )
+    ? (categoryRaw as 'general' | 'schedule' | 'attendance' | 'programme')
+    : 'general';
+
+  const audienceRaw = sanitizeText(payload.audience, 24);
+  const audience =
+    audienceRaw === 'approved_students' || audienceRaw === 'track'
+      ? audienceRaw
+      : 'all';
+  const trackId = audience === 'track' ? sanitizeText(payload.trackId, 64) : '';
+  const priority = payload.priority === 'important' ? 'important' : 'normal';
+  const pinned = Boolean(payload.pinned);
+  const publishNow = Boolean(payload.publishNow);
 
   if (action === 'CREATE') {
-    const title = sanitizeText(payload.title, 200);
-    const body = sanitizeText(payload.body, 8000);
-    const category = normalizeAnnouncementCategory(payload.category);
-    const audience =
-      payload.audience === 'approved_students' || payload.audience === 'track'
-        ? payload.audience
-        : 'all';
-    const trackId = audience === 'track' ? sanitizeText(payload.trackId, 60) : '';
-    const priority = payload.priority === 'important' ? 'important' : 'normal';
-    const pinned = Boolean(payload.pinned);
-    const published = Boolean(payload.publishNow);
-
+    const title = sanitizeText(payload.title, 180);
+    const body = sanitizeText(payload.body, 4000);
     if (!title || !body) {
       throw new HttpRouteError(
         400,
@@ -1160,10 +816,9 @@ export async function handleTeacherAnnouncementMutation(
       );
     }
 
-    const docRef = db.collection('announcements').doc();
-    const batch = db.batch();
-    batch.set(docRef, {
-      id: docRef.id,
+    const ref = db.collection('announcements').doc();
+    await ref.set({
+      id: ref.id,
       title,
       body,
       category,
@@ -1171,64 +826,59 @@ export async function handleTeacherAnnouncementMutation(
       ...(trackId ? { trackId } : {}),
       priority,
       pinned,
-      ...(pinned ? { pinnedAt: now, pinnedByUid: teacher.uid } : {}),
+      ...(pinned ? { pinnedAt: nowIso, pinnedByUid: teacher.uid } : {}),
       authorUid: teacher.uid,
       authorName: teacher.displayName,
-      published,
-      ...(published ? { publishedAt: now } : {}),
-      createdAt: now,
-      updatedAt: now,
+      published: publishNow,
+      ...(publishNow ? { publishedAt: nowIso } : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     });
 
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
-      action: published ? 'ANNOUNCEMENT_PUBLISHED' : 'ANNOUNCEMENT_CREATED',
+    await db.collection('auditLogs').doc().set({
+      action: publishNow ? 'ANNOUNCEMENT_PUBLISHED' : 'ANNOUNCEMENT_DRAFTED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: title,
-      newStatus: published ? 'published' : 'draft',
-      timestamp: now,
+      timestamp: nowIso,
     });
 
-    await batch.commit();
-
-    let notificationsQueued = 0;
-    if (published) {
-      notificationsQueued = await notifyApprovedStudentsForPublishedAnnouncement({
+    if (publishNow) {
+      await deliverNotificationsToApprovedStudents({
         db,
         rtdb,
         messaging,
-        announcementId: docRef.id,
-        title,
-        body,
-        audience,
-        trackId,
-        now,
+        trackIdFilter: trackId || undefined,
+        title:
+          priority === 'important' ? `Important: ${title}` : title,
+        body: body.slice(0, 180),
+        category: 'announcement',
+        eventType: 'announcement_published',
+        actionRoute: '/student/announcements',
+        announcementId: ref.id,
+        dedupeKey: `announcement_${ref.id}_pub`,
+        now: nowIso,
       });
     }
-    await pulseAnnouncementsRtdb(rtdb, nowMs);
 
     return {
-      announcementId: docRef.id,
-      published,
-      pinned,
-      notificationsQueued,
-      updatedAt: now,
+      announcementId: ref.id,
+      published: publishNow,
+      updatedAt: nowIso,
     };
   }
 
   const announcementId = sanitizeText(payload.announcementId, 128);
-  if (!announcementId) {
+  if (!isValidDocId(announcementId)) {
     throw new HttpRouteError(
       400,
       'VALIDATION_ERROR',
-      'Missing announcement ID.'
+      'Invalid announcement ID.'
     );
   }
 
-  const docRef = db.collection('announcements').doc(announcementId);
-  const snap = await docRef.get();
+  const ref = db.collection('announcements').doc(announcementId);
+  const snap = await ref.get();
   if (!snap.exists) {
     throw new HttpRouteError(
       404,
@@ -1239,129 +889,83 @@ export async function handleTeacherAnnouncementMutation(
   const existing = snap.data()!;
 
   if (action === 'DELETE') {
-    const batch = db.batch();
-    batch.delete(docRef);
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
+    await ref.delete();
+    await db.collection('auditLogs').doc().set({
       action: 'ANNOUNCEMENT_DELETED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
-      targetLabel: existing.title || announcementId,
-      timestamp: now,
+      targetLabel: (existing.title as string) || announcementId,
+      timestamp: nowIso,
     });
-    await batch.commit();
-    await pulseAnnouncementsRtdb(rtdb, nowMs);
-    return { announcementId, published: false, updatedAt: now };
+    return {
+      announcementId,
+      published: false,
+      updatedAt: nowIso,
+    };
   }
 
   if (action === 'PIN' || action === 'UNPIN') {
     const nextPinned = action === 'PIN';
-    const batch = db.batch();
-    batch.set(
-      docRef,
+    await ref.set(
       {
         pinned: nextPinned,
-        ...(nextPinned ? { pinnedAt: now, pinnedByUid: teacher.uid } : {}),
-        updatedAt: now,
+        ...(nextPinned ? { pinnedAt: nowIso, pinnedByUid: teacher.uid } : {}),
+        updatedAt: nowIso,
       },
       { merge: true }
     );
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
-      action: nextPinned ? 'ANNOUNCEMENT_PINNED' : 'ANNOUNCEMENT_UNPINNED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetLabel: existing.title || announcementId,
-      newStatus: nextPinned ? 'pinned' : 'unpinned',
-      timestamp: now,
-    });
-    await batch.commit();
-    await pulseAnnouncementsRtdb(rtdb, nowMs);
     return {
       announcementId,
       published: Boolean(existing.published),
-      pinned: nextPinned,
-      updatedAt: now,
+      updatedAt: nowIso,
     };
   }
 
   if (action === 'PUBLISH' || action === 'UNPUBLISH') {
     const nextPublished = action === 'PUBLISH';
-    const batch = db.batch();
-    batch.set(
-      docRef,
+    await ref.set(
       {
         published: nextPublished,
-        ...(nextPublished ? { publishedAt: existing.publishedAt || now } : {}),
-        updatedAt: now,
+        ...(nextPublished ? { publishedAt: nowIso } : {}),
+        updatedAt: nowIso,
       },
       { merge: true }
     );
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
-      action: nextPublished
-        ? 'ANNOUNCEMENT_PUBLISHED'
-        : 'ANNOUNCEMENT_UNPUBLISHED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetLabel: existing.title || announcementId,
-      newStatus: nextPublished ? 'published' : 'draft',
-      timestamp: now,
-    });
-    await batch.commit();
 
-    let notificationsQueued = 0;
-    if (nextPublished && !existing.published) {
-      notificationsQueued = await notifyApprovedStudentsForPublishedAnnouncement({
+    if (nextPublished && existing.published !== true) {
+      await deliverNotificationsToApprovedStudents({
         db,
         rtdb,
         messaging,
+        trackIdFilter:
+          typeof existing.trackId === 'string' && existing.trackId
+            ? existing.trackId
+            : undefined,
+        title:
+          existing.priority === 'important'
+            ? `Important: ${existing.title || 'Announcement'}`
+            : (existing.title as string) || 'New Announcement',
+        body:
+          typeof existing.body === 'string' ? existing.body.slice(0, 180) : '',
+        category: 'announcement',
+        eventType: 'announcement_published',
+        actionRoute: '/student/announcements',
         announcementId,
-        title: (existing.title as string) || 'Programme Announcement',
-        body: (existing.body as string) || '',
-        audience:
-          existing.audience === 'approved_students' || existing.audience === 'track'
-            ? existing.audience
-            : 'all',
-        trackId: (existing.trackId as string) || undefined,
-        now,
+        dedupeKey: `announcement_${announcementId}_pub_${nowIso}`,
+        now: nowIso,
       });
     }
-    await pulseAnnouncementsRtdb(rtdb, nowMs);
 
     return {
       announcementId,
       published: nextPublished,
-      pinned: Boolean(existing.pinned),
-      notificationsQueued,
-      updatedAt: now,
+      updatedAt: nowIso,
     };
   }
 
   if (action === 'UPDATE') {
-    const title = sanitizeText(payload.title, 200);
-    const body = sanitizeText(payload.body, 8000);
-    const category = normalizeAnnouncementCategory(
-      payload.category ?? existing.category
-    );
-    const audience =
-      payload.audience === 'approved_students' || payload.audience === 'track'
-        ? payload.audience
-        : 'all';
-    const trackId = audience === 'track' ? sanitizeText(payload.trackId, 60) : '';
-    const priority = payload.priority === 'important' ? 'important' : 'normal';
-    const nextPinned =
-      typeof payload.pinned === 'boolean'
-        ? payload.pinned
-        : Boolean(existing.pinned);
-    const nextPublished =
-      typeof payload.publishNow === 'boolean'
-        ? payload.publishNow
-        : Boolean(existing.published);
-
+    const title = sanitizeText(payload.title, 180);
+    const body = sanitizeText(payload.body, 4000);
     if (!title || !body) {
       throw new HttpRouteError(
         400,
@@ -1370,9 +974,7 @@ export async function handleTeacherAnnouncementMutation(
       );
     }
 
-    const batch = db.batch();
-    batch.set(
-      docRef,
+    await ref.set(
       {
         title,
         body,
@@ -1380,55 +982,19 @@ export async function handleTeacherAnnouncementMutation(
         audience,
         trackId,
         priority,
-        pinned: nextPinned,
-        ...(nextPinned && !existing.pinned
-          ? { pinnedAt: now, pinnedByUid: teacher.uid }
-          : {}),
-        published: nextPublished,
-        ...(nextPublished
-          ? { publishedAt: existing.publishedAt || now }
-          : {}),
-        updatedAt: now,
+        pinned,
+        ...(pinned ? { pinnedAt: nowIso, pinnedByUid: teacher.uid } : {}),
+        published: publishNow,
+        ...(publishNow && !existing.publishedAt ? { publishedAt: nowIso } : {}),
+        updatedAt: nowIso,
       },
       { merge: true }
     );
-    const auditRef = db.collection('auditLogs').doc();
-    batch.set(auditRef, {
-      id: auditRef.id,
-      action:
-        nextPublished && !existing.published
-          ? 'ANNOUNCEMENT_PUBLISHED'
-          : 'ANNOUNCEMENT_UPDATED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetLabel: title,
-      newStatus: nextPublished ? 'published' : 'draft',
-      timestamp: now,
-    });
-    await batch.commit();
-
-    let notificationsQueued = 0;
-    if (nextPublished && !existing.published) {
-      notificationsQueued = await notifyApprovedStudentsForPublishedAnnouncement({
-        db,
-        rtdb,
-        messaging,
-        announcementId,
-        title,
-        body,
-        audience,
-        trackId,
-        now,
-      });
-    }
-    await pulseAnnouncementsRtdb(rtdb, nowMs);
 
     return {
       announcementId,
-      published: nextPublished,
-      pinned: nextPinned,
-      notificationsQueued,
-      updatedAt: now,
+      published: publishNow,
+      updatedAt: nowIso,
     };
   }
 
@@ -1440,19 +1006,19 @@ export async function handleTeacherAnnouncementMutation(
 }
 
 // =============================================================================
-// 5. Permitted Programme Preferences (Attendance Defaults & Physical Venue)
+// 5. Programme Preferences Update
 // =============================================================================
 export interface ProgrammePreferencesPayload {
-  defaultAttendanceType?: 'physical' | 'online';
-  physicalLocationName?: string;
-  physicalLocationAddress?: string;
-  physicalLatitude?: number;
-  physicalLongitude?: number;
-  physicalLocationAccuracyMeters?: number;
-  physicalLocationConfirmedAt?: string;
-  defaultAttendanceRadiusMeters?: number;
-  defaultAttendanceWindowMinutes?: number;
-  supportContactEmail?: string;
+  defaultAttendanceType?: unknown;
+  physicalLocationName?: unknown;
+  physicalLocationAddress?: unknown;
+  physicalLatitude?: unknown;
+  physicalLongitude?: unknown;
+  physicalLocationAccuracyMeters?: unknown;
+  physicalLocationConfirmedAt?: unknown;
+  defaultAttendanceRadiusMeters?: unknown;
+  defaultAttendanceWindowMinutes?: unknown;
+  supportContactEmail?: unknown;
 }
 
 export async function handleUpdateProgrammePreferences(
@@ -1476,56 +1042,38 @@ export async function handleUpdateProgrammePreferences(
 
   const defaultAttendanceType =
     payload.defaultAttendanceType === 'online' ? 'online' : 'physical';
-  const physicalLocationName = sanitizeText(payload.physicalLocationName, 160);
+  const physicalLocationName = sanitizeText(payload.physicalLocationName, 200);
   const physicalLocationAddress = sanitizeText(
     payload.physicalLocationAddress,
     300
   );
-  const physicalLatitude = parseOptionalCoordinate(
-    payload.physicalLatitude,
-    -90,
-    90
-  );
-  const physicalLongitude = parseOptionalCoordinate(
-    payload.physicalLongitude,
-    -180,
-    180
-  );
-  const physicalLocationAccuracyMeters =
-    typeof payload.physicalLocationAccuracyMeters === 'number' &&
-    Number.isFinite(payload.physicalLocationAccuracyMeters)
-      ? Math.max(0, Math.round(payload.physicalLocationAccuracyMeters))
-      : undefined;
-  const physicalLocationConfirmedAt = sanitizeText(
-    payload.physicalLocationConfirmedAt,
-    40
-  );
-  const defaultAttendanceRadiusMeters = normalizeRadiusMeters(
+  const defaultAttendanceRadiusMeters = normalizeRadius(
     payload.defaultAttendanceRadiusMeters
   );
-  const rawMinutes = Number(payload.defaultAttendanceWindowMinutes);
-  const defaultAttendanceWindowMinutes = Number.isFinite(rawMinutes)
-    ? Math.max(5, Math.min(180, Math.round(rawMinutes)))
-    : 30;
-  const supportContactEmail = sanitizeText(payload.supportContactEmail, 160).toLowerCase();
+  const rawWindow = Number(payload.defaultAttendanceWindowMinutes);
+  const defaultAttendanceWindowMinutes =
+    Number.isFinite(rawWindow) && rawWindow >= 5 && rawWindow <= 240
+      ? Math.round(rawWindow)
+      : 30;
+  const supportContactEmail = sanitizeText(
+    payload.supportContactEmail,
+    180
+  ).toLowerCase();
 
-  if (
-    supportContactEmail &&
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportContactEmail)
-  ) {
-    throw new HttpRouteError(
-      400,
-      'VALIDATION_ERROR',
-      'Enter a valid support contact email address.'
-    );
-  }
+  const hasCoords =
+    typeof payload.physicalLatitude === 'number' &&
+    Number.isFinite(payload.physicalLatitude) &&
+    typeof payload.physicalLongitude === 'number' &&
+    Number.isFinite(payload.physicalLongitude);
 
-  const now = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  const physicalLocationConfirmedAt =
+    sanitizeText(payload.physicalLocationConfirmedAt, 40) || nowIso;
 
-  await db.runTransaction(async (tx) => {
-    const settingsRef = db.collection('applicationSettings').doc('programme');
-    tx.set(
-      settingsRef,
+  await db
+    .collection('applicationSettings')
+    .doc('programme')
+    .set(
       {
         id: 'programme',
         programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
@@ -1533,53 +1081,56 @@ export async function handleUpdateProgrammePreferences(
         physicalLocationName,
         physicalLocationAddress,
         defaultAttendanceRadiusMeters,
-        ...(typeof physicalLatitude === 'number' &&
-        typeof physicalLongitude === 'number'
+        defaultAttendanceWindowMinutes,
+        supportContactEmail,
+        ...(hasCoords
           ? {
-              physicalLatitude,
-              physicalLongitude,
-              ...(typeof physicalLocationAccuracyMeters === 'number'
-                ? { physicalLocationAccuracyMeters }
+              physicalLatitude: payload.physicalLatitude as number,
+              physicalLongitude: payload.physicalLongitude as number,
+              ...(typeof payload.physicalLocationAccuracyMeters === 'number'
+                ? {
+                    physicalLocationAccuracyMeters:
+                      payload.physicalLocationAccuracyMeters,
+                  }
                 : {}),
-              physicalLocationConfirmedAt: physicalLocationConfirmedAt || now,
+              physicalLocationConfirmedAt,
               physicalLocationConfirmedByUid: teacher.uid,
             }
           : {}),
-        defaultAttendanceWindowMinutes,
-        supportContactEmail,
-        updatedAt: now,
+        updatedAt: nowIso,
         updatedByUid: teacher.uid,
       },
       { merge: true }
     );
 
-    const auditRef = db.collection('auditLogs').doc();
-    tx.set(auditRef, {
-      id: auditRef.id,
-      action: 'PROGRAMME_PREFERENCES_UPDATED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetLabel: `Default ${defaultAttendanceType} · ${defaultAttendanceRadiusMeters}m radius · ${defaultAttendanceWindowMinutes} min window`,
-      timestamp: now,
-    });
+  await db.collection('auditLogs').doc().set({
+    action: 'PROGRAMME_PREFERENCES_UPDATED',
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    targetLabel: defaultAttendanceType,
+    timestamp: nowIso,
   });
 
   return {
     defaultAttendanceType,
     physicalLocationName,
     physicalLocationAddress,
-    ...(typeof physicalLatitude === 'number' &&
-    typeof physicalLongitude === 'number'
+    ...(hasCoords
       ? {
-          physicalLatitude,
-          physicalLongitude,
-          physicalLocationAccuracyMeters,
-          physicalLocationConfirmedAt: physicalLocationConfirmedAt || now,
+          physicalLatitude: payload.physicalLatitude as number,
+          physicalLongitude: payload.physicalLongitude as number,
+          ...(typeof payload.physicalLocationAccuracyMeters === 'number'
+            ? {
+                physicalLocationAccuracyMeters:
+                  payload.physicalLocationAccuracyMeters,
+              }
+            : {}),
+          physicalLocationConfirmedAt,
         }
       : {}),
     defaultAttendanceRadiusMeters,
     defaultAttendanceWindowMinutes,
     supportContactEmail,
-    updatedAt: now,
+    updatedAt: nowIso,
   };
 }
