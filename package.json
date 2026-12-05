@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@eslint/js": "^10.0.1",
+    "@netlify/aws-lambda-compat": "^2.0.4",
     "@tailwindcss/vite": "^4.3.5",
     "@types/express": "^5.0.6",
     "@types/leaflet": "^1.9.23",
@@ -41,6 +42,7 @@
     "write-excel-file": "^4.1.1"
   },
   "devDependencies": {
+    "@netlify/functions": "^6.1.2",
     "vite-plugin-pwa": "^2.0.0"
   }
 }
