@@ -18,6 +18,7 @@ import {
 import {
   PROGRAMME_TIMEZONE_LABEL,
   formatLagosDateDisplay,
+  getClassLifecyclePermissions,
   getLagosNow,
 } from '../../../shared/classSchedule';
 import { OnlineAttendanceCodesModal } from '../../components/attendance/OnlineAttendanceCodesModal';
@@ -135,9 +136,14 @@ export function TeacherAttendanceSection({
 
   const cleanAttendance = useMemo(
     () =>
-      deduplicateAttendanceRecords(attendance).filter(
-        (r) => !cancelledClassIds.has(r.classId)
-      ),
+      deduplicateAttendanceRecords(attendance)
+        .filter((r) => !cancelledClassIds.has(r.classId))
+        .sort((a, b) => {
+          const tsA = Date.parse(a.correctedAt || a.markedAt || '') || 0;
+          const tsB = Date.parse(b.correctedAt || b.markedAt || '') || 0;
+          if (tsB !== tsA) return tsB - tsA;
+          return (b.classDate || '').localeCompare(a.classDate || '');
+        }),
     [attendance, cancelledClassIds]
   );
 
@@ -149,8 +155,8 @@ export function TeacherAttendanceSection({
         return c.scheduledDate === lagosToday || win.state === 'open';
       })
       .sort((a, b) =>
-        `${a.scheduledDate}T${a.startTime}`.localeCompare(
-          `${b.scheduledDate}T${b.startTime}`
+        `${b.scheduledDate}T${b.startTime}|${b.createdAt || ''}`.localeCompare(
+          `${a.scheduledDate}T${a.startTime}|${a.createdAt || ''}`
         )
       );
   }, [classes, lagosToday, trustedNowMs]);
@@ -453,8 +459,10 @@ export function TeacherAttendanceSection({
       key: 'action',
       header: 'Correction',
       align: 'right',
-      render: (row) =>
-        row.status === 'absent' ? (
+      render: (row) => {
+        const cls = classLookup.get(row.classId);
+        const isCancelled = cls?.status === 'cancelled';
+        return row.status === 'absent' && !isCancelled ? (
           <Button
             size="sm"
             variant="outline"
@@ -465,7 +473,8 @@ export function TeacherAttendanceSection({
           </Button>
         ) : (
           <span className="text-xs text-[#64748B]">—</span>
-        ),
+        );
+      },
     },
   ];
 
@@ -486,30 +495,35 @@ export function TeacherAttendanceSection({
     {
       key: 'window',
       header: 'Attendance Window',
-      render: (row) => (
-        <div className="space-y-1 text-xs whitespace-nowrap tabular-nums">
-          <p className="text-[#172033]">
-            {row.classItem.attendanceOpensAt || row.classItem.startTime}–
-            {row.classItem.attendanceClosesAt || row.classItem.endTime} WAT
-          </p>
-          <StatusBadge
-            label={
-              row.windowState === 'open'
-                ? 'Open Now'
-                : row.windowState === 'before_open'
-                  ? 'Scheduled'
-                  : 'Closed'
-            }
-            tone={
-              row.windowState === 'open'
-                ? 'success'
-                : row.windowState === 'before_open'
-                  ? 'info'
-                  : 'neutral'
-            }
-          />
-        </div>
-      ),
+      render: (row) => {
+        const perms = getClassLifecyclePermissions(row.classItem, trustedNowMs);
+        return (
+          <div className="space-y-1 text-xs whitespace-nowrap tabular-nums">
+            <p className="text-[#172033]">
+              {row.classItem.attendanceOpensAt || row.classItem.startTime}–
+              {row.classItem.attendanceClosesAt || row.classItem.endTime} WAT
+            </p>
+            <StatusBadge
+              label={
+                perms.isFinished
+                  ? 'Finished'
+                  : row.windowState === 'open'
+                    ? 'Open Now'
+                    : row.windowState === 'before_open'
+                      ? 'Scheduled'
+                      : 'Closed'
+              }
+              tone={
+                row.windowState === 'open'
+                  ? 'success'
+                  : row.windowState === 'before_open'
+                    ? 'info'
+                    : 'neutral'
+              }
+            />
+          </div>
+        );
+      },
     },
     {
       key: 'present',
@@ -550,30 +564,33 @@ export function TeacherAttendanceSection({
       key: 'actions',
       header: 'Actions',
       align: 'right',
-      render: (row) => (
-        <div className="flex items-center justify-end gap-1.5">
-          {row.isOnline ? (
+      render: (row) => {
+        const perms = getClassLifecyclePermissions(row.classItem, trustedNowMs);
+        return (
+          <div className="flex items-center justify-end gap-1.5">
+            {row.isOnline && perms.canManageAttendanceCodes ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setCodesModalClass(row.classItem)}
+              >
+                <KeyRound className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+                <span>Codes</span>
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setCodesModalClass(row.classItem)}
+              onClick={() => {
+                handleClassChange(row.classItem.id);
+                setViewTab('records');
+              }}
             >
-              <KeyRound className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
-              <span>Codes</span>
+              <span>Records</span>
             </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              handleClassChange(row.classItem.id);
-              setViewTab('records');
-            }}
-          >
-            <span>Records</span>
-          </Button>
-        </div>
-      ),
+          </div>
+        );
+      },
     },
   ];
 
@@ -645,6 +662,10 @@ export function TeacherAttendanceSection({
       align: 'right',
       render: (row) => {
         const cls = classLookup.get(row.classId);
+        const canManageCodes = cls
+          ? getClassLifecyclePermissions(cls, trustedNowMs)
+              .canManageAttendanceCodes
+          : true;
         const expired = trustedNowMs > row.expiresAtMs;
         return (
           <div className="flex items-center justify-end gap-1.5">
@@ -654,10 +675,13 @@ export function TeacherAttendanceSection({
                 variant="outline"
                 onClick={() => setCodesModalClass(cls)}
               >
-                <span>Manage</span>
+                <span>{canManageCodes ? 'Manage' : 'View'}</span>
               </Button>
             ) : null}
-            {!row.revoked && row.status === 'active' && !expired ? (
+            {canManageCodes &&
+            !row.revoked &&
+            row.status === 'active' &&
+            !expired ? (
               <Button
                 size="sm"
                 variant="danger"
@@ -720,6 +744,7 @@ export function TeacherAttendanceSection({
         >
           <div className="divide-y divide-[#E2E8F0]">
             {todayAndActiveClasses.map((cls) => {
+              const perms = getClassLifecyclePermissions(cls, trustedNowMs);
               const isOnline =
                 cls.attendanceType === 'online' ||
                 cls.deliveryMode === 'virtual';
@@ -763,11 +788,13 @@ export function TeacherAttendanceSection({
                       </p>
                       <StatusBadge
                         label={
-                          win.state === 'open'
-                            ? 'Attendance Open'
-                            : win.state === 'before_open'
-                              ? `Opens ${cls.attendanceOpensAt || cls.startTime} WAT`
-                              : 'Window Closed'
+                          perms.isFinished
+                            ? 'Finished'
+                            : win.state === 'open'
+                              ? 'Attendance Open'
+                              : win.state === 'before_open'
+                                ? `Opens ${cls.attendanceOpensAt || cls.startTime} WAT`
+                                : 'Window Closed'
                         }
                         tone={
                           win.state === 'open'
@@ -790,7 +817,7 @@ export function TeacherAttendanceSection({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {isOnline ? (
+                    {isOnline && perms.canManageAttendanceCodes ? (
                       <Button
                         size="sm"
                         variant={win.state === 'open' ? 'primary' : 'outline'}
@@ -847,6 +874,11 @@ export function TeacherAttendanceSection({
                   { value: 'ALL', label: `All Classes (${classes.length})` },
                   ...classes
                     .filter((c) => c.status !== 'cancelled')
+                    .sort((a, b) =>
+                      `${b.scheduledDate}T${b.startTime}|${b.createdAt || ''}`.localeCompare(
+                        `${a.scheduledDate}T${a.startTime}|${a.createdAt || ''}`
+                      )
+                    )
                     .map((c) => ({
                       value: c.id,
                       label: `${c.title} (${c.scheduledDate})`,

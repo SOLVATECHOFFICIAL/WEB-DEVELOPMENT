@@ -11,6 +11,7 @@ import { getAttendanceWindowState } from '../../../shared/attendance';
 import {
   PROGRAMME_TIMEZONE,
   formatLagosDateDisplay,
+  getClassLifecyclePermissions,
 } from '../../../shared/classSchedule';
 import { useToast } from '../../context/toastContext';
 import { useTrustedNow } from '../../hooks/useTrustedNow';
@@ -83,8 +84,9 @@ export function OnlineAttendanceCodesModal({
   if (!classItem) return null;
 
   const windowInfo = getAttendanceWindowState(classItem, trustedNowMs);
+  const lifecyclePerms = getClassLifecyclePermissions(classItem, trustedNowMs);
   const canGenerate =
-    classItem.status !== 'cancelled' && windowInfo.state !== 'closed';
+    lifecyclePerms.canManageAttendanceCodes && windowInfo.state !== 'closed';
 
   const handleGenerate = async () => {
     setFormError(null);
@@ -197,7 +199,13 @@ export function OnlineAttendanceCodesModal({
         }
       >
         <div className="space-y-5">
-          {windowInfo.state === 'closed' ? (
+          {lifecyclePerms.isFinished ? (
+            <AlertBanner
+              tone="info"
+              title="Class Finished"
+              message="This class has finished. Attendance codes can no longer be generated or modified."
+            />
+          ) : windowInfo.state === 'closed' ? (
             <AlertBanner
               tone="warning"
               title="Attendance Window Closed"
@@ -385,7 +393,8 @@ export function OnlineAttendanceCodesModal({
                         </p>
                       </div>
 
-                      {!codeItem.revoked &&
+                      {lifecyclePerms.canManageAttendanceCodes &&
+                      !codeItem.revoked &&
                       codeItem.status === 'active' &&
                       !isExpired ? (
                         <Button

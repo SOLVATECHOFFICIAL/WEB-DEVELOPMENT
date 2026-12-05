@@ -395,12 +395,20 @@ export async function fetchStudentProfile(
 
 export async function fetchAllStudentProfiles(): Promise<StudentProfile[]> {
   if (!db) return [];
-  const q = query(
-    collection(db, 'studentProfiles'),
-    orderBy('createdAt', 'desc')
-  );
-  const snapshot = await getDocs(q);
-  return snapshot.docs.map((docSnap) => docSnap.data() as StudentProfile);
+  const snapshot = await getDocs(collection(db, 'studentProfiles'));
+  const items = snapshot.docs.map((docSnap) => ({
+    ...(docSnap.data() as StudentProfile),
+    uid: docSnap.id,
+  }));
+  items.sort((a, b) => {
+    const tsA = Date.parse(a.createdAt || a.updatedAt || '') || 0;
+    const tsB = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+    if (tsB !== tsA) return tsB - tsA;
+    return (b.createdAt || b.updatedAt || '').localeCompare(
+      a.createdAt || a.updatedAt || ''
+    );
+  });
+  return items;
 }
 
 export async function fetchRecentAuditLogs(): Promise<AuditLogRecord[]> {
@@ -408,10 +416,20 @@ export async function fetchRecentAuditLogs(): Promise<AuditLogRecord[]> {
   const q = query(
     collection(db, 'auditLogs'),
     orderBy('timestamp', 'desc'),
-    limit(25)
+    limit(50)
   );
   const snapshot = await getDocs(q);
-  return snapshot.docs.map((docSnap) => docSnap.data() as AuditLogRecord);
+  const items = snapshot.docs.map((docSnap) => ({
+    ...(docSnap.data() as AuditLogRecord),
+    id: docSnap.id,
+  }));
+  items.sort((a, b) => {
+    const tsA = Date.parse(a.timestamp || '') || 0;
+    const tsB = Date.parse(b.timestamp || '') || 0;
+    if (tsB !== tsA) return tsB - tsA;
+    return (b.timestamp || '').localeCompare(a.timestamp || '');
+  });
+  return items;
 }
 
 export async function submitTeacherDecision(params: {

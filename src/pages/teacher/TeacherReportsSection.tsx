@@ -762,9 +762,9 @@ export function TeacherReportsSection({
 
   const activePeriodRows =
     periodSubTab === 'monthly'
-      ? [...report.monthlyTrends].reverse()
+      ? report.monthlyTrends
       : periodSubTab === 'weekly'
-        ? [...report.weeklyTrends].reverse()
+        ? report.weeklyTrends
         : report.dailyTrends;
 
   return (

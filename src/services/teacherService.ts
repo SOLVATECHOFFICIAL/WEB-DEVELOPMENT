@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -14,6 +15,7 @@ import {
 import {
   DEFAULT_ATTENDANCE_RADIUS_METERS,
   PROGRAMME_TIMEZONE,
+  getClassLifecyclePermissions,
 } from '../../shared/classSchedule';
 import { auth, db } from '../lib/firebase';
 import type {
@@ -22,6 +24,7 @@ import type {
   ApplicationSettings,
   AttendanceRecord,
   AuditLogRecord,
+  ClassRecord,
   NotificationRecord,
   StudentProfile,
 } from '../types/programme';
@@ -106,17 +109,21 @@ export function subscribeToStudentProfiles(
     return () => {};
   }
 
-  const q = query(
-    collection(db, 'studentProfiles'),
-    orderBy('createdAt', 'desc')
-  );
   return onSnapshot(
-    q,
+    collection(db, 'studentProfiles'),
     (snapshot) => {
       const items = snapshot.docs.map((docSnap) => ({
         ...(docSnap.data() as StudentProfile),
         uid: docSnap.id,
       }));
+      items.sort((a, b) => {
+        const tsA = Date.parse(a.createdAt || a.updatedAt || '') || 0;
+        const tsB = Date.parse(b.createdAt || b.updatedAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return (b.createdAt || b.updatedAt || '').localeCompare(
+          a.createdAt || a.updatedAt || ''
+        );
+      });
       onData(items);
     },
     (error) => {
@@ -164,6 +171,9 @@ export function subscribeToAllAttendance(
         id: docSnap.id,
       }));
       items.sort((a, b) => {
+        const tsA = Date.parse(a.correctedAt || a.markedAt || '') || 0;
+        const tsB = Date.parse(b.correctedAt || b.markedAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
         const keyA = a.correctedAt || a.markedAt || a.classDate || '';
         const keyB = b.correctedAt || b.markedAt || b.classDate || '';
         return keyB.localeCompare(keyA);
@@ -193,8 +203,9 @@ export function subscribeToAllAnnouncements(
         id: docSnap.id,
       }));
       items.sort((a, b) => {
-        const pinnedDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-        if (pinnedDiff !== 0) return pinnedDiff;
+        const tsA = Date.parse(a.publishedAt || a.updatedAt || a.createdAt || '') || 0;
+        const tsB = Date.parse(b.publishedAt || b.updatedAt || b.createdAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
         const keyA = a.publishedAt || a.updatedAt || a.createdAt || '';
         const keyB = b.publishedAt || b.updatedAt || b.createdAt || '';
         return keyB.localeCompare(keyA);
@@ -219,17 +230,22 @@ export function subscribeToTeacherAuditLogs(
   const q = query(
     collection(db, 'auditLogs'),
     orderBy('timestamp', 'desc'),
-    limit(40)
+    limit(60)
   );
   return onSnapshot(
     q,
     (snapshot) => {
-      onData(
-        snapshot.docs.map((docSnap) => ({
-          ...(docSnap.data() as AuditLogRecord),
-          id: docSnap.id,
-        }))
-      );
+      const items = snapshot.docs.map((docSnap) => ({
+        ...(docSnap.data() as AuditLogRecord),
+        id: docSnap.id,
+      }));
+      items.sort((a, b) => {
+        const tsA = Date.parse(a.timestamp || '') || 0;
+        const tsB = Date.parse(b.timestamp || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return (b.timestamp || '').localeCompare(a.timestamp || '');
+      });
+      onData(items);
     },
     (error) => {
       onError?.(error);
@@ -258,9 +274,12 @@ export function subscribeToTeacherNotifications(
         ...(docSnap.data() as NotificationRecord),
         id: docSnap.id,
       }));
-      items.sort((a, b) =>
-        (b.createdAt || '').localeCompare(a.createdAt || '')
-      );
+      items.sort((a, b) => {
+        const tsA = Date.parse(a.createdAt || '') || 0;
+        const tsB = Date.parse(b.createdAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
       onData(items);
     },
     (error) => {
@@ -452,10 +471,41 @@ export async function mutateTeacherClass(
 
     if (input.classId) {
       const ref = doc(db, 'classes', input.classId);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const existingClass = snap.data() as ClassRecord;
+        const lifecycle = getClassLifecyclePermissions(existingClass, Date.now());
+        if (input.action === 'CANCEL' && !lifecycle.canCancel) {
+          throw new AuthDomainError(
+            lifecycle.isFinished ? 'CLASS_FINISHED' : 'ALREADY_CANCELLED',
+            lifecycle.isFinished
+              ? 'This class has already finished and cannot be cancelled.'
+              : 'This class is already cancelled.'
+          );
+        }
+        if (input.action === 'RESCHEDULE' && !lifecycle.canReschedule) {
+          throw new AuthDomainError(
+            lifecycle.isFinished ? 'CLASS_FINISHED' : 'CLASS_ALREADY_STARTED',
+            lifecycle.isFinished
+              ? 'This class has already finished and cannot be rescheduled.'
+              : 'This class has already started and is now permanent. Rescheduling is no longer allowed.'
+          );
+        }
+        if (input.action === 'EDIT' && !lifecycle.canEdit) {
+          throw new AuthDomainError(
+            lifecycle.isFinished ? 'CLASS_FINISHED' : 'CLASS_ALREADY_STARTED',
+            lifecycle.isFinished
+              ? 'This class has already finished and cannot be edited.'
+              : 'This class has already started and is now permanent. Editing is no longer allowed.'
+          );
+        }
+      }
+
       if (input.action === 'CANCEL') {
         await updateDoc(ref, {
           status: 'cancelled',
           held: false,
+          absencesFinalizedAt: null,
           cancelledAt: now,
           cancelledByUid: auth.currentUser.uid,
           ...(input.reason ? { cancelledReason: input.reason.trim() } : {}),

@@ -4,6 +4,8 @@ import {
   Calendar,
   CalendarClock,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Edit3,
   ExternalLink,
@@ -21,6 +23,7 @@ import {
   DEFAULT_ATTENDANCE_RADIUS_METERS,
   PROGRAMME_TIMEZONE_LABEL,
   formatLagosDateDisplay,
+  getClassLifecyclePermissions,
   getLagosNow,
   minutesToTime,
   resolveEffectiveClassStatus,
@@ -85,12 +88,49 @@ function getEffectiveStatusMeta(status: EffectiveClassStatus): {
     case 'rescheduled':
       return { label: 'Rescheduled', tone: 'warning' };
     case 'completed':
-      return { label: 'Completed', tone: 'neutral' };
+      return { label: 'Finished', tone: 'neutral' };
     case 'cancelled':
       return { label: 'Cancelled', tone: 'danger' };
     default:
       return { label: 'Upcoming', tone: 'info' };
   }
+}
+
+function buildPastDayGroups(
+  sourceClasses: ClassRecord[],
+  attendanceCountsByClass: Map<string, { present: number; absent: number }>,
+  lagosYesterday: string
+) {
+  const grouped = new Map<string, ClassRecord[]>();
+  for (const item of sourceClasses) {
+    const list = grouped.get(item.scheduledDate) ?? [];
+    list.push(item);
+    grouped.set(item.scheduledDate, list);
+  }
+  return Array.from(grouped.entries()).map(([date, dayClasses], index) => {
+    let present = 0;
+    let absent = 0;
+    for (const cls of dayClasses) {
+      const counts = attendanceCountsByClass.get(cls.id);
+      if (counts) {
+        present += counts.present;
+        absent += counts.absent;
+      }
+    }
+    const relativeLabel =
+      date === lagosYesterday
+        ? 'Yesterday'
+        : index === 0
+          ? 'Last Class Day'
+          : undefined;
+    return {
+      date,
+      relativeLabel,
+      classes: dayClasses,
+      present,
+      absent,
+    };
+  });
 }
 
 const SUB_NAME_PRESETS = [
@@ -144,6 +184,9 @@ export function TeacherClassesSection({
 
   const [filter, setFilter] = useState<ClassViewFilter>('upcoming');
   const [searchTerm, setSearchTerm] = useState('');
+  const [expandedPastDays, setExpandedPastDays] = useState<Set<string>>(
+    () => new Set()
+  );
 
   // Class details & online code modals
   const [detailsClass, setDetailsClass] = useState<ClassRecord | null>(null);
@@ -202,16 +245,49 @@ export function TeacherClassesSection({
     [classes, trustedNowMs]
   );
 
+  const cancelledClassIds = useMemo(
+    () =>
+      new Set(classes.filter((c) => c.status === 'cancelled').map((c) => c.id)),
+    [classes]
+  );
+
   const attendanceCountsByClass = useMemo(() => {
     const map = new Map<string, { present: number; absent: number }>();
     for (const record of attendance) {
+      if (cancelledClassIds.has(record.classId)) continue;
       const current = map.get(record.classId) ?? { present: 0, absent: 0 };
       if (record.status === 'present') current.present += 1;
       else if (record.status === 'absent') current.absent += 1;
       map.set(record.classId, current);
     }
     return map;
-  }, [attendance]);
+  }, [attendance, cancelledClassIds]);
+
+  const matchesClassSearch = (item: ClassRecord, query: string) => {
+    if (!query) return true;
+    return [
+      item.title,
+      item.subName ?? '',
+      item.description ?? '',
+      item.instructorName,
+      item.location ?? '',
+      item.locationAddress ?? '',
+      item.scheduledDate,
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query);
+  };
+
+  const allClassesNewestFirst = useMemo(
+    () =>
+      [...classes].sort((a, b) =>
+        `${b.scheduledDate}T${b.startTime}|${b.createdAt || ''}`.localeCompare(
+          `${a.scheduledDate}T${a.startTime}|${a.createdAt || ''}`
+        )
+      ),
+    [classes]
+  );
 
   const visibleClasses = useMemo(() => {
     const base =
@@ -221,24 +297,38 @@ export function TeacherClassesSection({
           ? pastHeld
           : filter === 'cancelled'
             ? cancelled
-            : [...upcoming, ...pastHeld, ...cancelled];
+            : allClassesNewestFirst;
     const query = searchTerm.trim().toLowerCase();
     if (!query) return base;
-    return base.filter((item) =>
-      [
-        item.title,
-        item.subName ?? '',
-        item.description ?? '',
-        item.instructorName,
-        item.location ?? '',
-        item.locationAddress ?? '',
-        item.scheduledDate,
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(query)
-    );
-  }, [filter, upcoming, pastHeld, cancelled, searchTerm]);
+    return base.filter((item) => matchesClassSearch(item, query));
+  }, [filter, upcoming, pastHeld, cancelled, allClassesNewestFirst, searchTerm]);
+
+  const lagosYesterday = useMemo(
+    () => getLagosNow(trustedNowMs - 86_400_000).date,
+    [trustedNowMs]
+  );
+
+  const allPastDayGroups = useMemo(
+    () => buildPastDayGroups(pastHeld, attendanceCountsByClass, lagosYesterday),
+    [pastHeld, attendanceCountsByClass, lagosYesterday]
+  );
+
+  const visiblePastDayGroups = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    const filtered = query
+      ? pastHeld.filter((item) => matchesClassSearch(item, query))
+      : pastHeld;
+    return buildPastDayGroups(filtered, attendanceCountsByClass, lagosYesterday);
+  }, [pastHeld, searchTerm, attendanceCountsByClass, lagosYesterday]);
+
+  const togglePastDay = (key: string) => {
+    setExpandedPastDays((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const hasSavedSettingsLocation = Boolean(
     settings?.physicalLocationName ||
@@ -305,6 +395,24 @@ export function TeacherClassesSection({
   };
 
   const openEditModal = (item: ClassRecord) => {
+    const perms = getClassLifecyclePermissions(item, trustedNowMs);
+    if (!perms.canEdit) {
+      showToast({
+        tone: 'warning',
+        title: perms.isFinished
+          ? 'Class is finished'
+          : perms.isInProgress
+            ? 'Class already started'
+            : 'Class is cancelled',
+        description: perms.isFinished
+          ? 'Finished classes cannot be edited. You can view attendance records or excuse absent students.'
+          : perms.isInProgress
+            ? 'Classes cannot be edited once they have started.'
+            : 'Cancelled classes cannot be edited.',
+      });
+      return;
+    }
+
     const isOnline =
       item.attendanceType === 'online' || item.deliveryMode === 'virtual';
     const fallbackWin = suggestAttendanceWindow(item.startTime, item.endTime);
@@ -369,6 +477,24 @@ export function TeacherClassesSection({
   };
 
   const openRescheduleModal = (item: ClassRecord) => {
+    const perms = getClassLifecyclePermissions(item, trustedNowMs);
+    if (!perms.canReschedule) {
+      showToast({
+        tone: 'warning',
+        title: perms.isFinished
+          ? 'Class is finished'
+          : perms.isInProgress
+            ? 'Class already started'
+            : 'Class is cancelled',
+        description: perms.isFinished
+          ? 'Finished classes cannot be rescheduled.'
+          : perms.isInProgress
+            ? 'Classes cannot be rescheduled once they have started.'
+            : 'Cancelled classes cannot be rescheduled.',
+      });
+      return;
+    }
+
     const fallbackWin = suggestAttendanceWindow(item.startTime, item.endTime);
     setRescheduleTarget(item);
     setNewDate(item.scheduledDate);
@@ -674,14 +800,12 @@ export function TeacherClassesSection({
       header: 'Actions',
       align: 'right',
       render: (row) => {
-        const effective = resolveEffectiveClassStatus(row, trustedNowMs);
+        const perms = getClassLifecyclePermissions(row, trustedNowMs);
         const isOnline =
           row.attendanceType === 'online' || row.deliveryMode === 'virtual';
-        const canModifyTimeline =
-          effective !== 'cancelled' && effective !== 'completed';
         return (
           <div className="flex items-center justify-end gap-1.5">
-            {isOnline && effective !== 'cancelled' ? (
+            {isOnline && perms.canManageAttendanceCodes ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -699,7 +823,7 @@ export function TeacherClassesSection({
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Details</span>
             </Button>
-            {effective !== 'cancelled' ? (
+            {perms.canEdit ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -709,28 +833,28 @@ export function TeacherClassesSection({
                 <span>Edit</span>
               </Button>
             ) : null}
-            {canModifyTimeline ? (
-              <>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openRescheduleModal(row)}
-                >
-                  <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Reschedule</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  onClick={() => {
-                    setCancelReason('');
-                    setCancelTarget(row);
-                  }}
-                >
-                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cancel</span>
-                </Button>
-              </>
+            {perms.canReschedule ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openRescheduleModal(row)}
+              >
+                <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Reschedule</span>
+              </Button>
+            ) : null}
+            {perms.canCancel ? (
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => {
+                  setCancelReason('');
+                  setCancelTarget(row);
+                }}
+              >
+                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cancel</span>
+              </Button>
             ) : null}
           </div>
         );
@@ -777,7 +901,7 @@ export function TeacherClassesSection({
         <StatCard
           label="Past Classes"
           value={pastHeld.length}
-          helper="Completed programme sessions"
+          helper="Finished programme sessions"
           icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
           loading={loading}
         />
@@ -814,36 +938,306 @@ export function TeacherClassesSection({
         />
       </FilterBar>
 
-      <DataTable
-        columns={columns}
-        data={visibleClasses}
-        rowKey={(row) => row.id}
-        loading={loading}
-        caption="Programme classes"
-        emptyState={
+      {filter === 'past' ? (
+        loading ? (
+          <div className="space-y-3">
+            <div className="h-16 animate-pulse rounded-xl bg-slate-100" />
+            <div className="h-16 animate-pulse rounded-xl bg-slate-100" />
+          </div>
+        ) : visiblePastDayGroups.length === 0 ? (
           <EmptyState
             icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
             title={
               classes.length === 0
                 ? 'No classes created yet'
-                : 'No matching classes'
+                : 'No matching past classes'
             }
             description={
               classes.length === 0
                 ? 'Schedule your first physical or online class session.'
-                : 'Adjust your filter or search term.'
-            }
-            action={
-              classes.length === 0 ? (
-                <Button onClick={openCreateModal}>
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>Create Class</span>
-                </Button>
-              ) : undefined
+                : 'Adjust your search term or switch tabs to view other classes.'
             }
           />
-        }
-      />
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[#64748B]">
+                Newest day shown first. Tap any day thumbnail to expand its classes and actions.
+              </p>
+              {visiblePastDayGroups.length > 1 && !searchTerm.trim() ? (
+                <div className="flex items-center gap-3 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedPastDays(
+                        new Set(visiblePastDayGroups.map((g) => `past:${g.date}`))
+                      )
+                    }
+                    className="text-[#2563EB] hover:underline cursor-pointer"
+                  >
+                    Expand All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedPastDays(new Set())}
+                    className="text-[#64748B] hover:text-[#102A43] hover:underline cursor-pointer"
+                  >
+                    Shrink All
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            {visiblePastDayGroups.map((group) => {
+              const expandKey = `past:${group.date}`;
+              const isExpanded =
+                Boolean(searchTerm.trim()) || expandedPastDays.has(expandKey);
+              const titlePreview = group.classes.map((c) => c.title).join(' · ');
+
+              return (
+                <div
+                  key={expandKey}
+                  className={`overflow-hidden rounded-xl border transition-all ${
+                    group.relativeLabel
+                      ? 'border-[#BFDBFE] bg-white shadow-xs'
+                      : 'border-[#E2E8F0] bg-white'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => togglePastDay(expandKey)}
+                    className="flex w-full cursor-pointer flex-col gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F8FAFC] sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="flex min-w-0 items-start gap-3">
+                      <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
+                        <Calendar className="h-4 w-4" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-display text-sm font-bold text-[#102A43]">
+                            {formatLagosDateDisplay(group.date)}
+                          </span>
+                          {group.relativeLabel ? (
+                            <span className="inline-flex items-center rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#1D4ED8]">
+                              {group.relativeLabel}
+                            </span>
+                          ) : null}
+                          <span className="text-xs font-medium text-[#64748B] tabular-nums">
+                            {group.classes.length}{' '}
+                            {group.classes.length === 1 ? 'class' : 'classes'}
+                          </span>
+                        </div>
+                        <p className="truncate text-xs text-[#64748B]">
+                          {titlePreview}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        {group.present > 0 || group.absent > 0 ? (
+                          <>
+                            <StatusBadge
+                              label={`${group.present} Present`}
+                              tone="success"
+                            />
+                            <StatusBadge
+                              label={`${group.absent} Absent`}
+                              tone={group.absent > 0 ? 'danger' : 'neutral'}
+                            />
+                          </>
+                        ) : (
+                          <StatusBadge label="No records" tone="neutral" />
+                        )}
+                      </div>
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#102A43]">
+                        <span>{isExpanded ? 'Shrink' : 'Expand'}</span>
+                        {isExpanded ? (
+                          <ChevronUp
+                            className="h-3.5 w-3.5 text-[#2563EB]"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <ChevronDown
+                            className="h-3.5 w-3.5 text-[#2563EB]"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
+                    </div>
+                  </button>
+
+                  {isExpanded ? (
+                    <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:p-4">
+                      <DataTable
+                        columns={columns}
+                        data={group.classes}
+                        rowKey={(row) => row.id}
+                        caption={`Classes for ${formatLagosDateDisplay(group.date)}`}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        <div className="space-y-6">
+          <DataTable
+            columns={columns}
+            data={visibleClasses}
+            rowKey={(row) => row.id}
+            loading={loading}
+            caption="Programme classes"
+            emptyState={
+              <EmptyState
+                icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+                title={
+                  classes.length === 0
+                    ? 'No classes created yet'
+                    : 'No matching classes'
+                }
+                description={
+                  classes.length === 0
+                    ? 'Schedule your first physical or online class session.'
+                    : 'Adjust your filter or search term.'
+                }
+                action={
+                  classes.length === 0 ? (
+                    <Button onClick={openCreateModal}>
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      <span>Create Class</span>
+                    </Button>
+                  ) : undefined
+                }
+              />
+            }
+          />
+
+          {filter === 'upcoming' &&
+          !searchTerm.trim() &&
+          allPastDayGroups.length > 0 ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-[#102A43]">
+                    {allPastDayGroups[0].relativeLabel === 'Yesterday'
+                      ? "Yesterday's Classes"
+                      : "Last Day's Classes"}
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Tap to expand and inspect attendance records, codes, or class details.
+                  </p>
+                </div>
+                {allPastDayGroups.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => setFilter('past')}
+                    className="text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                  >
+                    View all {allPastDayGroups.length} past days
+                  </button>
+                ) : null}
+              </div>
+
+              {(() => {
+                const latestGroup = allPastDayGroups[0];
+                const expandKey = `recent:${latestGroup.date}`;
+                const isExpanded = expandedPastDays.has(expandKey);
+                const titlePreview = latestGroup.classes
+                  .map((c) => c.title)
+                  .join(' · ');
+
+                return (
+                  <div className="overflow-hidden rounded-xl border border-[#BFDBFE] bg-white shadow-xs">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => togglePastDay(expandKey)}
+                      className="flex w-full cursor-pointer flex-col gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F8FAFC] sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
+                          <Calendar className="h-4 w-4" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-display text-sm font-bold text-[#102A43]">
+                              {formatLagosDateDisplay(latestGroup.date)}
+                            </span>
+                            {latestGroup.relativeLabel ? (
+                              <span className="inline-flex items-center rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#1D4ED8]">
+                                {latestGroup.relativeLabel}
+                              </span>
+                            ) : null}
+                            <span className="text-xs font-medium text-[#64748B] tabular-nums">
+                              {latestGroup.classes.length}{' '}
+                              {latestGroup.classes.length === 1
+                                ? 'class'
+                                : 'classes'}
+                            </span>
+                          </div>
+                          <p className="truncate text-xs text-[#64748B]">
+                            {titlePreview}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          {latestGroup.present > 0 || latestGroup.absent > 0 ? (
+                            <>
+                              <StatusBadge
+                                label={`${latestGroup.present} Present`}
+                                tone="success"
+                              />
+                              <StatusBadge
+                                label={`${latestGroup.absent} Absent`}
+                                tone={
+                                  latestGroup.absent > 0 ? 'danger' : 'neutral'
+                                }
+                              />
+                            </>
+                          ) : (
+                            <StatusBadge label="No records" tone="neutral" />
+                          )}
+                        </div>
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#102A43]">
+                          <span>{isExpanded ? 'Shrink' : 'Expand'}</span>
+                          {isExpanded ? (
+                            <ChevronUp
+                              className="h-3.5 w-3.5 text-[#2563EB]"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ChevronDown
+                              className="h-3.5 w-3.5 text-[#2563EB]"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </span>
+                      </div>
+                    </button>
+
+                    {isExpanded ? (
+                      <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-3 sm:p-4">
+                        <DataTable
+                          columns={columns}
+                          data={latestGroup.classes}
+                          rowKey={(row) => row.id}
+                          caption={`Classes for ${formatLagosDateDisplay(latestGroup.date)}`}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })()}
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* Class Details Modal */}
       {detailsClass ? (
@@ -853,62 +1247,69 @@ export function TeacherClassesSection({
           title={detailsClass.title}
           description={`${formatLagosDateDisplay(detailsClass.scheduledDate)} · ${detailsClass.startTime}–${detailsClass.endTime} WAT`}
           size="md"
-          footer={
-            <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <Link
-                to={`/teacher/attendance?classId=${encodeURIComponent(detailsClass.id)}`}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-medium text-[#172033] hover:bg-[#F8FAFC]"
-              >
-                <CheckSquare className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
-                <span>Attendance Records</span>
-              </Link>
-              <div className="flex flex-wrap items-center gap-2">
-                {(detailsClass.attendanceType === 'online' ||
-                  detailsClass.deliveryMode === 'virtual') &&
-                detailsClass.status !== 'cancelled' ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const target = detailsClass;
-                      setDetailsClass(null);
-                      setCodesModalClass(target);
-                    }}
-                  >
-                    <KeyRound className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
-                    <span>Attendance Codes</span>
-                  </Button>
-                ) : null}
-                {detailsClass.status !== 'cancelled' ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const target = detailsClass;
-                      setDetailsClass(null);
-                      openEditModal(target);
-                    }}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Edit</span>
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => setDetailsClass(null)}
-                >
-                  Close
-                </Button>
-              </div>
-            </div>
-          }
-        >
-          {(() => {
-            const effective = resolveEffectiveClassStatus(
+          footer={(() => {
+            const detailsPerms = getClassLifecyclePermissions(
               detailsClass,
               trustedNowMs
             );
+            return (
+              <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                <Link
+                  to={`/teacher/attendance?classId=${encodeURIComponent(detailsClass.id)}`}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2 text-xs font-medium text-[#172033] hover:bg-[#F8FAFC]"
+                >
+                  <CheckSquare className="h-4 w-4 text-[#2563EB]" aria-hidden="true" />
+                  <span>Attendance Records</span>
+                </Link>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(detailsClass.attendanceType === 'online' ||
+                    detailsClass.deliveryMode === 'virtual') &&
+                  detailsPerms.canManageAttendanceCodes ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const target = detailsClass;
+                        setDetailsClass(null);
+                        setCodesModalClass(target);
+                      }}
+                    >
+                      <KeyRound className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+                      <span>Attendance Codes</span>
+                    </Button>
+                  ) : null}
+                  {detailsPerms.canEdit ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const target = detailsClass;
+                        setDetailsClass(null);
+                        openEditModal(target);
+                      }}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => setDetailsClass(null)}
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+        >
+          {(() => {
+            const perms = getClassLifecyclePermissions(
+              detailsClass,
+              trustedNowMs
+            );
+            const effective = perms.effectiveStatus;
             const meta = getEffectiveStatusMeta(effective);
             const isOnline =
               detailsClass.attendanceType === 'online' ||
@@ -958,6 +1359,20 @@ export function TeacherClassesSection({
                     tone="warning"
                     title="Reschedule Note"
                     message={detailsClass.rescheduleReason}
+                  />
+                ) : null}
+
+                {perms.isFinished ? (
+                  <AlertBanner
+                    tone="info"
+                    title="Class Finished"
+                    message="This class has finished and is permanently locked. You can view who is present or absent, and excuse absent students from Attendance Records."
+                  />
+                ) : perms.isInProgress ? (
+                  <AlertBanner
+                    tone="warning"
+                    title="Class In Progress"
+                    message="Schedule and class details are permanent once a class starts. If you cancel while it is going on, all recorded attendance for this session will be removed from every student."
                   />
                 ) : null}
 
@@ -1030,7 +1445,11 @@ export function TeacherClassesSection({
                     ) : (
                       <AlertBanner
                         tone="info"
-                        message="No GPS coordinates pinned for this class yet. Edit the class to pin and confirm classroom coordinates on OpenStreetMap."
+                        message={
+                          perms.canEdit
+                            ? 'No GPS coordinates pinned for this class yet. Edit the class to pin and confirm classroom coordinates on OpenStreetMap.'
+                            : 'No GPS coordinates were pinned for this class.'
+                        }
                       />
                     )}
                   </div>
@@ -1060,9 +1479,11 @@ export function TeacherClassesSection({
                     ) : null}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <p className="text-[11px] text-[#475569]">
-                        Generate 12-character check-in codes with limited or unlimited submissions while attendance is open.
+                        {perms.canManageAttendanceCodes
+                          ? 'Generate 12-character check-in codes with limited or unlimited submissions while attendance is open.'
+                          : 'Attendance code management is closed for this class.'}
                       </p>
-                      {detailsClass.status !== 'cancelled' ? (
+                      {perms.canManageAttendanceCodes ? (
                         <Button
                           type="button"
                           size="sm"
@@ -1679,8 +2100,20 @@ export function TeacherClassesSection({
           className="space-y-4"
         >
           <AlertBanner
-            tone="warning"
-            message="This marks the class as Cancelled while preserving its record. It will not count as a held class in attendance percentages, and approved students will be notified."
+            tone={
+              cancelTarget &&
+              getClassLifecyclePermissions(cancelTarget, trustedNowMs)
+                .isInProgress
+                ? 'error'
+                : 'warning'
+            }
+            message={
+              cancelTarget &&
+              getClassLifecyclePermissions(cancelTarget, trustedNowMs)
+                .isInProgress
+                ? 'This class is currently in progress. Cancelling it now will permanently remove and subtract all recorded Present, Absent, and Excused attendance for every student in this session, exclude it from percentages, and notify approved students.'
+                : 'This marks the class as Cancelled, removes any recorded attendance for it, excludes it from attendance percentages, and notifies approved students.'
+            }
           />
           <FormInput
             label="Cancellation Reason (Optional)"

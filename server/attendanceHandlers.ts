@@ -16,6 +16,7 @@ import {
 } from '../shared/attendance.js';
 import {
   DEFAULT_ATTENDANCE_RADIUS_METERS,
+  getClassLifecyclePermissions,
   resolveEffectiveClassStatus,
   toLagosEpochMs,
   type ScheduleableClassLike,
@@ -523,11 +524,22 @@ export async function handleTeacherAttendanceCodeMutation(
       throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
     }
     const cls = classSnap.data()!;
-    if (cls.status === 'cancelled') {
+    const lifecycle = getClassLifecyclePermissions(
+      cls as ScheduleableClassLike,
+      nowMs
+    );
+    if (lifecycle.isCancelled) {
       throw new HttpRouteError(
         400,
         'CLASS_CANCELLED',
         'Attendance codes cannot be generated for a cancelled class.'
+      );
+    }
+    if (lifecycle.isFinished || !lifecycle.canManageAttendanceCodes) {
+      throw new HttpRouteError(
+        409,
+        'CLASS_FINISHED',
+        'This class has already finished. New attendance codes cannot be generated.'
       );
     }
 
@@ -657,6 +669,23 @@ export async function handleTeacherAttendanceCodeMutation(
           'ALREADY_REVOKED',
           'This attendance code has already been revoked.'
         );
+      }
+
+      if (typeof data.classId === 'string' && data.classId) {
+        const classSnap = await tx.get(db.collection('classes').doc(data.classId));
+        if (classSnap.exists) {
+          const lifecycle = getClassLifecyclePermissions(
+            classSnap.data() as ScheduleableClassLike,
+            nowMs
+          );
+          if (lifecycle.isFinished) {
+            throw new HttpRouteError(
+              409,
+              'CLASS_FINISHED',
+              'This class has already finished. Attendance codes can no longer be modified.'
+            );
+          }
+        }
       }
 
       tx.set(

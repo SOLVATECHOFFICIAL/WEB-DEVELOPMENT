@@ -124,7 +124,12 @@ export function subscribeToAllAttendanceCodes(
         ...(docSnap.data() as OnlineAttendanceCodeRecord),
         id: docSnap.id,
       }));
-      items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      items.sort((a, b) => {
+        const tsA = Date.parse(a.createdAt || '') || 0;
+        const tsB = Date.parse(b.createdAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
       onData(items);
     },
     (error) => {
@@ -154,7 +159,12 @@ export function subscribeToClassAttendanceCodes(
         ...(docSnap.data() as OnlineAttendanceCodeRecord),
         id: docSnap.id,
       }));
-      items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      items.sort((a, b) => {
+        const tsA = Date.parse(a.createdAt || '') || 0;
+        const tsB = Date.parse(b.createdAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
       onData(items);
     },
     (error) => {

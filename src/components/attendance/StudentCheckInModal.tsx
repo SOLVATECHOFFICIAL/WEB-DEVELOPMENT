@@ -210,6 +210,7 @@ function StudentCheckInContent({
   const isOnline =
     classItem.attendanceType === 'online' ||
     classItem.deliveryMode === 'virtual';
+  const isStrictPreview = !isOnline && initialMode === 'preview';
   const hasCoordinates =
     typeof classItem.latitude === 'number' &&
     typeof classItem.longitude === 'number';
@@ -255,9 +256,9 @@ function StudentCheckInContent({
   }, []);
 
   // Step 1 (Auto Check-In mode): roll spinner -> read GPS -> if in range, record immediately and tick!
-  // If outside range or GPS fails, switch cleanly to the live circle preview map.
+  // If outside range or GPS fails, switch cleanly to the live circle map.
   useEffect(() => {
-    if (!shouldAutoCheckOnOpen) {
+    if (!shouldAutoCheckOnOpen || isStrictPreview) {
       return;
     }
 
@@ -271,7 +272,7 @@ function StudentCheckInContent({
 
         if (gps.accuracy > MAX_STUDENT_GPS_ACCURACY_METERS) {
           setErrorMsg(
-            `Your device location accuracy (±${Math.round(gps.accuracy)} m) is too coarse to verify check-in. Preview your live spot below and refresh when ready.`
+            `Your device location accuracy (±${Math.round(gps.accuracy)} m) is too coarse to verify check-in. Move to a clearer spot and retry.`
           );
           setViewPhase('preview');
           return;
@@ -329,6 +330,7 @@ function StudentCheckInContent({
     };
   }, [
     shouldAutoCheckOnOpen,
+    isStrictPreview,
     classItem.id,
     classItem.latitude,
     classItem.longitude,
@@ -336,7 +338,7 @@ function StudentCheckInContent({
     showToast,
   ]);
 
-  // Step 2 (Live Map Preview): stream live GPS position continuously so student can walk into the circle
+  // Step 2 (Live Map): stream live GPS position continuously so student can walk into the circle
   useEffect(() => {
     if (
       isOnline ||
@@ -460,7 +462,7 @@ function StudentCheckInContent({
       );
       if (dist <= permittedRadius) {
         setOutsideWarning(null);
-      } else {
+      } else if (!isStrictPreview) {
         setOutsideWarning(
           `You are ${dist} m from the classroom pin — move ${dist - permittedRadius} m closer into the blue circle.`
         );
@@ -473,7 +475,8 @@ function StudentCheckInContent({
   };
 
   const handlePhysicalMarkAttendance = async () => {
-    if (isBusy) return;
+    // Preview mode must NEVER mark attendance.
+    if (isStrictPreview || isBusy) return;
     setErrorMsg(null);
     setOutsideWarning(null);
     setSuccessMsg(null);
@@ -603,8 +606,8 @@ function StudentCheckInContent({
 
   const modalTitle = isOnline
     ? 'Mark Online Attendance'
-    : initialMode === 'preview' && viewPhase !== 'success'
-      ? 'Classroom Location Preview'
+    : isStrictPreview
+      ? 'Preview Classroom Location'
       : 'Mark Physical Attendance';
 
   return (
@@ -619,6 +622,10 @@ function StudentCheckInContent({
           <Button variant="primary" onClick={handleClose}>
             Done
           </Button>
+        ) : isStrictPreview ? (
+          <Button variant="outline" onClick={handleClose}>
+            Cancel Preview
+          </Button>
         ) : (
           <Button variant="outline" onClick={handleClose} disabled={isBusy}>
             Close
@@ -631,22 +638,28 @@ function StudentCheckInContent({
           <span className="font-medium text-[#475569]">
             {isOnline
               ? 'Online Session Verification'
-              : 'In-Person Classroom Check-In'}
+              : isStrictPreview
+                ? 'Location Preview Only (Does Not Mark Attendance)'
+                : 'In-Person Classroom Check-In'}
           </span>
           <StatusBadge
             label={
-              windowInfo.state === 'open'
-                ? 'Attendance Open'
-                : windowInfo.state === 'before_open'
-                  ? 'Not Open Yet'
-                  : 'Attendance Closed'
+              isStrictPreview
+                ? 'Preview Mode'
+                : windowInfo.state === 'open'
+                  ? 'Attendance Open'
+                  : windowInfo.state === 'before_open'
+                    ? 'Not Open Yet'
+                    : 'Attendance Closed'
             }
             tone={
-              windowInfo.state === 'open'
-                ? 'success'
-                : windowInfo.state === 'before_open'
-                  ? 'info'
-                  : 'neutral'
+              isStrictPreview
+                ? 'info'
+                : windowInfo.state === 'open'
+                  ? 'success'
+                  : windowInfo.state === 'before_open'
+                    ? 'info'
+                    : 'neutral'
             }
           />
         </div>
@@ -728,8 +741,17 @@ function StudentCheckInContent({
           </form>
         ) : (
           <div className="space-y-3.5">
-            {errorMsg ? <AlertBanner tone="error" message={errorMsg} /> : null}
-            {!errorMsg && outsideWarning ? (
+            {isStrictPreview ? (
+              <div className="rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs leading-relaxed text-[#1E40AF]">
+                <span className="font-semibold text-[#102A43]">How Preview Works:</span>{' '}
+                Walk closer to the blue circle and tap <span className="font-semibold">Refresh GPS</span> to check your distance. When it shows you are inside the circle, tap <span className="font-semibold">Cancel Preview</span> and then press <span className="font-semibold">Mark Attendance</span> on the class card.
+              </div>
+            ) : null}
+
+            {!isStrictPreview && errorMsg ? (
+              <AlertBanner tone="error" message={errorMsg} />
+            ) : null}
+            {!isStrictPreview && !errorMsg && outsideWarning ? (
               <AlertBanner tone="warning" message={outsideWarning} />
             ) : null}
             {activeGeoWarning ? (
@@ -782,21 +804,36 @@ function StudentCheckInContent({
 
             {hasCoordinates ? (
               <div
-                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                className={`flex flex-col gap-3 rounded-xl border px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
                   liveDistanceMeters === null
                     ? 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
                     : isInsideCircle
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
                       : 'border-amber-200 bg-amber-50 text-amber-950'
                 }`}
               >
-                <div className="min-w-0">
+                <div className="min-w-0 space-y-0.5">
                   {liveDistanceMeters !== null ? (
-                    <p className="font-semibold tabular-nums">
-                      {isInsideCircle
-                        ? `Inside check-in zone (${liveDistanceMeters} m from center · GPS ±${Math.round(liveGps!.accuracy)} m)`
-                        : `${liveDistanceMeters} m away — move ${liveDistanceMeters - permittedRadius} m closer into the blue circle`}
-                    </p>
+                    <>
+                      <p className="font-semibold tabular-nums">
+                        {isInsideCircle
+                          ? `You are inside the circle (${liveDistanceMeters} m from center · GPS ±${Math.round(liveGps!.accuracy)} m)`
+                          : `${liveDistanceMeters} m away — move ${liveDistanceMeters - permittedRadius} m closer into the blue circle`}
+                      </p>
+                      {isStrictPreview && isInsideCircle ? (
+                        <p className="text-[11px] font-medium text-emerald-900">
+                          {windowInfo.state === 'open'
+                            ? 'Tap "Cancel Preview" below, then tap "Mark Attendance" to record your stand.'
+                            : windowInfo.state === 'before_open'
+                              ? `You are in range. Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT — cancel preview and tap "Mark Attendance" once open.`
+                              : 'You are in range, though the attendance window for this session has closed.'}
+                        </p>
+                      ) : isStrictPreview ? (
+                        <p className="text-[11px] text-amber-900">
+                          Move closer to the circle and tap Refresh GPS to update your distance.
+                        </p>
+                      ) : null}
+                    </>
                   ) : (
                     <p className="font-medium">
                       {isLocatingLive
@@ -806,23 +843,39 @@ function StudentCheckInContent({
                   )}
                 </div>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  loading={locatingLive}
-                  onClick={() => void handleRefreshLiveGps()}
-                  disabled={isLocatingLive}
-                >
-                  {!locatingLive ? (
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : null}
-                  <span>Refresh GPS</span>
-                </Button>
+                {!isStrictPreview ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={locatingLive}
+                    onClick={() => void handleRefreshLiveGps()}
+                    disabled={isLocatingLive}
+                  >
+                    {!locatingLive ? (
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : null}
+                    <span>Refresh GPS</span>
+                  </Button>
+                ) : null}
               </div>
             ) : null}
 
-            {windowInfo.state === 'open' ? (
+            {isStrictPreview ? (
+              <Button
+                type="button"
+                fullWidth
+                variant="primary"
+                loading={locatingLive}
+                onClick={() => void handleRefreshLiveGps()}
+                disabled={!hasCoordinates || isLocatingLive}
+              >
+                {!locatingLive ? (
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                ) : null}
+                <span>Refresh GPS</span>
+              </Button>
+            ) : windowInfo.state === 'open' ? (
               <Button
                 type="button"
                 fullWidth
@@ -851,7 +904,7 @@ function StudentCheckInContent({
             ) : (
               <div className="rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2.5 text-center text-xs font-medium text-[#1E40AF]">
                 {windowInfo.state === 'before_open'
-                  ? `Live preview active. Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT.`
+                  ? `Attendance opens at ${classItem.attendanceOpensAt || classItem.startTime} WAT.`
                   : 'The attendance window for this class has closed.'}
               </div>
             )}

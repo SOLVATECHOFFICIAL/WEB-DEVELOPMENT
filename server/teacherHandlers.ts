@@ -689,7 +689,11 @@ export async function handleListTeacherAdmins(
   }
 
   const admins = Array.from(entryMap.values()).sort((a, b) => {
-    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+    const aMs = Date.parse(a.createdAt || a.updatedAt || '');
+    const bMs = Date.parse(b.createdAt || b.updatedAt || '');
+    const safeAMs = Number.isNaN(aMs) ? 0 : aMs;
+    const safeBMs = Number.isNaN(bMs) ? 0 : bMs;
+    if (safeBMs !== safeAMs) return safeBMs - safeAMs;
     if (a.status !== b.status) return a.status === 'ACTIVE' ? -1 : 1;
     return a.email.localeCompare(b.email);
   });

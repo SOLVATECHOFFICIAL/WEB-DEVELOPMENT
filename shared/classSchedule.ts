@@ -251,6 +251,48 @@ export function resolveEffectiveClassStatus(
   return 'upcoming';
 }
 
+export interface ClassLifecyclePermissions {
+  effectiveStatus: EffectiveClassStatus;
+  isBeforeStart: boolean;
+  isInProgress: boolean;
+  isFinished: boolean;
+  isCancelled: boolean;
+  canEdit: boolean;
+  canReschedule: boolean;
+  canCancel: boolean;
+  canManageAttendanceCodes: boolean;
+  canExcuseAbsences: boolean;
+}
+
+export function getClassLifecyclePermissions(
+  cls: ScheduleableClassLike,
+  nowMs: number = Date.now()
+): ClassLifecyclePermissions {
+  const effectiveStatus = resolveEffectiveClassStatus(cls, nowMs);
+  const isBeforeStart =
+    effectiveStatus === 'upcoming' || effectiveStatus === 'rescheduled';
+  const isInProgress = effectiveStatus === 'in_progress';
+  const isFinished = effectiveStatus === 'completed';
+  const isCancelled = effectiveStatus === 'cancelled';
+
+  return {
+    effectiveStatus,
+    isBeforeStart,
+    isInProgress,
+    isFinished,
+    isCancelled,
+    // Before start: full schedule & details control. Once started, finished, or cancelled: permanent.
+    canEdit: isBeforeStart,
+    canReschedule: isBeforeStart,
+    // Can cancel before start or while currently going on; never once finished or already cancelled.
+    canCancel: isBeforeStart || isInProgress,
+    // Attendance codes can only be created/revoked before or during the session (not once finished/cancelled).
+    canManageAttendanceCodes: isBeforeStart || isInProgress,
+    // Once finished (or in progress), absent students can be excused; cancelled sessions are excluded.
+    canExcuseAbsences: isInProgress || isFinished,
+  };
+}
+
 export function formatLagosDateDisplay(dateStr?: string): string {
   if (!dateStr) return '—';
   const epoch = toLagosEpochMs(dateStr, '12:00');

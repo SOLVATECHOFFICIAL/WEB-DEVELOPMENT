@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Eye,
@@ -19,6 +21,7 @@ import {
   PROGRAMME_TIMEZONE_LABEL,
   buildGoogleMapsDirectionsUrl,
   formatLagosDateDisplay,
+  getLagosNow,
   resolveEffectiveClassStatus,
   sanitizeSafeHttpUrl,
   type EffectiveClassStatus,
@@ -45,6 +48,15 @@ import type { AttendanceRecord, ClassRecord } from '../../types/programme';
 
 type ClassesTab = 'upcoming' | 'past';
 
+interface PastDayGroup {
+  date: string;
+  relativeLabel?: string;
+  classes: ClassRecord[];
+  presentCount: number;
+  absentCount: number;
+  cancelledCount: number;
+}
+
 function getEffectiveStatusMeta(status: EffectiveClassStatus): {
   label: string;
   tone: StatusTone;
@@ -55,7 +67,7 @@ function getEffectiveStatusMeta(status: EffectiveClassStatus): {
     case 'rescheduled':
       return { label: 'Rescheduled', tone: 'warning' };
     case 'completed':
-      return { label: 'Completed', tone: 'neutral' };
+      return { label: 'Finished', tone: 'neutral' };
     case 'cancelled':
       return { label: 'Cancelled', tone: 'danger' };
     default:
@@ -72,6 +84,7 @@ export function StudentClassesSection({
 }) {
   const trustedNowMs = useTrustedNow();
   const [tab, setTab] = useState<ClassesTab>('upcoming');
+  const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
   const [selectedClass, setSelectedClass] = useState<ClassRecord | null>(null);
   const [checkInState, setCheckInState] = useState<{
     item: ClassRecord;
@@ -91,7 +104,87 @@ export function StudentClassesSection({
     return map;
   }, [attendance]);
 
-  const displayedClasses = tab === 'upcoming' ? upcoming : previous;
+  const lagosYesterday = useMemo(
+    () => getLagosNow(trustedNowMs - 86_400_000).date,
+    [trustedNowMs]
+  );
+
+  // Group past classes by date (preserving newest-first order) so each day shrinks into a compact thumbnail.
+  const pastDayGroups = useMemo<PastDayGroup[]>(() => {
+    const grouped = new Map<string, ClassRecord[]>();
+    for (const item of previous) {
+      const list = grouped.get(item.scheduledDate) ?? [];
+      list.push(item);
+      grouped.set(item.scheduledDate, list);
+    }
+
+    return Array.from(grouped.entries()).map(([date, dayClasses], index) => {
+      let presentCount = 0;
+      let absentCount = 0;
+      let cancelledCount = 0;
+      for (const cls of dayClasses) {
+        if (cls.status === 'cancelled') {
+          cancelledCount += 1;
+          continue;
+        }
+        const rec = attendanceByClassId.get(cls.id);
+        if (rec?.status === 'present') presentCount += 1;
+        else if (rec?.status === 'absent') absentCount += 1;
+      }
+
+      const relativeLabel =
+        date === lagosYesterday
+          ? 'Yesterday'
+          : index === 0
+            ? 'Last Class Day'
+            : undefined;
+
+      return {
+        date,
+        relativeLabel,
+        classes: dayClasses,
+        presentCount,
+        absentCount,
+        cancelledCount,
+      };
+    });
+  }, [previous, attendanceByClassId, lagosYesterday]);
+
+  const toggleDayExpanded = (key: string) => {
+    setExpandedDays((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const expandAllPastDays = () => {
+    setExpandedDays(new Set(pastDayGroups.map((group) => `past:${group.date}`)));
+  };
+
+  const collapseAllPastDays = () => {
+    setExpandedDays((prev) => {
+      const next = new Set(prev);
+      for (const group of pastDayGroups) {
+        next.delete(`past:${group.date}`);
+      }
+      return next;
+    });
+  };
+
+  const hasUpcomingPhysicalWithMap = useMemo(
+    () =>
+      upcoming.some(
+        (item) =>
+          item.attendanceType !== 'online' &&
+          item.deliveryMode !== 'virtual' &&
+          item.status !== 'cancelled' &&
+          typeof item.latitude === 'number' &&
+          typeof item.longitude === 'number'
+      ),
+    [upcoming]
+  );
 
   const renderAttendanceAction = (item: ClassRecord) => {
     const record = attendanceByClassId.get(item.id);
@@ -172,6 +265,279 @@ export function StudentClassesSection({
     );
   };
 
+  const renderClassCard = (item: ClassRecord) => {
+    const effectiveStatus = resolveEffectiveClassStatus(item, trustedNowMs);
+    const statusMeta = getEffectiveStatusMeta(effectiveStatus);
+    const isOnline =
+      item.attendanceType === 'online' || item.deliveryMode === 'virtual';
+    const physicalLocation = item.location || item.locationOrLink;
+    const hasCoordinates =
+      !isOnline &&
+      typeof item.latitude === 'number' &&
+      typeof item.longitude === 'number';
+    const directionsUrl = hasCoordinates
+      ? buildGoogleMapsDirectionsUrl(item.latitude!, item.longitude!)
+      : null;
+    const joinUrl = isOnline
+      ? sanitizeSafeHttpUrl(item.meetingLink || item.locationOrLink)
+      : null;
+
+    return (
+      <Card key={item.id} padding="md" interactive>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-1">
+            <button
+              type="button"
+              onClick={() => setSelectedClass(item)}
+              className="text-left font-display text-base font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
+            >
+              {item.title}
+            </button>
+            <p className="text-xs font-semibold text-[#2563EB]">
+              {item.subName ? `${item.subName} · ` : ''}
+              {isOnline ? 'Online Session' : 'Physical Session'}
+            </p>
+            {item.description ? (
+              <p className="text-sm leading-relaxed text-[#475569]">
+                {item.description}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <StatusBadge label={statusMeta.label} tone={statusMeta.tone} />
+          </div>
+        </div>
+
+        {effectiveStatus === 'cancelled' && item.cancelledReason ? (
+          <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            <span className="font-semibold">Cancelled:</span>{' '}
+            {item.cancelledReason}
+          </p>
+        ) : null}
+
+        <dl className="mt-4 grid gap-3 border-t border-[#E2E8F0] pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <dt className="text-[#64748B]">Date</dt>
+            <dd className="mt-1 flex items-center gap-1.5 font-medium text-[#172033]">
+              <Calendar
+                className="h-3.5 w-3.5 text-[#64748B]"
+                aria-hidden="true"
+              />
+              <span>{formatLagosDateDisplay(item.scheduledDate)}</span>
+            </dd>
+          </div>
+
+          <div>
+            <dt className="text-[#64748B]">Class Time</dt>
+            <dd className="mt-1 flex items-center gap-1.5 font-medium text-[#172033] tabular-nums">
+              <Clock
+                className="h-3.5 w-3.5 text-[#64748B]"
+                aria-hidden="true"
+              />
+              <span>
+                {item.startTime} – {item.endTime} WAT
+              </span>
+            </dd>
+          </div>
+
+          <div>
+            <dt className="text-[#64748B]">Attendance Window</dt>
+            <dd className="mt-1 font-medium text-[#172033] tabular-nums">
+              {item.attendanceOpensAt || item.attendanceClosesAt
+                ? `${item.attendanceOpensAt || '—'} – ${
+                    item.attendanceClosesAt || '—'
+                  } WAT`
+                : 'Set by instructor'}
+            </dd>
+          </div>
+
+          <div>
+            <dt className="text-[#64748B]">Instructor</dt>
+            <dd className="mt-1 font-medium text-[#172033]">
+              {item.instructorName || 'WEBDEV Instructor'}
+            </dd>
+          </div>
+        </dl>
+
+        {!isOnline ? (
+          <div className="mt-3 flex flex-col gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 text-xs text-[#172033] sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2 min-w-0">
+              <MapPin
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB]"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold text-[#102A43]">
+                  {physicalLocation || 'Physical Classroom'}
+                </p>
+                {item.locationAddress ? (
+                  <p className="text-[#64748B]">{item.locationAddress}</p>
+                ) : null}
+                <p className="text-[#64748B] tabular-nums">
+                  Permitted radius:{' '}
+                  {item.attendanceRadiusMeters ||
+                    DEFAULT_ATTENDANCE_RADIUS_METERS}{' '}
+                  metres
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {renderAttendanceAction(item)}
+              {renderPreviewLocationButton(item)}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setSelectedClass(item)}
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Class Details</span>
+              </Button>
+
+              {directionsUrl && effectiveStatus !== 'cancelled' ? (
+                <a
+                  href={directionsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-blue-100"
+                >
+                  <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Go to Classroom</span>
+                </a>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <div className="mt-3 flex flex-col gap-3 rounded-lg border border-blue-200 bg-[#EFF6FF] px-3.5 py-3 text-xs text-[#1E40AF] sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2 min-w-0">
+              <MessageSquare
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB]"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold text-[#102A43]">
+                  WhatsApp Online Class
+                </p>
+                <p>
+                  {item.whatsappInstructions ||
+                    'Join using the official WhatsApp class link when the session opens.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {renderAttendanceAction(item)}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setSelectedClass(item)}
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Details</span>
+              </Button>
+              {joinUrl && effectiveStatus !== 'cancelled' ? (
+                <a
+                  href={joinUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-white px-3 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-blue-50"
+                >
+                  <span>Join on WhatsApp</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </Card>
+    );
+  };
+
+  const renderDayThumbnail = (group: PastDayGroup, keyPrefix: string) => {
+    const expandKey = `${keyPrefix}:${group.date}`;
+    const isExpanded = expandedDays.has(expandKey);
+    const titlePreview = group.classes.map((cls) => cls.title).join(' · ');
+
+    return (
+      <div
+        key={expandKey}
+        className={`overflow-hidden rounded-xl border transition-all ${
+          group.relativeLabel
+            ? 'border-[#BFDBFE] bg-white shadow-xs'
+            : 'border-[#E2E8F0] bg-white'
+        }`}
+      >
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          onClick={() => toggleDayExpanded(expandKey)}
+          className="flex w-full cursor-pointer flex-col gap-3 px-4 py-3.5 text-left transition-colors hover:bg-[#F8FAFC] sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] text-[#2563EB]">
+              <Calendar className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-display text-sm font-bold text-[#102A43]">
+                  {formatLagosDateDisplay(group.date)}
+                </span>
+                {group.relativeLabel ? (
+                  <span className="inline-flex items-center rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#1D4ED8]">
+                    {group.relativeLabel}
+                  </span>
+                ) : null}
+                <span className="text-xs font-medium text-[#64748B] tabular-nums">
+                  {group.classes.length}{' '}
+                  {group.classes.length === 1 ? 'class' : 'classes'}
+                </span>
+              </div>
+              <p className="truncate text-xs text-[#64748B]">{titlePreview}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {group.presentCount > 0 ? (
+                <StatusBadge
+                  label={`${group.presentCount} Present`}
+                  tone="success"
+                />
+              ) : null}
+              {group.absentCount > 0 ? (
+                <StatusBadge
+                  label={`${group.absentCount} Absent`}
+                  tone="danger"
+                />
+              ) : null}
+              {group.cancelledCount > 0 ? (
+                <StatusBadge
+                  label={`${group.cancelledCount} Cancelled`}
+                  tone="neutral"
+                />
+              ) : null}
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#102A43]">
+              <span>{isExpanded ? 'Shrink' : 'Expand'}</span>
+              {isExpanded ? (
+                <ChevronUp className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-[#2563EB]" aria-hidden="true" />
+              )}
+            </span>
+          </div>
+        </button>
+
+        {isExpanded ? (
+          <div className="space-y-3 border-t border-[#E2E8F0] bg-[#F8FAFC] p-3.5 sm:p-4">
+            {group.classes.map((item) => renderClassCard(item))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <FilterBar>
@@ -190,215 +556,100 @@ export function StudentClassesSection({
         </p>
       </FilterBar>
 
-      {displayedClasses.length === 0 ? (
+      {tab === 'upcoming' ? (
+        <div className="space-y-6">
+          {hasUpcomingPhysicalWithMap ? (
+            <div className="flex items-start gap-2.5 rounded-xl border border-[#DBEAFE] bg-[#EFF6FF] px-4 py-3 text-xs leading-relaxed text-[#1E40AF]">
+              <Navigation
+                className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]"
+                aria-hidden="true"
+              />
+              <p>
+                <span className="font-semibold text-[#102A43]">
+                  Checking your classroom distance:
+                </span>{' '}
+                Tap <span className="font-semibold">Preview Location</span> to see the circle and tap{' '}
+                <span className="font-semibold">Refresh GPS</span> as you walk closer (Preview never marks attendance). Once inside the circle, tap{' '}
+                <span className="font-semibold">Cancel Preview</span> and then{' '}
+                <span className="font-semibold">Mark Attendance</span>.
+              </p>
+            </div>
+          ) : null}
+
+          {upcoming.length === 0 ? (
+            <EmptyState
+              icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+              title="No upcoming classes"
+              description="Scheduled, in-progress, and rescheduled classes will appear here."
+            />
+          ) : (
+            <div className="grid gap-4">
+              {upcoming.map((item) => renderClassCard(item))}
+            </div>
+          )}
+
+          {pastDayGroups.length > 0 ? (
+            <div className="space-y-3 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-[#102A43]">
+                    {pastDayGroups[0].relativeLabel === 'Yesterday'
+                      ? "Yesterday's Classes"
+                      : "Last Day's Classes"}
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Tap to expand and view links, details, or your attendance status.
+                  </p>
+                </div>
+                {pastDayGroups.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => setTab('past')}
+                    className="text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                  >
+                    View all {pastDayGroups.length} past days
+                  </button>
+                ) : null}
+              </div>
+              {renderDayThumbnail(pastDayGroups[0], 'recent')}
+            </div>
+          ) : null}
+        </div>
+      ) : pastDayGroups.length === 0 ? (
         <EmptyState
           icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
-          title={
-            tab === 'upcoming' ? 'No upcoming classes' : 'No past classes'
-          }
-          description={
-            tab === 'upcoming'
-              ? 'Scheduled, in-progress, and rescheduled classes will appear here.'
-              : 'Completed and cancelled classes will appear here.'
-          }
+          title="No past classes"
+          description="Finished and cancelled classes will appear here grouped by day."
         />
       ) : (
-        <div className="grid gap-4">
-          {displayedClasses.map((item) => {
-            const effectiveStatus = resolveEffectiveClassStatus(
-              item,
-              trustedNowMs
-            );
-            const statusMeta = getEffectiveStatusMeta(effectiveStatus);
-            const isOnline =
-              item.attendanceType === 'online' ||
-              item.deliveryMode === 'virtual';
-            const physicalLocation = item.location || item.locationOrLink;
-            const hasCoordinates =
-              !isOnline &&
-              typeof item.latitude === 'number' &&
-              typeof item.longitude === 'number';
-            const directionsUrl = hasCoordinates
-              ? buildGoogleMapsDirectionsUrl(item.latitude!, item.longitude!)
-              : null;
-            const joinUrl = isOnline
-              ? sanitizeSafeHttpUrl(item.meetingLink || item.locationOrLink)
-              : null;
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-[#64748B]">
+              Newest day shown first. Tap any day thumbnail to expand its classes.
+            </p>
+            {pastDayGroups.length > 1 ? (
+              <div className="flex items-center gap-3 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={expandAllPastDays}
+                  className="text-[#2563EB] hover:underline cursor-pointer"
+                >
+                  Expand All
+                </button>
+                <button
+                  type="button"
+                  onClick={collapseAllPastDays}
+                  className="text-[#64748B] hover:text-[#102A43] hover:underline cursor-pointer"
+                >
+                  Shrink All
+                </button>
+              </div>
+            ) : null}
+          </div>
 
-            return (
-              <Card key={item.id} padding="md" interactive>
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0 space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedClass(item)}
-                      className="text-left font-display text-base font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
-                    >
-                      {item.title}
-                    </button>
-                    <p className="text-xs font-semibold text-[#2563EB]">
-                      {item.subName ? `${item.subName} · ` : ''}
-                      {isOnline ? 'Online Session' : 'Physical Session'}
-                    </p>
-                    {item.description ? (
-                      <p className="text-sm leading-relaxed text-[#475569]">
-                        {item.description}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <StatusBadge
-                      label={statusMeta.label}
-                      tone={statusMeta.tone}
-                    />
-                  </div>
-                </div>
-
-                {effectiveStatus === 'cancelled' && item.cancelledReason ? (
-                  <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                    <span className="font-semibold">Cancelled:</span>{' '}
-                    {item.cancelledReason}
-                  </p>
-                ) : null}
-
-                <dl className="mt-4 grid gap-3 border-t border-[#E2E8F0] pt-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                  <div>
-                    <dt className="text-[#64748B]">Date</dt>
-                    <dd className="mt-1 flex items-center gap-1.5 font-medium text-[#172033]">
-                      <Calendar
-                        className="h-3.5 w-3.5 text-[#64748B]"
-                        aria-hidden="true"
-                      />
-                      <span>{formatLagosDateDisplay(item.scheduledDate)}</span>
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[#64748B]">Class Time</dt>
-                    <dd className="mt-1 flex items-center gap-1.5 font-medium text-[#172033] tabular-nums">
-                      <Clock
-                        className="h-3.5 w-3.5 text-[#64748B]"
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {item.startTime} – {item.endTime} WAT
-                      </span>
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[#64748B]">Attendance Window</dt>
-                    <dd className="mt-1 font-medium text-[#172033] tabular-nums">
-                      {item.attendanceOpensAt || item.attendanceClosesAt
-                        ? `${item.attendanceOpensAt || '—'} – ${
-                            item.attendanceClosesAt || '—'
-                          } WAT`
-                        : 'Set by instructor'}
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[#64748B]">Instructor</dt>
-                    <dd className="mt-1 font-medium text-[#172033]">
-                      {item.instructorName || 'WEBDEV Instructor'}
-                    </dd>
-                  </div>
-                </dl>
-
-                {!isOnline ? (
-                  <div className="mt-3 flex flex-col gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 text-xs text-[#172033] sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <MapPin
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB]"
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-semibold text-[#102A43]">
-                          {physicalLocation || 'Physical Classroom'}
-                        </p>
-                        {item.locationAddress ? (
-                          <p className="text-[#64748B]">{item.locationAddress}</p>
-                        ) : null}
-                        <p className="text-[#64748B] tabular-nums">
-                          Permitted radius:{' '}
-                          {item.attendanceRadiusMeters ||
-                            DEFAULT_ATTENDANCE_RADIUS_METERS}{' '}
-                          metres
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {renderAttendanceAction(item)}
-                      {renderPreviewLocationButton(item)}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setSelectedClass(item)}
-                      >
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Class Details</span>
-                      </Button>
-
-                      {directionsUrl && effectiveStatus !== 'cancelled' ? (
-                        <a
-                          href={directionsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-3 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-blue-100"
-                        >
-                          <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Go to Classroom</span>
-                        </a>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-3 flex flex-col gap-3 rounded-lg border border-blue-200 bg-[#EFF6FF] px-3.5 py-3 text-xs text-[#1E40AF] sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <MessageSquare
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB]"
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="font-semibold text-[#102A43]">
-                          WhatsApp Online Class
-                        </p>
-                        <p>
-                          {item.whatsappInstructions ||
-                            'Join using the official WhatsApp class link when the session opens.'}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {renderAttendanceAction(item)}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setSelectedClass(item)}
-                      >
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Details</span>
-                      </Button>
-                      {joinUrl && effectiveStatus !== 'cancelled' ? (
-                        <a
-                          href={joinUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-[#DBEAFE] bg-white px-3 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-blue-50"
-                        >
-                          <span>Join on WhatsApp</span>
-                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                        </a>
-                      ) : null}
-                    </div>
-                  </div>
-                )}
-              </Card>
-            );
-          })}
+          <div className="space-y-3">
+            {pastDayGroups.map((group) => renderDayThumbnail(group, 'past'))}
+          </div>
         </div>
       )}
 

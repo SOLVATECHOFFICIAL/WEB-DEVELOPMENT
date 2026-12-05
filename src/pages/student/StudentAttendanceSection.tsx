@@ -146,8 +146,8 @@ export function StudentAttendanceSection({
         return c.scheduledDate === lagosToday || win.state === 'open';
       })
       .sort((a, b) =>
-        `${a.scheduledDate}T${a.startTime}`.localeCompare(
-          `${b.scheduledDate}T${b.startTime}`
+        `${b.scheduledDate}T${b.startTime}|${b.createdAt || ''}`.localeCompare(
+          `${a.scheduledDate}T${a.startTime}|${a.createdAt || ''}`
         )
       );
   }, [classes, lagosToday, trustedNowMs]);
@@ -538,7 +538,7 @@ export function StudentAttendanceSection({
 
       <SectionCard
         title="Today's Attendance"
-        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}.`}
+        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Preview Location only lets you check your distance (never marks attendance)—cancel preview and tap Mark Attendance once inside the circle.`}
       >
         {todaysClasses.length === 0 ? (
           <p className="text-xs text-[#64748B]">
@@ -895,7 +895,7 @@ export function StudentAttendanceSection({
         ) : (
           <DataTable
             columns={monthlyColumns}
-            data={[...report.monthlyTrends].reverse()}
+            data={report.monthlyTrends}
             rowKey={(row) => row.key}
             caption="Monthly attendance summaries"
             emptyState={

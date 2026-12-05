@@ -517,7 +517,12 @@ export function buildAttendanceReport(params: {
       .map(([id, label]) => ({ id, label }))
       .sort((a, b) => a.label.localeCompare(b.label)),
     students: [...approvedStudents]
-      .sort((a, b) => a.fullName.localeCompare(b.fullName))
+      .sort((a, b) => {
+        const tsA = Date.parse(a.createdAt || '') || 0;
+        const tsB = Date.parse(b.createdAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return a.fullName.localeCompare(b.fullName);
+      })
       .map((s) => ({
         uid: s.uid,
         label: s.studentId ? `${s.fullName} (${s.studentId})` : s.fullName,
@@ -816,6 +821,7 @@ export function buildAttendanceReport(params: {
       trackTitle: string;
       classIds: Set<string>;
       sessionIds: Set<string>;
+      latestClassDate: string;
       present: number;
       absent: number;
       excused: number;
@@ -829,12 +835,16 @@ export function buildAttendanceReport(params: {
       trackTitle: resolveTrackTitle(tid),
       classIds: new Set<string>(),
       sessionIds: new Set<string>(),
+      latestClassDate: '',
       present: 0,
       absent: 0,
       excused: 0,
       eligible: 0,
     };
     entry.classIds.add(cls.id);
+    if (cls.scheduledDate && cls.scheduledDate > entry.latestClassDate) {
+      entry.latestClassDate = cls.scheduledDate;
+    }
     if (attendanceSessionIds.has(cls.id)) {
       entry.sessionIds.add(cls.id);
     }
@@ -845,6 +855,7 @@ export function buildAttendanceReport(params: {
     string,
     {
       student: AnalyticsStudentInput;
+      latestActivityAt: string;
       present: number;
       absent: number;
       excused: number;
@@ -854,6 +865,7 @@ export function buildAttendanceReport(params: {
   for (const student of matchedStudents) {
     studentAgg.set(student.uid, {
       student,
+      latestActivityAt: student.createdAt || '',
       present: 0,
       absent: 0,
       excused: 0,
@@ -868,6 +880,7 @@ export function buildAttendanceReport(params: {
       instructorName: string;
       classIds: Set<string>;
       heldIds: Set<string>;
+      latestClassDate: string;
       present: number;
       absent: number;
       excused: number;
@@ -881,12 +894,16 @@ export function buildAttendanceReport(params: {
       instructorName: cls.instructorName || 'Instructor',
       classIds: new Set<string>(),
       heldIds: new Set<string>(),
+      latestClassDate: '',
       present: 0,
       absent: 0,
       excused: 0,
       eligible: 0,
     };
     entry.classIds.add(cls.id);
+    if (cls.scheduledDate && cls.scheduledDate > entry.latestClassDate) {
+      entry.latestClassDate = cls.scheduledDate;
+    }
     if (attendanceSessionIds.has(cls.id)) {
       entry.heldIds.add(cls.id);
     }
@@ -900,6 +917,7 @@ export function buildAttendanceReport(params: {
       departmentName: string;
       collegeCode: string;
       studentUids: Set<string>;
+      latestActivityAt: string;
       present: number;
       absent: number;
       excused: number;
@@ -915,12 +933,16 @@ export function buildAttendanceReport(params: {
       departmentName: deptName,
       collegeCode,
       studentUids: new Set<string>(),
+      latestActivityAt: student.createdAt || '',
       present: 0,
       absent: 0,
       excused: 0,
       eligible: 0,
     };
     entry.studentUids.add(student.uid);
+    if (student.createdAt && student.createdAt > entry.latestActivityAt) {
+      entry.latestActivityAt = student.createdAt;
+    }
     deptAgg.set(deptId, entry);
   }
 
@@ -1025,6 +1047,7 @@ export function buildAttendanceReport(params: {
 
     const stAgg = studentAgg.get(entry.student.uid) ?? {
       student: entry.student,
+      latestActivityAt: entry.student.createdAt || '',
       present: 0,
       absent: 0,
       excused: 0,
@@ -1034,6 +1057,9 @@ export function buildAttendanceReport(params: {
     if (isPresent) stAgg.present += 1;
     if (isAbsent) stAgg.absent += 1;
     if (isExcused) stAgg.excused += 1;
+    if (entry.markedAt && entry.markedAt > stAgg.latestActivityAt) {
+      stAgg.latestActivityAt = entry.markedAt;
+    }
     studentAgg.set(entry.student.uid, stAgg);
 
     const tAgg = teacherAgg.get(entry.classItem.instructorUid || 'unknown');
@@ -1051,6 +1077,9 @@ export function buildAttendanceReport(params: {
       if (isPresent) dpAgg.present += 1;
       if (isAbsent) dpAgg.absent += 1;
       if (isExcused) dpAgg.excused += 1;
+      if (entry.markedAt && entry.markedAt > dpAgg.latestActivityAt) {
+        dpAgg.latestActivityAt = entry.markedAt;
+      }
     }
 
     const dateStr = entry.classItem.scheduledDate;
@@ -1082,6 +1111,11 @@ export function buildAttendanceReport(params: {
   }
 
   const bySubject: SubjectAttendanceSummary[] = Array.from(subjectAgg.values())
+    .sort(
+      (a, b) =>
+        b.latestClassDate.localeCompare(a.latestClassDate) ||
+        b.eligible - a.eligible
+    )
     .map((item) => ({
       trackId: item.trackId,
       trackTitle: item.trackTitle,
@@ -1092,8 +1126,7 @@ export function buildAttendanceReport(params: {
       excused: item.excused,
       eligible: item.eligible,
       rate: calculateRate(item.present, item.eligible),
-    }))
-    .sort((a, b) => b.eligible - a.eligible || b.rate - a.rate);
+    }));
 
   const byClass: ClassAttendanceSummary[] = Array.from(classAgg.values())
     .map((item) => {
@@ -1127,36 +1160,39 @@ export function buildAttendanceReport(params: {
       )
     );
 
-  const byStudent: StudentAttendanceSummary[] = Array.from(studentAgg.values())
+  const byStudentWithActivity = Array.from(studentAgg.values())
     .map((item) => {
       const rate = calculateRate(item.present, item.eligible);
       const lowAttendance = item.eligible > 0 && rate < 75;
       const frequentAbsences = item.absent >= 2 || (item.eligible >= 3 && rate < 60);
       return {
-        uid: item.student.uid,
-        fullName: item.student.fullName,
-        studentId: item.student.studentId || '—',
-        collegeCode: item.student.academic?.collegeCode || '—',
-        departmentId: item.student.academic?.departmentId || 'unassigned',
-        departmentName:
-          item.student.academic?.departmentName || 'Unassigned Department',
-        programmeName: item.student.academic?.programmeName || '—',
-        present: item.present,
-        absent: item.absent,
-        excused: item.excused,
-        eligible: item.eligible,
-        rate,
-        lowAttendance,
-        frequentAbsences,
+        latestActivityAt: item.latestActivityAt || item.student.createdAt || '',
+        row: {
+          uid: item.student.uid,
+          fullName: item.student.fullName,
+          studentId: item.student.studentId || '—',
+          collegeCode: item.student.academic?.collegeCode || '—',
+          departmentId: item.student.academic?.departmentId || 'unassigned',
+          departmentName:
+            item.student.academic?.departmentName || 'Unassigned Department',
+          programmeName: item.student.academic?.programmeName || '—',
+          present: item.present,
+          absent: item.absent,
+          excused: item.excused,
+          eligible: item.eligible,
+          rate,
+          lowAttendance,
+          frequentAbsences,
+        } satisfies StudentAttendanceSummary,
       };
     })
-    .filter((row) => {
+    .filter(({ row }) => {
       if (rawFilters.status === 'present') return row.present > 0;
       if (rawFilters.status === 'absent') return row.absent > 0;
       if (rawFilters.status === 'excused') return row.excused > 0;
       return true;
     })
-    .filter((row) => {
+    .filter(({ row }) => {
       if (!searchQuery) return true;
       return [
         row.fullName,
@@ -1168,7 +1204,19 @@ export function buildAttendanceReport(params: {
         .toLowerCase()
         .includes(searchQuery);
     })
-    .sort((a, b) => a.rate - b.rate || b.absent - a.absent || a.fullName.localeCompare(b.fullName));
+    .sort((a, b) => {
+      const tsA = Date.parse(a.latestActivityAt) || 0;
+      const tsB = Date.parse(b.latestActivityAt) || 0;
+      if (tsB !== tsA) return tsB - tsA;
+      return (
+        b.latestActivityAt.localeCompare(a.latestActivityAt) ||
+        a.row.fullName.localeCompare(b.row.fullName)
+      );
+    });
+
+  const byStudent: StudentAttendanceSummary[] = byStudentWithActivity.map(
+    (entry) => entry.row
+  );
 
   const distribution: AttendanceDistributionStats = {
     totalTrackedStudents: 0,
@@ -1191,6 +1239,11 @@ export function buildAttendanceReport(params: {
   }
 
   const byTeacher: TeacherAttendanceSummary[] = Array.from(teacherAgg.values())
+    .sort(
+      (a, b) =>
+        b.latestClassDate.localeCompare(a.latestClassDate) ||
+        b.classIds.size - a.classIds.size
+    )
     .map((item) => ({
       instructorUid: item.instructorUid,
       instructorName: item.instructorName,
@@ -1201,12 +1254,17 @@ export function buildAttendanceReport(params: {
       excused: item.excused,
       eligible: item.eligible,
       rate: calculateRate(item.present, item.eligible),
-    }))
-    .sort((a, b) => b.classCount - a.classCount || b.rate - a.rate);
+    }));
 
   const byDepartment: DepartmentAttendanceSummary[] = Array.from(
     deptAgg.values()
   )
+    .sort((a, b) => {
+      const tsA = Date.parse(a.latestActivityAt) || 0;
+      const tsB = Date.parse(b.latestActivityAt) || 0;
+      if (tsB !== tsA) return tsB - tsA;
+      return b.studentUids.size - a.studentUids.size;
+    })
     .map((item) => ({
       departmentId: item.departmentId,
       departmentName: item.departmentName,
@@ -1217,8 +1275,7 @@ export function buildAttendanceReport(params: {
       excused: item.excused,
       eligible: item.eligible,
       rate: calculateRate(item.present, item.eligible),
-    }))
-    .sort((a, b) => b.studentCount - a.studentCount || b.rate - a.rate);
+    }));
 
   const toTrendList = (
     map: Map<
@@ -1233,7 +1290,7 @@ export function buildAttendanceReport(params: {
         eligible: number;
       }
     >,
-    ascending = true
+    ascending = false
   ): PeriodAttendanceTrend[] =>
     Array.from(map.values())
       .map((item) => ({
@@ -1250,8 +1307,8 @@ export function buildAttendanceReport(params: {
         ascending ? a.key.localeCompare(b.key) : b.key.localeCompare(a.key)
       );
 
-  const monthlyTrends = toTrendList(monthAgg, true);
-  const weeklyTrends = toTrendList(weekAgg, true);
+  const monthlyTrends = toTrendList(monthAgg, false);
+  const weeklyTrends = toTrendList(weekAgg, false);
   const dailyTrends = toTrendList(dayAgg, false);
 
   const records: ReportDetailRow[] = filteredEntries
@@ -1279,9 +1336,15 @@ export function buildAttendanceReport(params: {
       verificationMethod: entry.verificationMethod,
       markedAt: entry.markedAt,
     }))
-    .sort((a, b) =>
-      `${b.classDate}T${b.markedAt}`.localeCompare(`${a.classDate}T${a.markedAt}`)
-    );
+    .sort((a, b) => {
+      const tsA = Date.parse(a.markedAt || '') || 0;
+      const tsB = Date.parse(b.markedAt || '') || 0;
+      if (tsB !== tsA) return tsB - tsA;
+      return (
+        b.classDate.localeCompare(a.classDate) ||
+        b.markedAt.localeCompare(a.markedAt)
+      );
+    });
 
   return {
     generatedAt: new Date(nowMs).toISOString(),

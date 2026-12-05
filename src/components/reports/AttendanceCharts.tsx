@@ -160,7 +160,7 @@ export function MonthlyAttendanceTrendChart({
 }: {
   trends: PeriodAttendanceTrend[];
 }) {
-  const recentTrends = trends.slice(-8);
+  const recentTrends = trends.slice(0, 8);
 
   return (
     <SectionCard

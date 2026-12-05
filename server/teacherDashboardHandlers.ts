@@ -1,9 +1,12 @@
+import type { Firestore } from 'firebase-admin/firestore';
 import {
   ALLOWED_ATTENDANCE_RADII,
   DEFAULT_ATTENDANCE_RADIUS_METERS,
   PROGRAMME_TIMEZONE,
+  getClassLifecyclePermissions,
   isValidWhatsAppLink,
   validateClassSchedule,
+  type ScheduleableClassLike,
 } from '../shared/classSchedule.js';
 import { syncLiveAttendanceRtdb } from './attendanceHandlers.js';
 import {
@@ -59,6 +62,28 @@ function normalizeRadius(value: unknown): number {
     return Math.round(parsed);
   }
   return DEFAULT_ATTENDANCE_RADIUS_METERS;
+}
+
+async function invalidateCachedInstitutionReport(db: Firestore): Promise<void> {
+  await db
+    .collection('reports')
+    .doc('institution_summary_v1')
+    .delete()
+    .catch(() => undefined);
+}
+
+async function commitOperationsInChunks(
+  db: Firestore,
+  operations: Array<(batch: ReturnType<Firestore['batch']>) => void>
+): Promise<void> {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+    const batch = db.batch();
+    for (const op of operations.slice(i, i + CHUNK_SIZE)) {
+      op(batch);
+    }
+    await batch.commit();
+  }
 }
 
 // =============================================================================
@@ -354,6 +379,7 @@ export async function handleTeacherClassMutation(
     });
 
     await batch.commit();
+    await invalidateCachedInstitutionReport(db);
     await syncLiveAttendanceRtdb(db, rtdb, nowMs);
 
     let notificationsQueued = 0;
@@ -394,32 +420,104 @@ export async function handleTeacherClassMutation(
     throw new HttpRouteError(404, 'CLASS_NOT_FOUND', 'Class was not found.');
   }
   const existing = classSnap.data()!;
+  const lifecycle = getClassLifecyclePermissions(
+    existing as ScheduleableClassLike,
+    nowMs
+  );
 
   if (action === 'CANCEL') {
+    if (lifecycle.isCancelled) {
+      throw new HttpRouteError(
+        409,
+        'ALREADY_CANCELLED',
+        'This class has already been cancelled.'
+      );
+    }
+    if (!lifecycle.canCancel || lifecycle.isFinished) {
+      throw new HttpRouteError(
+        409,
+        'CLASS_FINISHED',
+        'This class has already finished and cannot be cancelled. You can only view attendance records or excuse absent students.'
+      );
+    }
+
     const reason = sanitizeText(payload.reason, 400);
-    await classRef.set(
-      {
-        status: 'cancelled',
-        held: false,
-        cancelledAt: nowIso,
-        cancelledByUid: teacher.uid,
-        ...(reason ? { cancelledReason: reason } : {}),
-        updatedAt: nowIso,
-      },
-      { merge: true }
+
+    // Permanently remove all attendance records (present, absent, excused) and revoke codes for this class
+    const [attendanceSnap, codesSnap, hashesSnap] = await Promise.all([
+      db.collection('attendance').where('classId', '==', classId).get(),
+      db.collection('attendanceCodes').where('classId', '==', classId).get(),
+      db.collection('attendanceCodeHashes').where('classId', '==', classId).get(),
+    ]);
+
+    const removedAttendanceCount = attendanceSnap.size;
+    const ops: Array<(batch: ReturnType<Firestore['batch']>) => void> = [];
+
+    ops.push((batch) =>
+      batch.set(
+        classRef,
+        {
+          status: 'cancelled',
+          held: false,
+          absencesFinalizedAt: null,
+          attendanceRemovedCount: removedAttendanceCount,
+          cancelledAt: nowIso,
+          cancelledByUid: teacher.uid,
+          ...(reason ? { cancelledReason: reason } : {}),
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      )
     );
 
-    await db.collection('auditLogs').doc().set({
-      action: 'CLASS_CANCELLED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetLabel: (existing.title as string) || classId,
-      previousStatus: existing.status,
-      newStatus: 'cancelled',
-      ...(reason ? { reason } : {}),
-      timestamp: nowIso,
-    });
+    for (const docSnap of attendanceSnap.docs) {
+      ops.push((batch) => batch.delete(docSnap.ref));
+    }
 
+    for (const codeSnap of codesSnap.docs) {
+      const codeData = codeSnap.data();
+      if (codeData?.revoked !== true || codeData?.status !== 'revoked') {
+        ops.push((batch) =>
+          batch.set(
+            codeSnap.ref,
+            {
+              revoked: true,
+              status: 'revoked',
+              revokedAt: nowIso,
+              revokedByUid: teacher.uid,
+              revokedByName: teacher.displayName,
+              revokedReason: 'Class cancelled',
+            },
+            { merge: true }
+          )
+        );
+      }
+    }
+
+    for (const hashSnap of hashesSnap.docs) {
+      ops.push((batch) => batch.delete(hashSnap.ref));
+    }
+
+    const auditRef = db.collection('auditLogs').doc();
+    ops.push((batch) =>
+      batch.set(auditRef, {
+        id: auditRef.id,
+        action: 'CLASS_CANCELLED',
+        actorUid: teacher.uid,
+        actorEmail: teacher.email,
+        targetLabel: (existing.title as string) || classId,
+        previousStatus: existing.status,
+        newStatus:
+          removedAttendanceCount > 0
+            ? `cancelled (${removedAttendanceCount} attendance removed)`
+            : 'cancelled',
+        ...(reason ? { reason } : {}),
+        timestamp: nowIso,
+      })
+    );
+
+    await commitOperationsInChunks(db, ops);
+    await invalidateCachedInstitutionReport(db);
     await syncLiveAttendanceRtdb(db, rtdb, nowMs);
 
     let notificationsQueued = 0;
@@ -434,8 +532,8 @@ export async function handleTeacherClassMutation(
             : undefined,
         title: `Class Cancelled: ${existing.title || 'WEBDEV Session'}`,
         body: reason
-          ? `The session scheduled for ${existing.scheduledDate} has been cancelled. Reason: ${reason}`
-          : `The session scheduled for ${existing.scheduledDate} has been cancelled.`,
+          ? `The session scheduled for ${existing.scheduledDate} has been cancelled and any recorded attendance has been removed. Reason: ${reason}`
+          : `The session scheduled for ${existing.scheduledDate} has been cancelled and any recorded attendance has been removed.`,
         category: 'class',
         eventType: 'class_cancelled',
         actionRoute: '/student/classes',
@@ -455,6 +553,28 @@ export async function handleTeacherClassMutation(
   }
 
   if (action === 'RESCHEDULE') {
+    if (!lifecycle.canReschedule) {
+      if (lifecycle.isFinished) {
+        throw new HttpRouteError(
+          409,
+          'CLASS_FINISHED',
+          'This class has already finished and cannot be rescheduled.'
+        );
+      }
+      if (lifecycle.isCancelled) {
+        throw new HttpRouteError(
+          409,
+          'CLASS_CANCELLED',
+          'Cancelled classes cannot be rescheduled.'
+        );
+      }
+      throw new HttpRouteError(
+        409,
+        'CLASS_ALREADY_STARTED',
+        'This class has already started and is now permanent. It can no longer be rescheduled.'
+      );
+    }
+
     const scheduledDate = sanitizeText(payload.scheduledDate, 16);
     const startTime = sanitizeText(payload.startTime, 10);
     const endTime = sanitizeText(payload.endTime, 10);
@@ -501,6 +621,7 @@ export async function handleTeacherClassMutation(
       timestamp: nowIso,
     });
 
+    await invalidateCachedInstitutionReport(db);
     await syncLiveAttendanceRtdb(db, rtdb, nowMs);
 
     let notificationsQueued = 0;
@@ -534,6 +655,28 @@ export async function handleTeacherClassMutation(
   }
 
   if (action === 'EDIT') {
+    if (!lifecycle.canEdit) {
+      if (lifecycle.isFinished) {
+        throw new HttpRouteError(
+          409,
+          'CLASS_FINISHED',
+          'This class has already finished and cannot be edited. Only excusing absent students is allowed.'
+        );
+      }
+      if (lifecycle.isCancelled) {
+        throw new HttpRouteError(
+          409,
+          'CLASS_CANCELLED',
+          'Cancelled classes cannot be edited.'
+        );
+      }
+      throw new HttpRouteError(
+        409,
+        'CLASS_ALREADY_STARTED',
+        'This class has already started and is now permanent. Editing is no longer allowed.'
+      );
+    }
+
     const title = sanitizeText(payload.title, 160);
     const subName = sanitizeText(payload.subName, 80);
     const description = sanitizeText(payload.description, 1200);
@@ -660,6 +803,7 @@ export async function handleTeacherClassMutation(
       timestamp: nowIso,
     });
 
+    await invalidateCachedInstitutionReport(db);
     await syncLiveAttendanceRtdb(db, rtdb, nowMs);
 
     return {
@@ -711,6 +855,17 @@ export async function handleCorrectAttendanceRecord(
   }
 
   const data = snap.data()!;
+  if (typeof data.classId === 'string' && data.classId) {
+    const classSnap = await db.collection('classes').doc(data.classId).get();
+    if (classSnap.exists && classSnap.data()?.status === 'cancelled') {
+      throw new HttpRouteError(
+        400,
+        'CLASS_CANCELLED',
+        'Attendance records for a cancelled class cannot be modified.'
+      );
+    }
+  }
+
   const nowIso = new Date().toISOString();
 
   await recordRef.set(
@@ -731,6 +886,8 @@ export async function handleCorrectAttendanceRecord(
     },
     { merge: true }
   );
+
+  await invalidateCachedInstitutionReport(db);
 
   await db.collection('auditLogs').doc().set({
     action: 'ATTENDANCE_EXCUSED_CORRECTION',

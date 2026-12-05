@@ -84,9 +84,9 @@ export function subscribeToProgrammeClasses(
         id: docSnap.id,
       }));
       items.sort((a, b) => {
-        const keyA = `${a.scheduledDate || ''}T${a.startTime || ''}`;
-        const keyB = `${b.scheduledDate || ''}T${b.startTime || ''}`;
-        return keyA.localeCompare(keyB);
+        const keyA = `${a.scheduledDate || ''}T${a.startTime || ''}|${a.createdAt || ''}`;
+        const keyB = `${b.scheduledDate || ''}T${b.startTime || ''}|${b.createdAt || ''}`;
+        return keyB.localeCompare(keyA);
       });
       onData(items);
     },
@@ -115,9 +115,10 @@ export function subscribeToStudentAttendance(
         id: docSnap.id,
       }));
       items.sort((a, b) => {
-        const dateA = a.classDate || a.markedAt || '';
-        const dateB = b.classDate || b.markedAt || '';
-        return dateB.localeCompare(dateA);
+        const tsA = Date.parse(a.correctedAt || a.markedAt || '') || 0;
+        const tsB = Date.parse(b.correctedAt || b.markedAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return (b.classDate || '').localeCompare(a.classDate || '');
       });
       onData(items);
     },
@@ -148,10 +149,11 @@ export function subscribeToPublishedAnnouncements(
         id: docSnap.id,
       }));
       items.sort((a, b) => {
-        const pinnedDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
-        if (pinnedDiff !== 0) return pinnedDiff;
-        const dateA = a.publishedAt || a.createdAt || '';
-        const dateB = b.publishedAt || b.createdAt || '';
+        const tsA = Date.parse(a.publishedAt || a.updatedAt || a.createdAt || '') || 0;
+        const tsB = Date.parse(b.publishedAt || b.updatedAt || b.createdAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        const dateA = a.publishedAt || a.updatedAt || a.createdAt || '';
+        const dateB = b.publishedAt || b.updatedAt || b.createdAt || '';
         return dateB.localeCompare(dateA);
       });
       onData(items);
@@ -183,9 +185,12 @@ export function subscribeToStudentNotifications(
         ...(docSnap.data() as NotificationRecord),
         id: docSnap.id,
       }));
-      items.sort((a, b) =>
-        (b.createdAt || '').localeCompare(a.createdAt || '')
-      );
+      items.sort((a, b) => {
+        const tsA = Date.parse(a.createdAt || '') || 0;
+        const tsB = Date.parse(b.createdAt || '') || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
       onData(items);
     },
     (error) => {
@@ -395,31 +400,27 @@ export function classifyClasses(
     }
   }
 
-  upcoming.sort((a, b) =>
-    `${a.scheduledDate}T${a.startTime}`.localeCompare(
-      `${b.scheduledDate}T${b.startTime}`
+  const byNewestDesc = (a: ClassRecord, b: ClassRecord) => {
+    const keyA = `${a.scheduledDate || ''}T${a.startTime || ''}|${a.createdAt || ''}`;
+    const keyB = `${b.scheduledDate || ''}T${b.startTime || ''}|${b.createdAt || ''}`;
+    return keyB.localeCompare(keyA);
+  };
+
+  const upcomingChronological = [...upcoming].sort((a, b) =>
+    `${a.scheduledDate || ''}T${a.startTime || ''}`.localeCompare(
+      `${b.scheduledDate || ''}T${b.startTime || ''}`
     )
   );
+  const nextClass = upcomingChronological[0] ?? null;
 
-  previous.sort((a, b) =>
-    `${b.scheduledDate}T${b.startTime}`.localeCompare(
-      `${a.scheduledDate}T${a.startTime}`
-    )
-  );
+  upcoming.sort(byNewestDesc);
+  previous.sort(byNewestDesc);
+  pastHeld.sort(byNewestDesc);
+  cancelled.sort(byNewestDesc);
 
-  pastHeld.sort((a, b) =>
-    `${b.scheduledDate}T${b.startTime}`.localeCompare(
-      `${a.scheduledDate}T${a.startTime}`
-    )
-  );
-
-  cancelled.sort((a, b) =>
-    `${b.scheduledDate}T${b.startTime}`.localeCompare(
-      `${a.scheduledDate}T${a.startTime}`
-    )
-  );
-
-  const todayClasses = upcoming.filter((item) => item.scheduledDate === today);
+  const todayClasses = upcoming
+    .filter((item) => item.scheduledDate === today)
+    .sort(byNewestDesc);
 
   return {
     upcoming,
@@ -427,6 +428,6 @@ export function classifyClasses(
     pastHeld,
     cancelled,
     todayClasses,
-    nextClass: upcoming[0] ?? null,
+    nextClass,
   };
 }
