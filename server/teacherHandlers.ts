@@ -11,7 +11,10 @@ import {
   invalidateProgrammeSettingsCache,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
-import { getResolvedServerProjectId } from './repoServerConfig.js';
+import {
+  getResolvedServerFirestoreDatabaseId,
+  getResolvedServerProjectId,
+} from './repoServerConfig.js';
 import {
   MAX_TEACHER_ACCOUNTS,
   SUPERTECH_OFFICIAL_EMAIL,
@@ -91,9 +94,10 @@ export async function handleGetTeacherSignupStatus(): Promise<TeacherSignupStatu
   const projectId = getResolvedServerProjectId();
   if (projectId) {
     try {
+      const databaseId = getResolvedServerFirestoreDatabaseId();
       const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
-      )}/databases/(default)/documents/applicationSettings/programme`;
+      )}/databases/${encodeURIComponent(databaseId)}/documents/applicationSettings/programme`;
       const res = await fetch(url);
       if (res.ok) {
         const data = (await res.json()) as {

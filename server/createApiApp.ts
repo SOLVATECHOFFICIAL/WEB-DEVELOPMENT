@@ -8,6 +8,7 @@ import {
 } from './firebaseAdmin.js';
 import {
   getResolvedServerDatabaseUrl,
+  getResolvedServerFirestoreDatabaseId,
   getResolvedServerProjectId,
   getResolvedServerWebApiKey,
   getResolvedSupporterDatabaseUrl,
@@ -259,6 +260,11 @@ export function createApiApp(): express.Express {
     const supporterDatabaseUrl = getResolvedSupporterDatabaseUrl() || null;
     const hasWebApiKey = getResolvedServerWebApiKey().length > 0;
     const configuredTeacherEmails = getConfiguredTeacherEmails();
+    const primaryDatabaseId =
+      admin?.databaseId || getResolvedServerFirestoreDatabaseId();
+    const emulatorHostSet = Boolean(
+      process.env.FIRESTORE_EMULATOR_HOST?.trim()
+    );
 
     const extractErr = (error: unknown) => {
       const code =
@@ -278,27 +284,171 @@ export function createApiApp(): express.Express {
         ),
       ]);
 
+    interface FirestoreRestProbeResult {
+      ok: boolean;
+      status?: number;
+      latencyMs?: number;
+      tokenLatencyMs?: number;
+      docExists?: boolean;
+      error?: string;
+    }
+
+    const probePrimaryFirestoreRest = async (
+      targetProjectId: string,
+      targetDatabaseId: string
+    ): Promise<FirestoreRestProbeResult> => {
+      if (!admin) {
+        return { ok: false, error: 'Firebase Admin SDK not initialized.' };
+      }
+
+      const credential = admin.app.options.credential;
+      if (!credential || typeof credential.getAccessToken !== 'function') {
+        return {
+          ok: false,
+          error: 'Primary Admin credential does not support getAccessToken().',
+        };
+      }
+
+      const tokenStart = Date.now();
+      let accessToken: string;
+      try {
+        const tokenRes = await withTimeout(
+          credential.getAccessToken(),
+          3500,
+          'OAuth access token'
+        );
+        accessToken = tokenRes?.access_token || '';
+      } catch (err) {
+        return {
+          ok: false,
+          tokenLatencyMs: Date.now() - tokenStart,
+          error:
+            err instanceof Error ? err.message : 'Failed to mint OAuth token.',
+        };
+      }
+      const tokenLatencyMs = Date.now() - tokenStart;
+
+      if (!accessToken) {
+        return {
+          ok: false,
+          tokenLatencyMs,
+          error: 'Primary Admin credential returned an empty access token.',
+        };
+      }
+
+      const restStart = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      try {
+        const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          targetProjectId
+        )}/databases/${encodeURIComponent(
+          targetDatabaseId
+        )}/documents/applicationSettings/programme`;
+        const response = await fetch(url, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+          signal: controller.signal,
+        });
+        const latencyMs = Date.now() - restStart;
+        const bodyText = await response.text();
+
+        if (response.ok) {
+          return {
+            ok: true,
+            status: response.status,
+            latencyMs,
+            tokenLatencyMs,
+            docExists: true,
+          };
+        }
+
+        let apiMessage = `HTTP ${response.status}`;
+        let apiStatus = '';
+        try {
+          const parsed = JSON.parse(bodyText) as {
+            error?: { message?: string; status?: string };
+          };
+          if (parsed?.error?.message) {
+            apiMessage = parsed.error.message;
+          }
+          if (parsed?.error?.status) {
+            apiStatus = parsed.error.status;
+          }
+        } catch {
+          // Keep HTTP status fallback
+        }
+
+        const isMissingDocumentOnly =
+          response.status === 404 &&
+          apiStatus === 'NOT_FOUND' &&
+          apiMessage.includes('documents/applicationSettings/programme') &&
+          !apiMessage.toLowerCase().includes('database');
+
+        if (isMissingDocumentOnly) {
+          return {
+            ok: true,
+            status: response.status,
+            latencyMs,
+            tokenLatencyMs,
+            docExists: false,
+          };
+        }
+
+        return {
+          ok: false,
+          status: response.status,
+          latencyMs,
+          tokenLatencyMs,
+          error: apiStatus ? `[${apiStatus}] ${apiMessage}` : apiMessage,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - restStart,
+          tokenLatencyMs,
+          error:
+            err instanceof Error && err.name === 'AbortError'
+              ? 'Direct Firestore REST probe timed out after 4500ms'
+              : err instanceof Error
+                ? err.message
+                : String(err),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     let firestoreCheck: {
       ok: boolean;
       docExists?: boolean;
+      latencyMs?: number;
+      databaseId?: string;
+      transport?: 'rest' | 'grpc';
       code?: string;
       error?: string;
+      restProbe?: FirestoreRestProbeResult;
     } = { ok: false, error: 'Skipped (Firebase Admin SDK not initialized).' };
 
     let rtdbCheck: {
       ok: boolean;
+      latencyMs?: number;
       code?: string;
       error?: string;
     } = { ok: false, error: 'Skipped (Firebase Admin SDK not initialized).' };
 
     let authCheck: {
       ok: boolean;
+      latencyMs?: number;
       code?: string;
       error?: string;
     } = { ok: false, error: 'Skipped (Firebase Admin SDK not initialized).' };
 
     let supporterFirestoreCheck: {
       ok: boolean;
+      latencyMs?: number;
       code?: string;
       error?: string;
     } = {
@@ -308,6 +458,7 @@ export function createApiApp(): express.Express {
 
     let supporterRtdbCheck: {
       ok: boolean;
+      latencyMs?: number;
       code?: string;
       error?: string;
     } = {
@@ -319,78 +470,131 @@ export function createApiApp(): express.Express {
 
     if (admin) {
       checks.push(
-        withTimeout(
-          admin.db.collection('applicationSettings').doc('programme').get(),
-          3500,
-          'Firestore check'
-        )
-          .then((snap) => {
-            firestoreCheck = { ok: true, docExists: snap.exists };
-          })
-          .catch((err) => {
+        (async () => {
+          const startedAt = Date.now();
+          const transport: 'rest' | 'grpc' = admin.preferRest ? 'rest' : 'grpc';
+          try {
+            const snap = await withTimeout(
+              admin.db.collection('applicationSettings').doc('programme').get(),
+              5000,
+              'Firestore check'
+            );
+            firestoreCheck = {
+              ok: true,
+              docExists: snap.exists,
+              latencyMs: Date.now() - startedAt,
+              databaseId: admin.databaseId,
+              transport,
+            };
+          } catch (err) {
             const info = extractErr(err);
-            firestoreCheck = { ok: false, code: info.code, error: info.message };
-          }),
-        withTimeout(
-          admin.rtdb.ref('liveDashboard').get(),
-          2500,
-          'Realtime Database check'
-        )
-          .then(() => {
-            rtdbCheck = { ok: true };
-          })
-          .catch((err) => {
+            const latencyMs = Date.now() - startedAt;
+            const targetProjectId =
+              admin.projectId || projectId || admin.serviceAccountProjectId || '';
+            const restProbe = targetProjectId
+              ? await probePrimaryFirestoreRest(targetProjectId, admin.databaseId)
+              : undefined;
+            firestoreCheck = {
+              ok: false,
+              latencyMs,
+              databaseId: admin.databaseId,
+              transport,
+              code: info.code,
+              error: info.message,
+              ...(restProbe ? { restProbe } : {}),
+            };
+          }
+        })(),
+        (async () => {
+          const startedAt = Date.now();
+          try {
+            await withTimeout(
+              admin.rtdb.ref('liveDashboard').get(),
+              2500,
+              'Realtime Database check'
+            );
+            rtdbCheck = { ok: true, latencyMs: Date.now() - startedAt };
+          } catch (err) {
             const info = extractErr(err);
-            rtdbCheck = { ok: false, code: info.code, error: info.message };
-          }),
-        withTimeout(admin.auth.listUsers(1), 3500, 'Firebase Auth check')
-          .then(() => {
-            authCheck = { ok: true };
-          })
-          .catch((err) => {
+            rtdbCheck = {
+              ok: false,
+              latencyMs: Date.now() - startedAt,
+              code: info.code,
+              error: info.message,
+            };
+          }
+        })(),
+        (async () => {
+          const startedAt = Date.now();
+          try {
+            await withTimeout(
+              admin.auth.listUsers(1),
+              3500,
+              'Firebase Auth check'
+            );
+            authCheck = { ok: true, latencyMs: Date.now() - startedAt };
+          } catch (err) {
             const info = extractErr(err);
-            authCheck = { ok: false, code: info.code, error: info.message };
-          })
+            authCheck = {
+              ok: false,
+              latencyMs: Date.now() - startedAt,
+              code: info.code,
+              error: info.message,
+            };
+          }
+        })()
       );
     }
 
     if (supporter) {
       checks.push(
-        withTimeout(
-          supporter.db.collection('classes').limit(1).get(),
-          3500,
-          'Supporter Firestore check'
-        )
-          .then(() => {
-            supporterFirestoreCheck = { ok: true };
-          })
-          .catch((err) => {
+        (async () => {
+          const startedAt = Date.now();
+          try {
+            await withTimeout(
+              supporter.db.collection('classes').limit(1).get(),
+              3500,
+              'Supporter Firestore check'
+            );
+            supporterFirestoreCheck = {
+              ok: true,
+              latencyMs: Date.now() - startedAt,
+            };
+          } catch (err) {
             const info = extractErr(err);
             supporterFirestoreCheck = {
               ok: false,
+              latencyMs: Date.now() - startedAt,
               code: info.code,
               error: info.message,
             };
-          })
+          }
+        })()
       );
       if (supporter.rtdb) {
         checks.push(
-          withTimeout(
-            supporter.rtdb.ref('globalMirror').get(),
-            2500,
-            'Supporter RTDB check'
-          )
-            .then(() => {
-              supporterRtdbCheck = { ok: true };
-            })
-            .catch((err) => {
+          (async () => {
+            const startedAt = Date.now();
+            try {
+              await withTimeout(
+                supporter.rtdb!.ref('globalMirror').get(),
+                2500,
+                'Supporter RTDB check'
+              );
+              supporterRtdbCheck = {
+                ok: true,
+                latencyMs: Date.now() - startedAt,
+              };
+            } catch (err) {
               const info = extractErr(err);
               supporterRtdbCheck = {
                 ok: false,
+                latencyMs: Date.now() - startedAt,
                 code: info.code,
                 error: info.message,
               };
-            })
+            }
+          })()
         );
       }
     }
@@ -408,6 +612,16 @@ export function createApiApp(): express.Express {
       supporterError,
       missingServerEnv: envDiag.missingRequired,
       configuredProjectId: projectId,
+      primaryEffectiveProjectId: admin?.projectId || null,
+      primaryServiceAccountProjectId: admin?.serviceAccountProjectId || null,
+      primaryProjectIdMismatch: Boolean(admin?.projectIdMismatch),
+      primaryFirestoreDatabaseId: primaryDatabaseId,
+      primaryFirestoreTransport: admin
+        ? admin.preferRest
+          ? 'rest'
+          : 'grpc'
+        : null,
+      emulatorHostSet,
       configuredDatabaseUrl: databaseUrl,
       configuredWebApiKey: hasWebApiKey,
       authorizedTeacherEmailsSet: configuredTeacherEmails.length > 0,

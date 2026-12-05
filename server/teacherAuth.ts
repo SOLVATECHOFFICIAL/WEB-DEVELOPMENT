@@ -1,6 +1,7 @@
 import { getAdminServices } from './firebaseAdmin.js';
 import {
   GITHUB_REPO_SERVER_CONFIG,
+  getResolvedServerFirestoreDatabaseId,
   getResolvedServerProjectId,
   getResolvedServerWebApiKey,
   resolveAuthorizedTeacherEmails,
@@ -59,9 +60,10 @@ export async function isEmailAllowlisted(
   const projectId = getResolvedServerProjectId();
   if (idToken && projectId) {
     try {
+      const databaseId = getResolvedServerFirestoreDatabaseId();
       const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
-      )}/databases/(default)/documents/authorizedTeachers/${encodeURIComponent(
+      )}/databases/${encodeURIComponent(databaseId)}/documents/authorizedTeachers/${encodeURIComponent(
         normalizedEmail
       )}`;
       const response = await fetch(endpoint, {
@@ -98,9 +100,10 @@ async function checkProvisionedTeacherProfile(
   const projectId = getResolvedServerProjectId();
   if (idToken && projectId) {
     try {
+      const databaseId = getResolvedServerFirestoreDatabaseId();
       const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
-      )}/databases/(default)/documents/teacherProfiles/${encodeURIComponent(uid)}`;
+      )}/databases/${encodeURIComponent(databaseId)}/documents/teacherProfiles/${encodeURIComponent(uid)}`;
       const response = await fetch(endpoint, {
         method: 'GET',
         headers: { Authorization: `Bearer ${idToken}` },

@@ -35,6 +35,32 @@ export function getResolvedServerDatabaseUrl(): string {
   );
 }
 
+export function getResolvedServerFirestoreDatabaseId(): string {
+  return (
+    normalizeConfigString(
+      process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+        process.env.FIRESTORE_DATABASE_ID
+    ) || '(default)'
+  );
+}
+
+export function getResolvedServerFirestorePreferRest(): boolean {
+  const raw = normalizeConfigString(
+    process.env.FIREBASE_FIRESTORE_PREFER_REST ??
+      process.env.FIRESTORE_PREFER_REST
+  ).toLowerCase();
+
+  if (raw === 'false' || raw === '0' || raw === 'grpc') {
+    return false;
+  }
+  if (raw === 'true' || raw === '1' || raw === 'rest') {
+    return true;
+  }
+  // Backend handlers do not use Firestore .onSnapshot() listeners, so HTTP/1.1 REST
+  // avoids gRPC HTTP/2 channel stalls and 60s silent retry loops in cloud containers.
+  return true;
+}
+
 export function getResolvedServerWebApiKey(): string {
   return resolveEnvThenRepoConfig(
     [process.env.VITE_FIREBASE_API_KEY],

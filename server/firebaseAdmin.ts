@@ -8,11 +8,17 @@ import {
 } from 'firebase-admin/app';
 import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getDatabase, type Database } from 'firebase-admin/database';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase-admin/firestore';
 import { getMessaging, type Messaging } from 'firebase-admin/messaging';
 import { normalizeConfigString } from '../shared/repoConfig.js';
 import {
   getResolvedServerDatabaseUrl,
+  getResolvedServerFirestoreDatabaseId,
+  getResolvedServerFirestorePreferRest,
   getResolvedServerProjectId,
   getResolvedSupporterDatabaseUrl,
   getResolvedSupporterProjectId,
@@ -25,6 +31,11 @@ export interface AdminServices {
   db: Firestore;
   rtdb: Database;
   messaging: Messaging;
+  projectId: string;
+  serviceAccountProjectId: string | null;
+  projectIdMismatch: boolean;
+  databaseId: string;
+  preferRest: boolean;
 }
 
 export interface SupporterAdminServices {
@@ -153,7 +164,11 @@ function parseServiceAccountCredentials(options: {
   explicitProjectId?: string;
   fallbackProjectId?: string;
   jsonEnvName: string;
-}): { account: ServiceAccount | null; error: string | null } {
+}): {
+  account: ServiceAccount | null;
+  jsonProjectId: string | null;
+  error: string | null;
+} {
   const rawJson = options.rawJson?.trim();
   if (rawJson && rawJson.length > 0) {
     const candidates: string[] = [rawJson];
@@ -182,9 +197,11 @@ function parseServiceAccountCredentials(options: {
       const parsed = tryParseServiceAccountCandidate(candidate);
       if (!parsed) continue;
 
+      const jsonProjectId =
+        normalizeConfigString(parsed.project_id || parsed.projectId) || null;
       const projectId =
         options.explicitProjectId ||
-        normalizeConfigString(parsed.project_id || parsed.projectId) ||
+        jsonProjectId ||
         options.fallbackProjectId ||
         '';
       const clientEmail = normalizeConfigString(
@@ -197,6 +214,7 @@ function parseServiceAccountCredentials(options: {
       if (projectId && clientEmail && privateKey) {
         return {
           account: { projectId, clientEmail, privateKey },
+          jsonProjectId,
           error: null,
         };
       }
@@ -204,6 +222,7 @@ function parseServiceAccountCredentials(options: {
 
     return {
       account: null,
+      jsonProjectId: null,
       error: `Server environment variable ${options.jsonEnvName} is invalid or incomplete.`,
     };
   }
@@ -216,14 +235,19 @@ function parseServiceAccountCredentials(options: {
   if (clientEmail && privateKey && projectId) {
     return {
       account: { projectId, clientEmail, privateKey },
+      jsonProjectId: null,
       error: null,
     };
   }
 
-  return { account: null, error: null };
+  return { account: null, jsonProjectId: null, error: null };
 }
 
-function loadServiceAccountFromEnv(): ServiceAccount | null {
+function loadServiceAccountFromEnv(): {
+  account: ServiceAccount;
+  jsonProjectId: string | null;
+  projectIdMismatch: boolean;
+} | null {
   const resolvedProjectId = getResolvedServerProjectId();
   const explicitProjectId = normalizeConfigString(
     process.env.FIREBASE_PROJECT_ID
@@ -240,7 +264,21 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
 
   if (parsed.account) {
     lastAdminConfigError = null;
-    return parsed.account;
+    const projectIdMismatch = Boolean(
+      explicitProjectId &&
+        parsed.jsonProjectId &&
+        explicitProjectId !== parsed.jsonProjectId
+    );
+    if (projectIdMismatch) {
+      console.warn(
+        `[WEBDEV] FIREBASE_PROJECT_ID (${explicitProjectId}) does not match FIREBASE_SERVICE_ACCOUNT_JSON project_id (${parsed.jsonProjectId}).`
+      );
+    }
+    return {
+      account: parsed.account,
+      jsonProjectId: parsed.jsonProjectId,
+      projectIdMismatch,
+    };
   }
 
   if (parsed.error) {
@@ -263,25 +301,52 @@ function loadServiceAccountFromEnv(): ServiceAccount | null {
   return null;
 }
 
+function initPrimaryFirestore(
+  app: App,
+  databaseId: string,
+  preferRest: boolean
+): Firestore {
+  try {
+    return initializeFirestore(app, { preferRest }, databaseId);
+  } catch {
+    return databaseId === '(default)'
+      ? getFirestore(app)
+      : getFirestore(app, databaseId);
+  }
+}
+
 export function getAdminServices(): AdminServices | null {
   if (cachedServices) {
     return cachedServices;
   }
 
+  const databaseId = getResolvedServerFirestoreDatabaseId();
+  const preferRest = getResolvedServerFirestorePreferRest();
+  const loaded = loadServiceAccountFromEnv();
+
   const defaultExisting = getApps().find((app) => app.name === '[DEFAULT]');
   if (defaultExisting) {
+    const effectiveProjectId =
+      defaultExisting.options.projectId ||
+      loaded?.account.projectId ||
+      getResolvedServerProjectId() ||
+      '';
     cachedServices = {
       app: defaultExisting,
       auth: getAuth(defaultExisting),
-      db: getFirestore(defaultExisting),
+      db: initPrimaryFirestore(defaultExisting, databaseId, preferRest),
       rtdb: getDatabase(defaultExisting),
       messaging: getMessaging(defaultExisting),
+      projectId: effectiveProjectId,
+      serviceAccountProjectId: loaded?.jsonProjectId ?? null,
+      projectIdMismatch: loaded?.projectIdMismatch ?? false,
+      databaseId,
+      preferRest,
     };
     return cachedServices;
   }
 
-  const serviceAccount = loadServiceAccountFromEnv();
-  if (!serviceAccount) {
+  if (!loaded) {
     if (!warnedMissingOrInvalidAdmin) {
       warnedMissingOrInvalidAdmin = true;
     }
@@ -289,6 +354,7 @@ export function getAdminServices(): AdminServices | null {
     return null;
   }
 
+  const { account: serviceAccount, jsonProjectId, projectIdMismatch } = loaded;
   const databaseURL =
     getResolvedServerDatabaseUrl() ||
     (serviceAccount.projectId
@@ -298,6 +364,9 @@ export function getAdminServices(): AdminServices | null {
   try {
     const app = initializeApp({
       credential: cert(serviceAccount),
+      ...(serviceAccount.projectId
+        ? { projectId: serviceAccount.projectId }
+        : {}),
       ...(databaseURL ? { databaseURL } : {}),
     });
 
@@ -305,9 +374,14 @@ export function getAdminServices(): AdminServices | null {
     cachedServices = {
       app,
       auth: getAuth(app),
-      db: getFirestore(app),
+      db: initPrimaryFirestore(app, databaseId, preferRest),
       rtdb: getDatabase(app),
       messaging: getMessaging(app),
+      projectId: serviceAccount.projectId || '',
+      serviceAccountProjectId: jsonProjectId,
+      projectIdMismatch,
+      databaseId,
+      preferRest,
     };
 
     return cachedServices;

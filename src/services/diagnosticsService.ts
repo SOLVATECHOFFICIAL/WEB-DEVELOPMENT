@@ -26,8 +26,19 @@ export interface ServerDiagnosticsPayload {
   serverTimeIso: string;
   adminConfigured: boolean;
   adminError: string | null;
+  supporterConfigured?: boolean;
+  supporterActive?: boolean;
+  supporterProjectId?: string | null;
+  supporterDatabaseUrl?: string | null;
+  supporterError?: string | null;
   missingServerEnv: string[];
   configuredProjectId: string | null;
+  primaryEffectiveProjectId?: string | null;
+  primaryServiceAccountProjectId?: string | null;
+  primaryProjectIdMismatch?: boolean;
+  primaryFirestoreDatabaseId?: string;
+  primaryFirestoreTransport?: 'rest' | 'grpc' | null;
+  emulatorHostSet?: boolean;
   configuredDatabaseUrl: string | null;
   configuredWebApiKey: boolean;
   authorizedTeacherEmailsSet: boolean;
@@ -36,16 +47,41 @@ export interface ServerDiagnosticsPayload {
     firestore: {
       ok: boolean;
       docExists?: boolean;
+      latencyMs?: number;
+      databaseId?: string;
+      transport?: 'rest' | 'grpc';
       code?: string;
       error?: string;
+      restProbe?: {
+        ok: boolean;
+        status?: number;
+        latencyMs?: number;
+        tokenLatencyMs?: number;
+        docExists?: boolean;
+        error?: string;
+      };
     };
     rtdb: {
       ok: boolean;
+      latencyMs?: number;
       code?: string;
       error?: string;
     };
     auth: {
       ok: boolean;
+      latencyMs?: number;
+      code?: string;
+      error?: string;
+    };
+    supporterFirestore?: {
+      ok: boolean;
+      latencyMs?: number;
+      code?: string;
+      error?: string;
+    };
+    supporterRtdb?: {
+      ok: boolean;
+      latencyMs?: number;
       code?: string;
       error?: string;
     };
@@ -282,14 +318,43 @@ export async function collectSiteDiagnostics(): Promise<SiteDiagnosticsReport> {
       });
     }
 
+    if (server.primaryProjectIdMismatch) {
+      issues.push({
+        id: 'server-project-id-mismatch',
+        area: 'server-config',
+        title: 'Primary FIREBASE_PROJECT_ID mismatches service account JSON',
+        detail: `FIREBASE_PROJECT_ID is "${server.configuredProjectId || 'unset'}" while FIREBASE_SERVICE_ACCOUNT_JSON specifies "${server.primaryServiceAccountProjectId || 'unknown'}".`,
+        action:
+          'Ensure FIREBASE_PROJECT_ID, VITE_FIREBASE_PROJECT_ID, and FIREBASE_SERVICE_ACCOUNT_JSON belong to the same Primary Firebase project.',
+      });
+    }
+
+    if (server.emulatorHostSet) {
+      issues.push({
+        id: 'server-firestore-emulator-host',
+        area: 'server-config',
+        title: 'FIRESTORE_EMULATOR_HOST is set on the backend server',
+        detail:
+          'Firebase Admin Firestore routes all requests to FIRESTORE_EMULATOR_HOST when defined.',
+        action:
+          'Remove FIRESTORE_EMULATOR_HOST from production Render environment variables.',
+      });
+    }
+
     if (server.adminConfigured && !server.checks.firestore.ok) {
+      const fsCheck = server.checks.firestore;
+      const probeDetail = fsCheck.restProbe
+        ? fsCheck.restProbe.ok
+          ? ` (REST probe succeeded in ${fsCheck.restProbe.latencyMs ?? '?'}ms)`
+          : ` (REST probe: ${fsCheck.restProbe.error || `HTTP ${fsCheck.restProbe.status ?? 'error'}`})`
+        : '';
       issues.push({
         id: 'server-firestore-check',
         area: 'firestore-rules',
         title: 'Backend Admin Firestore check failed',
-        detail: `${server.checks.firestore.code ? `[${server.checks.firestore.code}] ` : ''}${server.checks.firestore.error || 'Unknown Firestore error'}`,
+        detail: `${fsCheck.code ? `[${fsCheck.code}] ` : ''}${fsCheck.error || 'Unknown Firestore error'} [db=${fsCheck.databaseId || server.primaryFirestoreDatabaseId || '(default)'}, transport=${fsCheck.transport || server.primaryFirestoreTransport || 'unknown'}]${probeDetail}`,
         action:
-          'Confirm Cloud Firestore is enabled in the Firebase project and the service account has Cloud Datastore / Firestore access.',
+          'Confirm Cloud Firestore (Native mode) is created in the Primary Firebase project, FIREBASE_FIRESTORE_DATABASE_ID matches (default unless named), and the service account has Cloud Datastore / Firestore access.',
       });
     }
 
