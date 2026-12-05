@@ -12,11 +12,11 @@ import {
   type ThemePreference,
 } from './themeContext';
 
-const THEME_STORAGE_KEY = 'webdev_theme_mode_v1';
-const BORDER_STORAGE_KEY = 'webdev_border_mode_v1';
+const THEME_STORAGE_KEY = 'webdev_theme_mode_v2';
+const BORDER_STORAGE_KEY = 'webdev_border_mode_v2';
 
 function readStoredThemePreference(): ThemePreference {
-  if (typeof window === 'undefined') return 'light';
+  if (typeof window === 'undefined') return 'dark';
   try {
     const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (raw === 'light' || raw === 'dark' || raw === 'system') {
@@ -25,7 +25,7 @@ function readStoredThemePreference(): ThemePreference {
   } catch {
     // Ignore storage errors
   }
-  return 'light';
+  return 'dark';
 }
 
 function readStoredBorderEnabled(): boolean {
@@ -97,11 +97,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const toggleLightDark = useCallback(() => {
-    const next: ThemePreference = resolvedTheme === 'dark' ? 'light' : 'dark';
-    setThemePreference(next);
-  }, [resolvedTheme, setThemePreference]);
-
   const setBorderEnabled = useCallback((enabled: boolean) => {
     setBorderEnabledState(enabled);
     try {
@@ -110,6 +105,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       // Ignore storage errors
     }
   }, []);
+
+  const toggleLightDark = useCallback(() => {
+    if (resolvedTheme === 'dark') {
+      // White/Light mode comes alone without the border line
+      setThemePreference('light');
+      setBorderEnabled(false);
+    } else {
+      // Dark mode comes with the animated border line on
+      setThemePreference('dark');
+      setBorderEnabled(true);
+    }
+  }, [resolvedTheme, setThemePreference, setBorderEnabled]);
 
   const activateBorderMode = useCallback(() => {
     setThemePreference('light');

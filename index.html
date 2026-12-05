@@ -57,7 +57,7 @@
     <script>
       (function () {
         try {
-          var mode = localStorage.getItem('webdev_theme_mode_v1') || 'light';
+          var mode = localStorage.getItem('webdev_theme_mode_v2') || 'dark';
           var prefersDark =
             window.matchMedia &&
             window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -70,7 +70,7 @@
             root.classList.remove('dark');
             root.dataset.theme = 'light';
           }
-          var borderVal = localStorage.getItem('webdev_border_mode_v1');
+          var borderVal = localStorage.getItem('webdev_border_mode_v2');
           root.dataset.border = borderVal === 'off' ? 'off' : 'on';
         } catch (e) {}
       })();
