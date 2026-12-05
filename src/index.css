@@ -315,6 +315,30 @@
   animation: webdev-tick-pop 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes webdev-live-green-blink {
+  0%,
+  100% {
+    border-color: #16a34a;
+    background-color: #f0fdf4;
+    box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.28), 0 8px 20px -4px rgba(22, 163, 74, 0.22);
+  }
+  50% {
+    border-color: #4ade80;
+    background-color: #dcfce7;
+    box-shadow: 0 0 0 4px rgba(74, 222, 128, 0.5), 0 12px 28px -4px rgba(34, 197, 94, 0.38);
+  }
+}
+
+.animate-webdev-live-green {
+  border-color: #16a34a;
+  background-color: #f0fdf4;
+  animation: webdev-live-green-blink 1.45s ease-in-out infinite;
+}
+
+.webdev-sidebar-finished-present {
+  background: linear-gradient(to bottom, #dc2626 0%, #dc2626 50%, #16a34a 50%, #16a34a 100%);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -325,7 +349,8 @@
   .animate-webdev-modal,
   .animate-webdev-menu,
   .animate-webdev-top-banner,
-  .animate-webdev-tick {
+  .animate-webdev-tick,
+  .animate-webdev-live-green {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }

@@ -3,7 +3,6 @@ import type { Database } from 'firebase-admin/database';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   MAX_GPS_READING_AGE_MS,
-  MAX_STUDENT_GPS_ACCURACY_METERS,
   ONLINE_CODE_ALPHABET,
   ONLINE_CODE_LENGTH,
   buildAttendanceRecordId,
@@ -263,14 +262,6 @@ export async function handleStudentPhysicalAttendance(
       400,
       'STALE_LOCATION',
       'Your GPS reading expired before submission. Tap "Mark Attendance" to capture a fresh GPS reading.'
-    );
-  }
-
-  if (accuracyMeters > MAX_STUDENT_GPS_ACCURACY_METERS) {
-    throw new HttpRouteError(
-      400,
-      'INSUFFICIENT_GPS_ACCURACY',
-      `Location accuracy (±${Math.round(accuracyMeters)}m) is too coarse (likely Wi-Fi/IP rather than real GPS). Turn on phone GPS outdoors or near a window and retry.`
     );
   }
 

@@ -35,7 +35,6 @@ import { OpenStreetMapPreview } from '../../components/maps/OpenStreetMapPreview
 import {
   AlertBanner,
   Button,
-  Card,
   EmptyState,
   FilterBar,
   Modal,
@@ -53,6 +52,7 @@ import { useTrustedNow } from '../../hooks/useTrustedNow';
 import { submitPhysicalAttendance } from '../../services/attendanceService';
 import { classifyClasses } from '../../services/studentService';
 import type { AttendanceRecord, ClassRecord } from '../../types/programme';
+import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import { AuthDomainError, getReadableAuthError } from '../../utils/firebaseErrors';
 
 type ClassesTab = 'upcoming' | 'past';
@@ -228,8 +228,8 @@ export function StudentClassesSection({
       if (!freshGps || !freshZone.isInside) {
         showToast({
           tone: 'warning',
-          title: !freshZone.hasGps || !freshZone.isAccurate
-            ? 'GPS signal needs verification'
+          title: !freshZone.hasGps
+            ? 'GPS signal needed'
             : `${freshZone.metersOutside} m outside circle`,
           description: 'Check your live position in Preview and tap Refresh.',
         });
@@ -384,8 +384,9 @@ export function StudentClassesSection({
   };
 
   const renderClassCard = (item: ClassRecord) => {
-    const effectiveStatus = resolveEffectiveClassStatus(item, trustedNowMs);
-    const statusMeta = getEffectiveStatusMeta(effectiveStatus);
+    const record = attendanceByClassId.get(item.id);
+    const theme = getClassCardVisualTheme(item, record, trustedNowMs);
+    const effectiveStatus = theme.effectiveStatus;
     const isOnline =
       item.attendanceType === 'online' || item.deliveryMode === 'virtual';
     const physicalLocation = item.location || item.locationOrLink;
@@ -401,30 +402,38 @@ export function StudentClassesSection({
       : null;
 
     return (
-      <Card key={item.id} padding="md" interactive>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 space-y-1">
-            <button
-              type="button"
-              onClick={() => setSelectedClass(item)}
-              className="text-left font-display text-base font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
-            >
-              {item.title}
-            </button>
-            <p className="text-xs font-semibold text-[#2563EB]">
-              {item.subName ? `${item.subName} · ` : ''}
-              {isOnline ? 'Online Session' : 'Physical Session'}
-            </p>
-            {item.description ? (
-              <p className="text-sm leading-relaxed text-[#475569]">
-                {item.description}
+      <div
+        key={item.id}
+        className={`flex min-w-0 max-w-full overflow-hidden rounded-xl transition-all duration-200 hover:shadow-sm ${theme.cardClassName}`}
+      >
+        <div
+          className={`w-2 shrink-0 ${theme.sidebarClassName}`}
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1 p-5 sm:p-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 space-y-1">
+              <button
+                type="button"
+                onClick={() => setSelectedClass(item)}
+                className="text-left font-display text-base font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
+              >
+                {item.title}
+              </button>
+              <p className="text-xs font-semibold text-[#2563EB]">
+                {item.subName ? `${item.subName} · ` : ''}
+                {isOnline ? 'Online Session' : 'Physical Session'}
               </p>
-            ) : null}
+              {item.description ? (
+                <p className="text-sm leading-relaxed text-[#475569]">
+                  {item.description}
+                </p>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <StatusBadge label={theme.statusLabel} tone={theme.statusTone} />
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <StatusBadge label={statusMeta.label} tone={statusMeta.tone} />
-          </div>
-        </div>
 
         {effectiveStatus === 'cancelled' && item.cancelledReason ? (
           <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
@@ -568,7 +577,8 @@ export function StudentClassesSection({
             </div>
           </div>
         )}
-      </Card>
+        </div>
+      </div>
     );
   };
 

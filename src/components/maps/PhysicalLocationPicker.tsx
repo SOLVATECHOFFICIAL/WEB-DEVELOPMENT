@@ -48,7 +48,6 @@ interface PlaceSearchResult {
 }
 
 const SAMPLE_DURATION_MS = 4500;
-const SUFFICIENT_ACCURACY_METERS = 25;
 const FALLBACK_LAT = 9.0765;
 const FALLBACK_LNG = 7.3986;
 
@@ -386,11 +385,6 @@ export function PhysicalLocationPicker({
     closePickerModal();
   };
 
-  const accuracyInsufficient =
-    !manualAdjusted &&
-    typeof draftAccuracy === 'number' &&
-    draftAccuracy > SUFFICIENT_ACCURACY_METERS;
-
   // Only show secondary measured point line when the teacher manually moved the pin away from their GPS spot
   const showOffsetLine =
     manualAdjusted &&
@@ -545,12 +539,6 @@ export function PhysicalLocationPicker({
             </div>
 
             <div className="flex items-center gap-2">
-              {!manualAdjusted && typeof draftAccuracy === 'number' ? (
-                <StatusBadge
-                  label={`GPS ±${Math.round(draftAccuracy)} m`}
-                  tone={accuracyInsufficient ? 'warning' : 'success'}
-                />
-              ) : null}
               <Button
                 type="button"
                 size="sm"
@@ -587,20 +575,11 @@ export function PhysicalLocationPicker({
 
           {geoError ? <AlertBanner tone="warning" message={geoError} /> : null}
 
-          {accuracyInsufficient ? (
-            <AlertBanner
-              tone="warning"
-              title="Coarse Wi-Fi / Network Location Detected"
-              message={`Your browser reported ±${Math.round(draftAccuracy!)} m spread (often 50–300 m off on laptops or indoors). Drag the blue pin directly onto your exact classroom roof in Satellite view so all students and browsers match the same spot.`}
-            />
-          ) : null}
-
           <div className="overflow-hidden rounded-xl border border-[#CBD5E1]">
             <InteractiveRadiusMap
               latitude={draftLat}
               longitude={draftLng}
               radiusMeters={radiusMeters}
-              accuracyMeters={manualAdjusted ? undefined : draftAccuracy}
               secondaryPoint={showOffsetLine ? measuredGpsPoint : null}
               showRadiusLine
               interactive

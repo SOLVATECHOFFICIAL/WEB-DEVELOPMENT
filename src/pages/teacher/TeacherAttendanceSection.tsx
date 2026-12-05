@@ -49,6 +49,7 @@ import type {
   StudentProfile,
 } from '../../types/programme';
 import { formatTeacherDateTime } from '../../utils/auditFormatting';
+import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
 
 interface TeacherAttendanceSectionProps {
@@ -699,56 +700,23 @@ export function TeacherAttendanceSection({
 
   return (
     <div className="space-y-6">
-      <StatGrid columns={4}>
-        <StatCard
-          label="Today's Classes"
-          value={todayAndActiveClasses.length}
-          helper={`${activeSessionsCount} active attendance session${activeSessionsCount === 1 ? '' : 's'}`}
-          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Active Sessions"
-          value={activeSessionsCount}
-          helper="Open check-in windows"
-          tone={activeSessionsCount > 0 ? 'primary' : 'default'}
-          icon={<Radio className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Total Present"
-          value={stats.present}
-          helper={
-            stats.excused > 0
-              ? `Includes ${stats.excused} excused correction${stats.excused === 1 ? '' : 's'}`
-              : `${stats.rate}% attendance rate`
-          }
-          tone="success"
-          icon={<UserCheck className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Total Absent"
-          value={stats.absent}
-          helper={`${stats.total} total recorded entries`}
-          tone="danger"
-          icon={<UserX className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-      </StatGrid>
-
       {todayAndActiveClasses.length > 0 ? (
         <SectionCard
           title="Today's Classes & Active Attendance Sessions"
           description={`Live attendance progress in ${PROGRAMME_TIMEZONE_LABEL}. Shared across all instructors.`}
         >
-          <div className="divide-y divide-[#E2E8F0]">
+          <div className="space-y-3">
             {todayAndActiveClasses.map((cls) => {
               const perms = getClassLifecyclePermissions(cls, trustedNowMs);
               const isOnline =
                 cls.attendanceType === 'online' ||
                 cls.deliveryMode === 'virtual';
               const win = getAttendanceWindowState(cls, trustedNowMs);
+              const theme = getClassCardVisualTheme(
+                cls,
+                undefined,
+                trustedNowMs
+              );
               const clsRecords = cleanAttendance.filter(
                 (r) => r.classId === cls.id
               );
@@ -779,64 +747,56 @@ export function TeacherAttendanceSection({
               return (
                 <div
                   key={cls.id}
-                  className="flex flex-col gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                  className={`flex overflow-hidden rounded-xl transition-all ${theme.cardClassName}`}
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-semibold text-[#172033]">
-                        {cls.title}
+                  <div
+                    className={`w-2 shrink-0 ${theme.sidebarClassName}`}
+                    aria-hidden="true"
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-display text-sm font-bold text-[#102A43]">
+                          {cls.title}
+                        </p>
+                        <StatusBadge
+                          label={theme.statusLabel}
+                          tone={theme.statusTone}
+                        />
+                      </div>
+                      <p className="text-xs text-[#64748B] tabular-nums">
+                        {isOnline ? 'Online (WhatsApp)' : 'Physical'} · Window{' '}
+                        {cls.attendanceOpensAt || cls.startTime}–
+                        {cls.attendanceClosesAt || cls.endTime} WAT · {present}{' '}
+                        Present / {eligible} Eligible ({rate}%)
+                        {isOnline && activeCodeCount > 0
+                          ? ` · ${activeCodeCount} active code${activeCodeCount === 1 ? '' : 's'}`
+                          : ''}
                       </p>
-                      <StatusBadge
-                        label={
-                          perms.isFinished
-                            ? 'Finished'
-                            : win.state === 'open'
-                              ? 'Attendance Open'
-                              : win.state === 'before_open'
-                                ? `Opens ${cls.attendanceOpensAt || cls.startTime} WAT`
-                                : 'Window Closed'
-                        }
-                        tone={
-                          win.state === 'open'
-                            ? 'success'
-                            : win.state === 'before_open'
-                              ? 'info'
-                              : 'neutral'
-                        }
-                      />
                     </div>
-                    <p className="text-xs text-[#64748B] tabular-nums">
-                      {isOnline ? 'Online (WhatsApp)' : 'Physical'} · Window{' '}
-                      {cls.attendanceOpensAt || cls.startTime}–
-                      {cls.attendanceClosesAt || cls.endTime} WAT · {present}{' '}
-                      Present / {eligible} Eligible ({rate}%)
-                      {isOnline && activeCodeCount > 0
-                        ? ` · ${activeCodeCount} active code${activeCodeCount === 1 ? '' : 's'}`
-                        : ''}
-                    </p>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {isOnline && perms.canManageAttendanceCodes ? (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isOnline && perms.canManageAttendanceCodes ? (
+                        <Button
+                          size="sm"
+                          variant={win.state === 'open' ? 'primary' : 'outline'}
+                          onClick={() => setCodesModalClass(cls)}
+                        >
+                          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Generate Attendance Code</span>
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
-                        variant={win.state === 'open' ? 'primary' : 'outline'}
-                        onClick={() => setCodesModalClass(cls)}
+                        variant="outline"
+                        onClick={() => {
+                          handleClassChange(cls.id);
+                          setViewTab('records');
+                        }}
                       >
-                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Generate Attendance Code</span>
+                        <span>View Records</span>
                       </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        handleClassChange(cls.id);
-                        setViewTab('records');
-                      }}
-                    >
-                      <span>View Records</span>
-                    </Button>
+                    </div>
                   </div>
                 </div>
               );
@@ -996,6 +956,44 @@ export function TeacherAttendanceSection({
           }
         />
       )}
+
+      <StatGrid columns={4}>
+        <StatCard
+          label="Today's Classes"
+          value={todayAndActiveClasses.length}
+          helper={`${activeSessionsCount} active attendance session${activeSessionsCount === 1 ? '' : 's'}`}
+          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Active Sessions"
+          value={activeSessionsCount}
+          helper="Open check-in windows"
+          tone={activeSessionsCount > 0 ? 'primary' : 'default'}
+          icon={<Radio className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Total Present"
+          value={stats.present}
+          helper={
+            stats.excused > 0
+              ? `Includes ${stats.excused} excused correction${stats.excused === 1 ? '' : 's'}`
+              : `${stats.rate}% attendance rate`
+          }
+          tone="success"
+          icon={<UserCheck className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Total Absent"
+          value={stats.absent}
+          helper={`${stats.total} total recorded entries`}
+          tone="danger"
+          icon={<UserX className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+      </StatGrid>
 
       {/* Excused Correction Modal */}
       <Modal

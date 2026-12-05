@@ -7,7 +7,6 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import {
-  MAX_STUDENT_GPS_ACCURACY_METERS,
   calculateDistanceMeters,
   getAttendanceWindowState,
   isValidOnlineCodeFormat,
@@ -103,16 +102,6 @@ function StudentCheckInContent({
           pos.coords.accuracy > 0
             ? pos.coords.accuracy
             : 250;
-
-        const current = liveGpsRef.current;
-        if (
-          current &&
-          Date.now() - current.timestamp < 12_000 &&
-          current.accuracy <= 40 &&
-          accuracy > 100
-        ) {
-          return;
-        }
 
         pushSharedGpsReading({
           latitude: pos.coords.latitude,
@@ -326,11 +315,6 @@ function StudentCheckInContent({
                   label={`Inside Circle (${zoneStatus.distanceMeters} m)`}
                   tone="success"
                 />
-              ) : !zoneStatus.isAccurate ? (
-                <StatusBadge
-                  label={`Weak GPS (±${zoneStatus.accuracyMeters} m)`}
-                  tone="warning"
-                />
               ) : (
                 <StatusBadge
                   label={`${zoneStatus.metersOutside} m outside`}
@@ -384,11 +368,6 @@ function StudentCheckInContent({
 
         {gpsError && !zoneStatus.hasGps ? (
           <AlertBanner tone="warning" message={gpsError} />
-        ) : zoneStatus.hasGps && !zoneStatus.isAccurate ? (
-          <AlertBanner
-            tone="warning"
-            message={`GPS signal is ±${zoneStatus.accuracyMeters} m (coarse Wi-Fi/network estimate; needs ≤ ${MAX_STUDENT_GPS_ACCURACY_METERS} m GPS lock). Turn on phone GPS outdoors or near a window and tap Refresh My Location.`}
-          />
         ) : null}
 
         {hasCoordinates ? (

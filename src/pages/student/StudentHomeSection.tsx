@@ -30,10 +30,9 @@ import {
   classifyClasses,
 } from '../../services/studentService';
 import { useTrustedNow } from '../../hooks/useTrustedNow';
-import {
-  formatLagosDateDisplay,
-  resolveEffectiveClassStatus,
-} from '../../../shared/classSchedule';
+import { deduplicateAttendanceRecords } from '../../../shared/attendance';
+import { formatLagosDateDisplay } from '../../../shared/classSchedule';
+import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import type {
   AnnouncementRecord,
   AttendanceRecord,
@@ -104,10 +103,20 @@ export function StudentHomeSection({
           : resolvedStatus === 'REJECTED'
             ? { label: 'Not Approved', tone: 'danger' as const }
             : { label: 'Suspended', tone: 'danger' as const };
-  const { nextClass, todayClasses } = classifyClasses(classes, trustedNowMs);
-  const nextClassStatus = nextClass
-    ? resolveEffectiveClassStatus(nextClass, trustedNowMs)
-    : null;
+  const { upcoming, todayClasses } = classifyClasses(classes, trustedNowMs);
+  const attendanceByClassId = new Map<string, AttendanceRecord>();
+  for (const record of deduplicateAttendanceRecords(attendance)) {
+    attendanceByClassId.set(record.classId, record);
+  }
+  const featuredClasses = (() => {
+    const map = new Map<string, ClassRecord>();
+    for (const item of [...todayClasses, ...upcoming]) {
+      if (item.status !== 'cancelled' && !map.has(item.id)) {
+        map.set(item.id, item);
+      }
+    }
+    return Array.from(map.values()).slice(0, 6);
+  })();
   const attendanceSummary = calculateAttendanceSummary(
     attendance,
     classes,
@@ -178,7 +187,91 @@ export function StudentHomeSection({
         ) : null}
       </div>
 
-      {/* Key Overview Metrics */}
+      {/* Today's & Upcoming Classes FIRST at Top */}
+      <SectionCard
+        title="Today's & Upcoming Classes"
+        description={
+          todayClasses.length > 0
+            ? `${todayClasses.length} session${todayClasses.length === 1 ? '' : 's'} scheduled today.`
+            : 'Live, upcoming, and recent programme sessions.'
+        }
+        action={
+          <div className="flex items-center gap-3">
+            <Link
+              to="/student/attendance"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#16A34A] hover:underline"
+            >
+              <span>Mark Attendance</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+            <Link
+              to="/student/classes"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+            >
+              <span>All Classes</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+        }
+      >
+        {featuredClasses.length === 0 ? (
+          <EmptyState
+            icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+            title="No upcoming classes"
+            description="Scheduled classes will appear here."
+          />
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2">
+            {featuredClasses.map((cls) => {
+              const rec = attendanceByClassId.get(cls.id);
+              const theme = getClassCardVisualTheme(cls, rec, trustedNowMs);
+              return (
+                <Link
+                  key={cls.id}
+                  to={theme.windowOpen && !rec ? '/student/attendance' : '/student/classes'}
+                  className={`group flex overflow-hidden rounded-xl transition-all hover:shadow-sm ${theme.cardClassName}`}
+                >
+                  <div
+                    className={`w-2 shrink-0 ${theme.sidebarClassName}`}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1 space-y-2 p-3.5">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-display text-sm font-bold text-[#102A43] group-hover:text-[#2563EB]">
+                          {cls.title}
+                        </p>
+                        <p className="text-[11px] font-medium text-[#64748B]">
+                          {cls.subName ? `${cls.subName} · ` : ''}
+                          {formatAttendanceType(cls)} · {cls.instructorName}
+                        </p>
+                      </div>
+                      <StatusBadge
+                        label={theme.statusLabel}
+                        tone={theme.statusTone}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#475569] tabular-nums">
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
+                        <span>{formatLagosDateDisplay(cls.scheduledDate)}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
+                        <span>
+                          {cls.startTime}–{cls.endTime} WAT
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        )}
+      </SectionCard>
+
+      {/* Statistics & Attendance Overview BELOW Classes */}
       <StatGrid columns={4}>
         <StatCard
           label="Student ID"
@@ -213,151 +306,65 @@ export function StudentHomeSection({
         />
       </StatGrid>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {/* Next Scheduled Class & Today's Info */}
-        <SectionCard
-          title="Next Scheduled Class"
-          description={
-            todayClasses.length > 0
-              ? `${todayClasses.length} active session scheduled for today.`
-              : 'Upcoming scheduled programme session.'
-          }
-          action={
-            <Link
-              to="/student/classes"
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
-            >
-              <span>All Classes</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
-          }
-        >
-          {nextClass ? (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-semibold text-[#172033]">
-                    {nextClass.title}
-                  </h3>
-                  {nextClass.description ? (
-                    <p className="mt-1 text-xs leading-relaxed text-[#64748B]">
-                      {nextClass.description}
-                    </p>
-                  ) : null}
-                </div>
-                <StatusBadge
-                  label={
-                    nextClassStatus === 'in_progress'
-                      ? 'In Progress'
-                      : nextClassStatus === 'rescheduled'
-                        ? 'Rescheduled'
-                        : 'Upcoming'
-                  }
-                  tone={
-                    nextClassStatus === 'in_progress'
-                      ? 'success'
-                      : nextClassStatus === 'rescheduled'
-                        ? 'warning'
-                        : 'info'
-                  }
-                />
-              </div>
+      <SectionCard
+        title="Attendance Overview"
+        description="Official attendance percentage = (Present / Held Classes) × 100."
+        action={
+          <Link
+            to="/student/attendance"
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
+          >
+            <span>History</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex items-baseline justify-between">
+            <span className="font-display text-3xl font-bold text-[#102A43] tabular-nums">
+              {attendanceSummary.percentage}%
+            </span>
+            <span className="text-xs text-[#64748B] tabular-nums">
+              {attendanceSummary.presentCount} of {attendanceSummary.heldClassesCount} held classes
+            </span>
+          </div>
 
-              <div className="grid gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs sm:grid-cols-2">
-                <div className="flex items-center gap-2 text-[#172033]">
-                  <Calendar className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
-                  <span>{formatLagosDateDisplay(nextClass.scheduledDate)}</span>
-                </div>
-                <div className="flex items-center gap-2 text-[#172033] tabular-nums">
-                  <Clock className="h-3.5 w-3.5 text-[#64748B]" aria-hidden="true" />
-                  <span>
-                    {nextClass.startTime} – {nextClass.endTime} WAT
-                  </span>
-                </div>
-                <div className="text-[#64748B]">
-                  Type:{' '}
-                  <span className="font-medium text-[#172033]">
-                    {formatAttendanceType(nextClass)}
-                  </span>
-                </div>
-                <div className="text-[#64748B]">
-                  Instructor:{' '}
-                  <span className="font-medium text-[#172033]">
-                    {nextClass.instructorName}
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <EmptyState
-              icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
-              title="No upcoming classes"
-              description="Scheduled classes will appear here."
-            />
-          )}
-        </SectionCard>
-
-        {/* Attendance Overview */}
-        <SectionCard
-          title="Attendance Overview"
-          description="Official attendance percentage = (Present / Held Classes) × 100."
-          action={
-            <Link
-              to="/student/attendance"
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:underline"
-            >
-              <span>History</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
-          }
-        >
-          <div className="space-y-4">
-            <div className="flex items-baseline justify-between">
-              <span className="font-display text-3xl font-bold text-[#102A43] tabular-nums">
-                {attendanceSummary.percentage}%
-              </span>
-              <span className="text-xs text-[#64748B] tabular-nums">
-                {attendanceSummary.presentCount} of {attendanceSummary.heldClassesCount} held classes
-              </span>
-            </div>
-
+          <div
+            className="h-2.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]"
+            role="progressbar"
+            aria-valuenow={attendanceSummary.percentage}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Overall attendance percentage"
+          >
             <div
-              className="h-2.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]"
-              role="progressbar"
-              aria-valuenow={attendanceSummary.percentage}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Overall attendance percentage"
-            >
-              <div
-                className="h-full rounded-full bg-[#2563EB] transition-all"
-                style={{ width: `${attendanceSummary.percentage}%` }}
-              />
-            </div>
+              className="h-full rounded-full bg-[#2563EB] transition-all"
+              style={{ width: `${attendanceSummary.percentage}%` }}
+            />
+          </div>
 
-            <div className="grid grid-cols-3 gap-2 pt-1 text-center text-xs">
-              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
-                <p className="text-[#64748B]">Present</p>
-                <p className="mt-1 font-semibold text-[#16A34A] tabular-nums">
-                  {attendanceSummary.presentCount}
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
-                <p className="text-[#64748B]">Absent</p>
-                <p className="mt-1 font-semibold text-[#DC2626] tabular-nums">
-                  {attendanceSummary.absentCount}
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
-                <p className="text-[#64748B]">Held Classes</p>
-                <p className="mt-1 font-semibold text-[#172033] tabular-nums">
-                  {attendanceSummary.heldClassesCount}
-                </p>
-              </div>
+          <div className="grid grid-cols-3 gap-2 pt-1 text-center text-xs">
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+              <p className="text-[#64748B]">Present</p>
+              <p className="mt-1 font-semibold text-[#16A34A] tabular-nums">
+                {attendanceSummary.presentCount}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+              <p className="text-[#64748B]">Absent</p>
+              <p className="mt-1 font-semibold text-[#DC2626] tabular-nums">
+                {attendanceSummary.absentCount}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+              <p className="text-[#64748B]">Held Classes</p>
+              <p className="mt-1 font-semibold text-[#172033] tabular-nums">
+                {attendanceSummary.heldClassesCount}
+              </p>
             </div>
           </div>
-        </SectionCard>
-      </div>
+        </div>
+      </SectionCard>
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Recent Announcements */}

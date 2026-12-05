@@ -73,6 +73,7 @@ import type {
   StudentProfile,
 } from '../../types/programme';
 import { AuthDomainError, getReadableAuthError } from '../../utils/firebaseErrors';
+import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import {
   exportAttendanceReportCsv,
   exportAttendanceReportPdf,
@@ -253,10 +254,9 @@ export function StudentAttendanceSection({
       if (!freshGps || !freshZone.isInside) {
         showToast({
           tone: 'warning',
-          title:
-            !freshZone.hasGps || !freshZone.isAccurate
-              ? 'GPS signal needs verification'
-              : `${freshZone.metersOutside} m outside circle`,
+          title: !freshZone.hasGps
+            ? 'GPS signal needed'
+            : `${freshZone.metersOutside} m outside circle`,
           description: 'Check your live position in Preview and tap Refresh.',
         });
         setCheckInState({ item: cls, mode: 'preview' });
@@ -596,6 +596,176 @@ export function StudentAttendanceSection({
 
   return (
     <div className="space-y-6">
+      <SectionCard
+        title="Today's Attendance"
+        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Mark Attendance stays gray until you are inside the green circle; tap Refresh or Preview Location to update, then tap green Mark Attendance to submit immediately.`}
+      >
+        {todaysClasses.length === 0 ? (
+          <p className="text-xs text-[#64748B]">
+            No class attendance sessions scheduled for today.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {todaysClasses.map((cls) => {
+              const isOnline =
+                cls.attendanceType === 'online' ||
+                cls.deliveryMode === 'virtual';
+              const win = getAttendanceWindowState(cls, trustedNowMs);
+              const existingRecord = recordByClassId.get(cls.id);
+              const theme = getClassCardVisualTheme(
+                cls,
+                existingRecord,
+                trustedNowMs
+              );
+
+              const hasCoordinates =
+                !isOnline &&
+                typeof cls.latitude === 'number' &&
+                typeof cls.longitude === 'number';
+
+              return (
+                <div
+                  key={cls.id}
+                  className={`flex overflow-hidden rounded-xl transition-all ${theme.cardClassName}`}
+                >
+                  <div
+                    className={`w-2 shrink-0 ${theme.sidebarClassName}`}
+                    aria-hidden="true"
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-display text-sm font-bold text-[#102A43]">
+                          {cls.title}
+                        </p>
+                        <StatusBadge
+                          label={theme.statusLabel}
+                          tone={theme.statusTone}
+                        />
+                        <StatusBadge
+                          label={isOnline ? 'Online' : 'Physical'}
+                          tone={isOnline ? 'info' : 'neutral'}
+                          withIcon={false}
+                        />
+                      </div>
+                      <p className="inline-flex items-center gap-1.5 text-xs text-[#64748B] tabular-nums">
+                        <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          Window {cls.attendanceOpensAt || cls.startTime}–
+                          {cls.attendanceClosesAt || cls.endTime} WAT
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {hasCoordinates && cls.status !== 'cancelled' ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            setCheckInState({ item: cls, mode: 'preview' })
+                          }
+                        >
+                          <Navigation
+                            className="h-3.5 w-3.5 text-[#2563EB]"
+                            aria-hidden="true"
+                          />
+                          <span>Preview Location</span>
+                        </Button>
+                      ) : null}
+
+                      {existingRecord ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <StatusBadge
+                            label={
+                              existingRecord.status === 'present'
+                                ? 'Present'
+                                : 'Absent'
+                            }
+                            tone={
+                              existingRecord.status === 'present'
+                                ? 'success'
+                                : 'danger'
+                            }
+                          />
+                          {existingRecord.status === 'present' &&
+                          existingRecord.excusedCorrection ? (
+                            <span className="inline-flex items-center rounded border border-[#DBEAFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#2563EB]">
+                              Excused
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : win.state === 'open' ? (
+                        isOnline ? (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() =>
+                              setCheckInState({ item: cls, mode: 'auto' })
+                            }
+                          >
+                            <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Mark Online Attendance</span>
+                          </Button>
+                        ) : (() => {
+                          const zone = getClassZoneStatus(cls, liveGps);
+                          const isSubmitting = submittingClassId === cls.id;
+                          return (
+                            <div className="inline-flex flex-wrap items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant={zone.isInside ? 'success' : 'muted'}
+                                loading={isSubmitting}
+                                disabled={
+                                  Boolean(submittingClassId) && !isSubmitting
+                                }
+                                onClick={() => void handlePhysicalMarkClick(cls)}
+                              >
+                                <CheckCircle2
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>Mark Attendance</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                loading={refreshingGps}
+                                disabled={Boolean(submittingClassId)}
+                                onClick={() => void handleRefreshGps()}
+                                aria-label={`Refresh location for ${cls.title}`}
+                                title="Refresh my GPS location"
+                              >
+                                {!refreshingGps ? (
+                                  <RefreshCw
+                                    className="h-3.5 w-3.5 text-[#2563EB]"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                <span>Refresh</span>
+                              </Button>
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <StatusBadge
+                          label={
+                            win.state === 'before_open'
+                              ? `Opens ${cls.attendanceOpensAt || cls.startTime} WAT`
+                              : 'Window Closed'
+                          }
+                          tone={win.state === 'before_open' ? 'info' : 'neutral'}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </SectionCard>
+
       <StatGrid columns={4}>
         <StatCard
           label="Attendance Percentage"
@@ -625,161 +795,6 @@ export function StudentAttendanceSection({
           icon={<ShieldCheck className="h-5 w-5" aria-hidden="true" />}
         />
       </StatGrid>
-
-      <SectionCard
-        title="Today's Attendance"
-        description={`Today's attendance status in ${PROGRAMME_TIMEZONE_LABEL}. Mark Attendance stays gray until you are inside the green circle; tap Refresh or Preview Location to update, then tap green Mark Attendance to submit immediately.`}
-      >
-        {todaysClasses.length === 0 ? (
-          <p className="text-xs text-[#64748B]">
-            No class attendance sessions scheduled for today.
-          </p>
-        ) : (
-          <div className="divide-y divide-[#E2E8F0]">
-            {todaysClasses.map((cls) => {
-              const isOnline =
-                cls.attendanceType === 'online' ||
-                cls.deliveryMode === 'virtual';
-              const win = getAttendanceWindowState(cls, trustedNowMs);
-              const existingRecord = recordByClassId.get(cls.id);
-
-              const hasCoordinates =
-                !isOnline &&
-                typeof cls.latitude === 'number' &&
-                typeof cls.longitude === 'number';
-
-              return (
-                <div
-                  key={cls.id}
-                  className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-semibold text-[#172033]">
-                        {cls.title}
-                      </p>
-                      <StatusBadge
-                        label={isOnline ? 'Online' : 'Physical'}
-                        tone={isOnline ? 'info' : 'neutral'}
-                        withIcon={false}
-                      />
-                    </div>
-                    <p className="inline-flex items-center gap-1.5 text-xs text-[#64748B] tabular-nums">
-                      <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>
-                        Window {cls.attendanceOpensAt || cls.startTime}–
-                        {cls.attendanceClosesAt || cls.endTime} WAT
-                      </span>
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {hasCoordinates && cls.status !== 'cancelled' ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          setCheckInState({ item: cls, mode: 'preview' })
-                        }
-                      >
-                        <Navigation
-                          className="h-3.5 w-3.5 text-[#2563EB]"
-                          aria-hidden="true"
-                        />
-                        <span>Preview Location</span>
-                      </Button>
-                    ) : null}
-
-                    {existingRecord ? (
-                      <div className="inline-flex items-center gap-1.5">
-                        <StatusBadge
-                          label={
-                            existingRecord.status === 'present'
-                              ? 'Present'
-                              : 'Absent'
-                          }
-                          tone={
-                            existingRecord.status === 'present'
-                              ? 'success'
-                              : 'danger'
-                          }
-                        />
-                        {existingRecord.status === 'present' &&
-                        existingRecord.excusedCorrection ? (
-                          <span className="inline-flex items-center rounded border border-[#DBEAFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#2563EB]">
-                            Excused
-                          </span>
-                        ) : null}
-                      </div>
-                    ) : win.state === 'open' ? (
-                      isOnline ? (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={() =>
-                            setCheckInState({ item: cls, mode: 'auto' })
-                          }
-                        >
-                          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Mark Online Attendance</span>
-                        </Button>
-                      ) : (() => {
-                        const zone = getClassZoneStatus(cls, liveGps);
-                        const isSubmitting = submittingClassId === cls.id;
-                        return (
-                          <div className="inline-flex flex-wrap items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              variant={zone.isInside ? 'success' : 'muted'}
-                              loading={isSubmitting}
-                              disabled={
-                                Boolean(submittingClassId) && !isSubmitting
-                              }
-                              onClick={() => void handlePhysicalMarkClick(cls)}
-                            >
-                              <CheckCircle2
-                                className="h-3.5 w-3.5"
-                                aria-hidden="true"
-                              />
-                              <span>Mark Attendance</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              loading={refreshingGps}
-                              disabled={Boolean(submittingClassId)}
-                              onClick={() => void handleRefreshGps()}
-                              aria-label={`Refresh location for ${cls.title}`}
-                              title="Refresh my GPS location"
-                            >
-                              {!refreshingGps ? (
-                                <RefreshCw
-                                  className="h-3.5 w-3.5 text-[#2563EB]"
-                                  aria-hidden="true"
-                                />
-                              ) : null}
-                              <span>Refresh</span>
-                            </Button>
-                          </div>
-                        );
-                      })()
-                    ) : (
-                      <StatusBadge
-                        label={
-                          win.state === 'before_open'
-                            ? `Opens ${cls.attendanceOpensAt || cls.startTime} WAT`
-                            : 'Window Closed'
-                        }
-                        tone={win.state === 'before_open' ? 'info' : 'neutral'}
-                      />
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </SectionCard>
 
       {/* Personal Report Filters & Exports */}
       <SectionCard

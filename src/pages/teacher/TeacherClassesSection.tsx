@@ -26,7 +26,6 @@ import {
   getClassLifecyclePermissions,
   getLagosNow,
   minutesToTime,
-  resolveEffectiveClassStatus,
   sanitizeSafeHttpUrl,
   suggestAttendanceWindow,
   validateClassSchedule,
@@ -66,6 +65,7 @@ import type {
   ClassRecord,
   OnlineAttendanceCodeRecord,
 } from '../../types/programme';
+import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
 
 interface TeacherClassesSectionProps {
@@ -725,23 +725,30 @@ export function TeacherClassesSection({
       render: (row) => {
         const isOnline =
           row.attendanceType === 'online' || row.deliveryMode === 'virtual';
+        const theme = getClassCardVisualTheme(row, undefined, trustedNowMs);
         return (
-          <div className="min-w-[190px]">
-            <button
-              type="button"
-              onClick={() => setDetailsClass(row)}
-              className="text-left font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
-            >
-              {row.title}
-            </button>
-            <p className="mt-0.5 text-xs text-[#64748B]">
-              {row.subName ? `${row.subName} · ` : ''}
-              {isOnline ? 'Online' : 'Physical'}
-              {!isOnline && row.location ? ` · ${row.location}` : ''}
-              {!isOnline && row.attendanceRadiusMeters
-                ? ` · ${row.attendanceRadiusMeters} m`
-                : ''}
-            </p>
+          <div className="flex min-w-[190px] items-start gap-2.5">
+            <span
+              className={`mt-0.5 h-8 w-1.5 shrink-0 rounded-full ${theme.sidebarClassName}`}
+              aria-hidden="true"
+            />
+            <div className="min-w-0">
+              <button
+                type="button"
+                onClick={() => setDetailsClass(row)}
+                className="text-left font-bold text-[#102A43] transition-colors hover:text-[#2563EB] hover:underline cursor-pointer"
+              >
+                {row.title}
+              </button>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                {row.subName ? `${row.subName} · ` : ''}
+                {isOnline ? 'Online' : 'Physical'}
+                {!isOnline && row.location ? ` · ${row.location}` : ''}
+                {!isOnline && row.attendanceRadiusMeters
+                  ? ` · ${row.attendanceRadiusMeters} m`
+                  : ''}
+              </p>
+            </div>
           </div>
         );
       },
@@ -767,9 +774,8 @@ export function TeacherClassesSection({
       key: 'status',
       header: 'Status',
       render: (row) => {
-        const effective = resolveEffectiveClassStatus(row, trustedNowMs);
-        const meta = getEffectiveStatusMeta(effective);
-        return <StatusBadge label={meta.label} tone={meta.tone} />;
+        const theme = getClassCardVisualTheme(row, undefined, trustedNowMs);
+        return <StatusBadge label={theme.statusLabel} tone={theme.statusTone} />;
       },
     },
     {
@@ -880,40 +886,6 @@ export function TeacherClassesSection({
           <span>Create Class</span>
         </Button>
       </div>
-
-      <StatGrid columns={4}>
-        <StatCard
-          label="Upcoming Classes"
-          value={upcoming.length}
-          helper="Scheduled, live & rescheduled"
-          tone="primary"
-          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Today's Sessions"
-          value={todayClasses.length}
-          helper={formatLagosDateDisplay(getLagosNow(trustedNowMs).date)}
-          tone="success"
-          icon={<Clock className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Past Classes"
-          value={pastHeld.length}
-          helper="Finished programme sessions"
-          icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Cancelled"
-          value={cancelled.length}
-          helper="Excluded from attendance %"
-          tone={cancelled.length > 0 ? 'danger' : 'default'}
-          icon={<XCircle className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-      </StatGrid>
 
       <FilterBar>
         <div className="w-full sm:max-w-xs">
@@ -1238,6 +1210,40 @@ export function TeacherClassesSection({
           ) : null}
         </div>
       )}
+
+      <StatGrid columns={4}>
+        <StatCard
+          label="Upcoming Classes"
+          value={upcoming.length}
+          helper="Scheduled, live & rescheduled"
+          tone="primary"
+          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Today's Sessions"
+          value={todayClasses.length}
+          helper={formatLagosDateDisplay(getLagosNow(trustedNowMs).date)}
+          tone="success"
+          icon={<Clock className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Past Classes"
+          value={pastHeld.length}
+          helper="Finished programme sessions"
+          icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Cancelled"
+          value={cancelled.length}
+          helper="Excluded from attendance %"
+          tone={cancelled.length > 0 ? 'danger' : 'default'}
+          icon={<XCircle className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+      </StatGrid>
 
       {/* Class Details Modal */}
       {detailsClass ? (

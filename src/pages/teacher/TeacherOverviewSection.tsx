@@ -19,10 +19,8 @@ import { deduplicateAttendanceRecords } from '../../../shared/attendance';
 import { buildAttendanceReport } from '../../../shared/attendanceAnalytics';
 import { classifyClasses } from '../../services/studentService';
 import { useTrustedNow } from '../../hooks/useTrustedNow';
-import {
-  formatLagosDateDisplay,
-  resolveEffectiveClassStatus,
-} from '../../../shared/classSchedule';
+import { formatLagosDateDisplay } from '../../../shared/classSchedule';
+import { getClassCardVisualTheme } from '../../utils/classCardTheme';
 import type {
   AnnouncementRecord,
   ApplicationSettings,
@@ -155,132 +153,6 @@ export function TeacherOverviewSection({
         </div>
       ) : null}
 
-      <StatGrid columns={4}>
-        <StatCard
-          label="Approved Students"
-          value={approvedCount}
-          helper={`${profiles.length} total applications`}
-          tone="success"
-          icon={<UserCheck className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Awaiting Review"
-          value={awaitingApproval.length}
-          helper="Verified and ready"
-          tone="primary"
-          icon={<ClipboardList className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Today's Classes"
-          value={todayClasses.length}
-          helper={`${upcomingAfterToday.length} upcoming later`}
-          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-        <StatCard
-          label="Attendance Summary"
-          value={
-            institutionOverview.eligibleSessions > 0
-              ? `${institutionOverview.attendancePercentage}%`
-              : attendanceStats.total > 0
-                ? `${attendanceStats.rate}%`
-                : '—'
-          }
-          helper={
-            institutionOverview.eligibleSessions > 0
-              ? `${institutionOverview.presentCount} present · ${institutionOverview.absentCount} absent · ${institutionOverview.excusedCount} excused`
-              : 'No attendance records yet'
-          }
-          icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
-          loading={loading}
-        />
-      </StatGrid>
-
-      <SectionCard
-        title="Institution & Attendance Statistics"
-        description="Live summary across registered participants, instructors, classes, and attendance records."
-        action={
-          <Link
-            to="/teacher/reports"
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#2563EB] hover:bg-[#EFF6FF] whitespace-nowrap shrink-0"
-          >
-            <span>Open Full Reports</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Link>
-        }
-      >
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Registered Students
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
-              {institutionOverview.totalRegisteredStudents}
-            </p>
-            <p className="text-[11px] text-[#64748B] tabular-nums">
-              {institutionOverview.approvedStudents} approved
-            </p>
-          </div>
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Registered Teachers
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
-              {Math.max(teacherCount, institutionOverview.totalTeachers)}
-            </p>
-            <p className="text-[11px] text-[#64748B]">Authorized admins</p>
-          </div>
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Total Classes
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
-              {institutionOverview.totalClasses}
-            </p>
-            <p className="text-[11px] text-[#64748B] tabular-nums">
-              {institutionOverview.totalAttendanceSessions} sessions
-            </p>
-          </div>
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Attendance Records
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
-              {institutionOverview.totalAttendanceRecords}
-            </p>
-            <p className="text-[11px] text-[#64748B] tabular-nums">
-              {institutionOverview.eligibleSessions} eligible slots
-            </p>
-          </div>
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Present / Excused
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#16A34A] tabular-nums">
-              {institutionOverview.presentCount}
-            </p>
-            <p className="text-[11px] text-[#64748B] tabular-nums">
-              {institutionOverview.excusedCount} excused tags
-            </p>
-          </div>
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-            <p className="text-[11px] font-medium text-[#64748B]">
-              Absent Records
-            </p>
-            <p className="mt-1 font-display text-lg font-bold text-[#DC2626] tabular-nums">
-              {institutionOverview.absentCount}
-            </p>
-            <p className="text-[11px] text-[#64748B] tabular-nums">
-              {institutionOverview.eligibleSessions > 0
-                ? `${institutionOverview.attendancePercentage}% rate`
-                : 'No closed classes'}
-            </p>
-          </div>
-        </div>
-      </SectionCard>
-
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-7">
           <SectionCard
@@ -308,44 +180,44 @@ export function TeacherOverviewSection({
                 description="Create a class schedule to notify approved students."
               />
             ) : (
-              <div className="divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0]">
+              <div className="space-y-2.5">
                 {upcoming.slice(0, 4).map((item) => {
-                  const isToday = todayClasses.some((t) => t.id === item.id);
                   const modeLabel =
                     item.attendanceType === 'online' ||
                     item.deliveryMode === 'virtual'
                       ? 'Online'
                       : 'Physical';
-
-                  const effectiveStatus = resolveEffectiveClassStatus(
+                  const theme = getClassCardVisualTheme(
                     item,
+                    undefined,
                     trustedNowMs
                   );
 
                   return (
                     <div
                       key={item.id}
-                      className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                      className={`flex overflow-hidden rounded-xl transition-all ${theme.cardClassName}`}
                     >
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-[#172033] truncate">
-                          {item.title}
-                        </p>
-                        <p className="mt-0.5 text-xs text-[#64748B] tabular-nums">
-                          {formatLagosDateDisplay(item.scheduledDate)} · {item.startTime}–
-                          {item.endTime} WAT · {modeLabel}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {effectiveStatus === 'in_progress' ? (
-                          <StatusBadge label="In Progress" tone="success" />
-                        ) : isToday ? (
-                          <StatusBadge label="Today" tone="info" />
-                        ) : effectiveStatus === 'rescheduled' ? (
-                          <StatusBadge label="Rescheduled" tone="warning" />
-                        ) : (
-                          <StatusBadge label="Upcoming" tone="neutral" />
-                        )}
+                      <div
+                        className={`w-2 shrink-0 ${theme.sidebarClassName}`}
+                        aria-hidden="true"
+                      />
+                      <div className="flex min-w-0 flex-1 flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          <p className="font-display text-sm font-bold text-[#102A43] truncate">
+                            {item.title}
+                          </p>
+                          <p className="mt-0.5 text-xs text-[#64748B] tabular-nums">
+                            {formatLagosDateDisplay(item.scheduledDate)} · {item.startTime}–
+                            {item.endTime} WAT · {modeLabel}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <StatusBadge
+                            label={theme.statusLabel}
+                            tone={theme.statusTone}
+                          />
+                        </div>
                       </div>
                     </div>
                   );
@@ -499,6 +371,132 @@ export function TeacherOverviewSection({
           </SectionCard>
         </div>
       </div>
+
+      <StatGrid columns={4}>
+        <StatCard
+          label="Approved Students"
+          value={approvedCount}
+          helper={`${profiles.length} total applications`}
+          tone="success"
+          icon={<UserCheck className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Awaiting Review"
+          value={awaitingApproval.length}
+          helper="Verified and ready"
+          tone="primary"
+          icon={<ClipboardList className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Today's Classes"
+          value={todayClasses.length}
+          helper={`${upcomingAfterToday.length} upcoming later`}
+          icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+        <StatCard
+          label="Attendance Summary"
+          value={
+            institutionOverview.eligibleSessions > 0
+              ? `${institutionOverview.attendancePercentage}%`
+              : attendanceStats.total > 0
+                ? `${attendanceStats.rate}%`
+                : '—'
+          }
+          helper={
+            institutionOverview.eligibleSessions > 0
+              ? `${institutionOverview.presentCount} present · ${institutionOverview.absentCount} absent · ${institutionOverview.excusedCount} excused`
+              : 'No attendance records yet'
+          }
+          icon={<CheckSquare className="h-5 w-5" aria-hidden="true" />}
+          loading={loading}
+        />
+      </StatGrid>
+
+      <SectionCard
+        title="Institution & Attendance Statistics"
+        description="Live summary across registered participants, instructors, classes, and attendance records."
+        action={
+          <Link
+            to="/teacher/reports"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#2563EB] hover:bg-[#EFF6FF] whitespace-nowrap shrink-0"
+          >
+            <span>Open Full Reports</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        }
+      >
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-[11px] font-medium text-[#64748B]">
+              Registered Students
+            </p>
+            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
+              {institutionOverview.totalRegisteredStudents}
+            </p>
+            <p className="text-[11px] text-[#64748B] tabular-nums">
+              {institutionOverview.approvedStudents} approved
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-[11px] font-medium text-[#64748B]">
+              Registered Teachers
+            </p>
+            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
+              {Math.max(teacherCount, institutionOverview.totalTeachers)}
+            </p>
+            <p className="text-[11px] text-[#64748B]">Authorized admins</p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-[11px] font-medium text-[#64748B]">
+              Total Classes
+            </p>
+            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
+              {institutionOverview.totalClasses}
+            </p>
+            <p className="text-[11px] text-[#64748B] tabular-nums">
+              {institutionOverview.totalAttendanceSessions} sessions
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-[11px] font-medium text-[#64748B]">
+              Attendance Records
+            </p>
+            <p className="mt-1 font-display text-lg font-bold text-[#102A43] tabular-nums">
+              {institutionOverview.totalAttendanceRecords}
+            </p>
+            <p className="text-[11px] text-[#64748B] tabular-nums">
+              {institutionOverview.eligibleSessions} eligible slots
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-[11px] font-medium text-[#64748B]">
+              Present / Excused
+            </p>
+            <p className="mt-1 font-display text-lg font-bold text-[#16A34A] tabular-nums">
+              {institutionOverview.presentCount}
+            </p>
+            <p className="text-[11px] text-[#64748B] tabular-nums">
+              {institutionOverview.excusedCount} excused tags
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-[11px] font-medium text-[#64748B]">
+              Absent Records
+            </p>
+            <p className="mt-1 font-display text-lg font-bold text-[#DC2626] tabular-nums">
+              {institutionOverview.absentCount}
+            </p>
+            <p className="text-[11px] text-[#64748B] tabular-nums">
+              {institutionOverview.eligibleSessions > 0
+                ? `${institutionOverview.attendancePercentage}% rate`
+                : 'No closed classes'}
+            </p>
+          </div>
+        </div>
+      </SectionCard>
     </div>
   );
 }

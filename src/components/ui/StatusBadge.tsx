@@ -1,6 +1,12 @@
 import { AlertTriangle, CheckCircle2, Clock, Info, XCircle } from 'lucide-react';
 
-export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+export type StatusTone =
+  | 'success'
+  | 'warning'
+  | 'danger'
+  | 'info'
+  | 'purple'
+  | 'neutral';
 
 interface StatusBadgeProps {
   label: string;
@@ -13,6 +19,7 @@ const TONE_CLASSES: Record<StatusTone, string> = {
   warning: 'border-amber-200 bg-amber-50 text-[#D97706]',
   danger: 'border-red-200 bg-red-50 text-[#DC2626]',
   info: 'border-blue-200 bg-[#EFF6FF] text-[#2563EB]',
+  purple: 'border-purple-200 bg-purple-50 text-[#7E22CE]',
   neutral: 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]',
 };
 
@@ -27,6 +34,8 @@ function renderToneIcon(tone: StatusTone) {
       return <XCircle {...props} />;
     case 'info':
       return <Info {...props} />;
+    case 'purple':
+      return <Clock {...props} />;
     default:
       return <Clock {...props} />;
   }

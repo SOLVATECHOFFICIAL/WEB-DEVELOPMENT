@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   MAX_GPS_READING_AGE_MS,
-  MAX_STUDENT_GPS_ACCURACY_METERS,
   aggregateGpsSamples,
   calculateDistanceMeters,
   type AggregatedGpsSample,
@@ -142,16 +141,12 @@ export function captureStrictStudentGps(
 
       const elapsed = Date.now() - startedAt;
       const verySharp = samples.filter((s) => s.accuracy <= 20).length;
-      const solid = samples.filter((s) => s.accuracy <= 35).length;
-      const usable = samples.filter(
-        (s) => s.accuracy <= MAX_STUDENT_GPS_ACCURACY_METERS
-      ).length;
 
       if (
         verySharp >= 2 ||
-        (verySharp >= 1 && elapsed >= 900) ||
-        solid >= 3 ||
-        (usable >= 1 && elapsed >= 3000)
+        (verySharp >= 1 && elapsed >= 700) ||
+        (samples.length >= 2 && elapsed >= 1400) ||
+        (samples.length >= 1 && elapsed >= 2200)
       ) {
         finish();
       }
@@ -243,8 +238,7 @@ export async function ensureFreshStudentGps(): Promise<AggregatedGpsSample | nul
   const existing = sharedState.liveGps;
   if (
     existing &&
-    Date.now() - existing.timestamp <= Math.max(8_000, MAX_GPS_READING_AGE_MS - 6_000) &&
-    existing.accuracy <= MAX_STUDENT_GPS_ACCURACY_METERS
+    Date.now() - existing.timestamp <= Math.max(8_000, MAX_GPS_READING_AGE_MS - 6_000)
   ) {
     return existing;
   }
@@ -281,13 +275,12 @@ export function getClassZoneStatus(
       gps.longitude
     )
   );
-  const isAccurate = gps.accuracy <= MAX_STUDENT_GPS_ACCURACY_METERS;
-  const isInside = isAccurate && distanceMeters <= permittedRadius;
+  const isInside = distanceMeters <= permittedRadius;
   const metersOutside = Math.max(0, distanceMeters - permittedRadius);
 
   return {
     hasGps: true,
-    isAccurate,
+    isAccurate: true,
     isInside,
     distanceMeters,
     metersOutside,
