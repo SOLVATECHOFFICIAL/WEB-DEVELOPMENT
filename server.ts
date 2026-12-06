@@ -220,7 +220,7 @@ async function startServer() {
   void runBackgroundClassMaintenance(false).catch(() => undefined);
   setInterval(() => {
     void runBackgroundClassMaintenance(false).catch(() => undefined);
-  }, 60_000);
+  }, 25_000);
 }
 
 startServer();

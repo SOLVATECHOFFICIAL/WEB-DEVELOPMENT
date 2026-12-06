@@ -5,6 +5,7 @@ import {
   BellRing,
   CheckCircle2,
   Lock,
+  Send,
   Smartphone,
 } from 'lucide-react';
 import { AlertBanner, Button, Card, StatusBadge } from '../ui';
@@ -21,6 +22,7 @@ import {
   disableBrowserPushNotifications,
   enableBrowserPushNotifications,
   markPushPromptAccepted,
+  sendTestPushNotification,
   subscribeNotificationPermissionChanges,
   type PushCapabilities,
 } from '../../services/pushNotificationService';
@@ -47,6 +49,7 @@ export function PushNotificationSettingsCard({
   );
   const [savingCategory, setSavingCategory] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
+  const [testBusy, setTestBusy] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -148,6 +151,29 @@ export function PushNotificationSettingsCard({
     }
   };
 
+  const handleSendTestAlert = async () => {
+    setFeedbackError(null);
+    setTestBusy(true);
+    try {
+      const result = await sendTestPushNotification();
+      showToast({
+        tone: result.pushSent > 0 ? 'success' : 'info',
+        title:
+          result.pushSent > 0
+            ? `Test notification sent (${result.pushSent} device${result.pushSent === 1 ? '' : 's'})`
+            : 'Saved to your Notifications list',
+        description:
+          result.pushSent > 0
+            ? 'Check your browser notification banner and Notifications list.'
+            : 'No active push token was found on another device yet; tap Enable Push Alerts on mobile Chrome to link it.',
+      });
+    } catch (error) {
+      setFeedbackError(getReadableAuthError(error));
+    } finally {
+      setTestBusy(false);
+    }
+  };
+
   const explicitlyDisabled =
     Boolean(prefs.updatedAt) && prefs.pushEnabled === false;
   const isPushActive =
@@ -213,19 +239,34 @@ export function PushNotificationSettingsCard({
             </div>
 
             {deviceControlsSupported ? (
-              <div className="shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {isPushActive ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleDisablePush()}
-                    loading={pushBusy}
-                  >
-                    {!pushBusy ? (
-                      <BellOff className="h-4 w-4" aria-hidden="true" />
-                    ) : null}
-                    <span>{pushBusy ? 'Updating...' : 'Turn Off Alerts'}</span>
-                  </Button>
+                  <>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handleSendTestAlert()}
+                      loading={testBusy}
+                      disabled={pushBusy}
+                    >
+                      {!testBusy ? (
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : null}
+                      <span>{testBusy ? 'Sending...' : 'Send Test Alert'}</span>
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleDisablePush()}
+                      loading={pushBusy}
+                      disabled={testBusy}
+                    >
+                      {!pushBusy ? (
+                        <BellOff className="h-4 w-4" aria-hidden="true" />
+                      ) : null}
+                      <span>{pushBusy ? 'Updating...' : 'Turn Off Alerts'}</span>
+                    </Button>
+                  </>
                 ) : (
                   <Button
                     size="sm"
@@ -250,10 +291,10 @@ export function PushNotificationSettingsCard({
                 aria-hidden="true"
               />
               <p>
-                Background push alerts are active on this device. You will
-                receive timed class reminders (30 min, 15 min, and 5 min before
-                start), attendance open/closing alerts, and schedule updates even
-                when Chrome or the site is closed.
+                Real-time alerts are active on this device. You will receive
+                timed class countdowns (30 min, 15 min, 5 min, and class start),
+                separate attendance open/closing alerts, and schedule updates
+                on your device and in your Notifications list.
               </p>
             </div>
           ) : null}
@@ -349,8 +390,8 @@ export function PushNotificationSettingsCard({
                     Class Schedule &amp; Reminders
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    30-minute and 15-minute pre-class reminders, new sessions,
-                    reschedules, and cancellations.
+                    30-minute, 15-minute, 5-minute, and start-time class alerts,
+                    plus new sessions, reschedules, and cancellations.
                   </p>
                 </div>
                 <input

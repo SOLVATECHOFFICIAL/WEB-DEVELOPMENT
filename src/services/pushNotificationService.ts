@@ -10,7 +10,8 @@ import {
   NOTIF_PREFS_UPDATED_EVENT,
 } from './notificationService';
 
-const LOCAL_PUSH_TOKEN_KEY = 'webdev_active_push_token';
+const LOCAL_PUSH_TOKEN_KEY = 'webdev_active_push_token_v2';
+const LEGACY_LOCAL_PUSH_TOKEN_KEY = 'webdev_active_push_token';
 const PUSH_PROMPT_ACCEPTED_KEY = 'webdev_push_prompt_accepted';
 const PUSH_PROMPT_DISMISS_UNTIL_KEY = 'webdev_push_prompt_dismiss_until';
 const PUSH_DISMISS_COOLDOWN_MS = 20 * 60 * 1000;
@@ -392,6 +393,7 @@ export async function disableBrowserPushNotifications(): Promise<void> {
 
   try {
     window.localStorage.removeItem(LOCAL_PUSH_TOKEN_KEY);
+    window.localStorage.removeItem(LEGACY_LOCAL_PUSH_TOKEN_KEY);
     window.localStorage.removeItem(PUSH_PROMPT_ACCEPTED_KEY);
   } catch {
     // Ignore
@@ -538,84 +540,224 @@ export async function requestDeviceNotificationPermission(): Promise<Notificatio
   return Notification.requestPermission();
 }
 
+let syncExistingInFlight: Promise<void> | null = null;
+
 /**
  * Quietly refreshes an existing push subscription ONLY when the browser
  * permission is already 'granted' and the user enabled push alerts.
  * Never prompts the user automatically.
  */
 export async function syncExistingPushTokenIfGranted(): Promise<void> {
-  const caps = detectPushCapabilities();
+  if (syncExistingInFlight) {
+    return syncExistingInFlight;
+  }
+
+  syncExistingInFlight = (async () => {
+    const caps = detectPushCapabilities();
+    if (
+      !caps.canEnablePush ||
+      caps.permission !== 'granted' ||
+      !caps.vapidConfigured ||
+      !auth?.currentUser
+    ) {
+      return;
+    }
+
+    try {
+      const uid = auth.currentUser.uid;
+      let pushExplicitlyDisabled = false;
+      let registeredTokenHashes: string[] | null = null;
+
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        const prefsRes = await fetch('/api/notifications/preferences', {
+          headers: { Authorization: `Bearer ${idToken}` },
+          cache: 'no-store',
+        });
+        const parsedPrefs = await parseApiResponse<{
+          pushEnabled?: boolean;
+          updatedAt?: string;
+          registeredTokenHashes?: unknown;
+        }>(prefsRes);
+        if (parsedPrefs.ok && parsedPrefs.data) {
+          pushExplicitlyDisabled =
+            Boolean(parsedPrefs.data.updatedAt) &&
+            parsedPrefs.data.pushEnabled === false;
+          if (Array.isArray(parsedPrefs.data.registeredTokenHashes)) {
+            registeredTokenHashes = parsedPrefs.data.registeredTokenHashes.filter(
+              (item): item is string => typeof item === 'string'
+            );
+          }
+        } else if (
+          (parsedPrefs.code === 'ADMIN_NOT_CONFIGURED' ||
+            parsedPrefs.code === 'API_UNAVAILABLE') &&
+          db
+        ) {
+          const prefsSnap = await getDoc(
+            doc(db, 'notificationPreferences', uid)
+          ).catch(() => null);
+          if (
+            prefsSnap?.exists() &&
+            prefsSnap.data()?.updatedAt &&
+            prefsSnap.data()?.pushEnabled === false
+          ) {
+            pushExplicitlyDisabled = true;
+          }
+        }
+      } catch {
+        // Proceed with default check
+      }
+
+      if (pushExplicitlyDisabled) {
+        return;
+      }
+
+      const messaging = await getMessagingClient();
+      if (!messaging) return;
+      const registration = await registerPushServiceWorker();
+      const token = await getToken(messaging, {
+        vapidKey: firebaseVapidKey.trim(),
+        serviceWorkerRegistration: registration,
+      });
+      if (!token) return;
+
+      const scopedValue = `${uid}:${token}`;
+      let previous = '';
+      try {
+        previous = window.localStorage.getItem(LOCAL_PUSH_TOKEN_KEY) || '';
+      } catch {
+        previous = '';
+      }
+
+      const tokenHash = await computeTokenDocId(token);
+      const missingOnServer =
+        registeredTokenHashes !== null &&
+        !registeredTokenHashes.includes(tokenHash);
+
+      if (previous !== scopedValue || missingOnServer) {
+        await syncTokenWithBackend('REGISTER', token, caps);
+        try {
+          window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, scopedValue);
+          window.localStorage.removeItem(LEGACY_LOCAL_PUSH_TOKEN_KEY);
+          window.localStorage.setItem(PUSH_PROMPT_ACCEPTED_KEY, 'true');
+        } catch {
+          // Ignore
+        }
+      }
+    } catch {
+      // Non-fatal background refresh
+    }
+  })().finally(() => {
+    syncExistingInFlight = null;
+  });
+
+  return syncExistingInFlight;
+}
+
+async function showForegroundBrowserNotification(params: {
+  title: string;
+  body: string;
+  actionRoute?: string;
+  dedupeKey?: string;
+  requireInteraction?: boolean;
+}): Promise<void> {
   if (
-    !caps.canEnablePush ||
-    caps.permission !== 'granted' ||
-    !caps.vapidConfigured ||
-    !auth?.currentUser
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    Notification.permission !== 'granted'
   ) {
     return;
   }
 
+  const tag = params.dedupeKey || `webdev-${Date.now()}`;
+  const actionRoute =
+    params.actionRoute &&
+    params.actionRoute.startsWith('/') &&
+    !params.actionRoute.startsWith('//')
+      ? params.actionRoute
+      : '/';
+
   try {
-    const uid = auth.currentUser.uid;
-    let pushDisabled = false;
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      const prefsRes = await fetch('/api/notifications/preferences', {
-        headers: { Authorization: `Bearer ${idToken}` },
-        cache: 'no-store',
-      });
-      const parsedPrefs = await parseApiResponse<{ pushEnabled?: boolean }>(
-        prefsRes
-      );
-      if (parsedPrefs.ok && parsedPrefs.data) {
-        pushDisabled = parsedPrefs.data.pushEnabled === false;
-      } else if (
-        (parsedPrefs.code === 'ADMIN_NOT_CONFIGURED' ||
-          parsedPrefs.code === 'API_UNAVAILABLE') &&
-        db
-      ) {
-        const prefsSnap = await getDoc(
-          doc(db, 'notificationPreferences', uid)
-        ).catch(() => null);
-        if (prefsSnap?.exists() && prefsSnap.data()?.pushEnabled === false) {
-          pushDisabled = true;
-        }
-      }
-    } catch {
-      // Proceed with default check
-    }
-    if (pushDisabled) {
-      return;
-    }
+    if ('serviceWorker' in window.navigator) {
+      const registration =
+        (await navigator.serviceWorker.getRegistration(FCM_SW_SCOPE)) ||
+        (await navigator.serviceWorker.getRegistration('/')) ||
+        (await navigator.serviceWorker.ready.catch(() => undefined));
 
-    const messaging = await getMessagingClient();
-    if (!messaging) return;
-    const registration = await registerPushServiceWorker();
-    const token = await getToken(messaging, {
-      vapidKey: firebaseVapidKey.trim(),
-      serviceWorkerRegistration: registration,
-    });
-    if (!token) return;
-
-    const scopedValue = `${uid}:${token}`;
-    let previous = '';
-    try {
-      previous = window.localStorage.getItem(LOCAL_PUSH_TOKEN_KEY) || '';
-    } catch {
-      previous = '';
-    }
-
-    if (previous !== scopedValue) {
-      await syncTokenWithBackend('REGISTER', token, caps);
-      try {
-        window.localStorage.setItem(LOCAL_PUSH_TOKEN_KEY, scopedValue);
-        window.localStorage.setItem(PUSH_PROMPT_ACCEPTED_KEY, 'true');
-      } catch {
-        // Ignore
+      if (registration && typeof registration.showNotification === 'function') {
+        await registration.showNotification(params.title, {
+          body: params.body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag,
+          renotify: true,
+          requireInteraction: Boolean(params.requireInteraction),
+          data: {
+            actionRoute,
+            dedupeKey: tag,
+          },
+        } as NotificationOptions);
+        return;
       }
     }
   } catch {
-    // Non-fatal background refresh
+    // Fall back to Notification constructor below
   }
+
+  try {
+    const notif = new Notification(params.title, {
+      body: params.body,
+      icon: '/pwa-192x192.png',
+      tag,
+    });
+    notif.onclick = () => {
+      window.focus();
+      notif.close();
+    };
+  } catch {
+    // Some mobile browsers require ServiceWorker.showNotification only
+  }
+}
+
+export async function sendTestPushNotification(): Promise<{
+  notificationsCreated: number;
+  pushSent: number;
+  registeredDevices: number;
+}> {
+  if (!auth?.currentUser) {
+    throw new AuthDomainError(
+      'not-authenticated',
+      'Sign in first to send a test notification.'
+    );
+  }
+
+  await syncExistingPushTokenIfGranted().catch(() => undefined);
+
+  const idToken = await auth.currentUser.getIdToken(true);
+  const response = await fetch('/api/notifications/test', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({}),
+  });
+
+  const parsed = await parseApiResponse<{
+    notificationsCreated: number;
+    pushSent: number;
+    registeredDevices: number;
+  }>(response);
+
+  if (parsed.ok && parsed.data) {
+    emitAppRefreshEvent(NOTIFICATIONS_UPDATED_EVENT);
+    return parsed.data;
+  }
+
+  throw new AuthDomainError(
+    parsed.code || 'test-push-failed',
+    parsed.error || 'Unable to send test notification.'
+  );
 }
 
 export function subscribeForegroundPushMessages(
@@ -648,6 +790,14 @@ export function subscribeForegroundPushMessages(
       if (data.pushOnly !== 'true') {
         emitAppRefreshEvent(NOTIFICATIONS_UPDATED_EVENT);
       }
+
+      void showForegroundBrowserNotification({
+        title,
+        body,
+        actionRoute: data.actionRoute,
+        dedupeKey,
+        requireInteraction: data.essential === 'true',
+      });
 
       onReceive({
         title,

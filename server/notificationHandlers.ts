@@ -4,14 +4,19 @@ import {
   getGlobalStorageServices,
 } from './firebaseAdmin.js';
 import {
+  getCachedFcmTokensForUsers,
   getCachedNotificationPrefsMap,
   getCachedUserNotifications,
   invalidateFcmTokensCache,
   invalidateUserNotificationsCache,
   invalidateUserPrefsCache,
 } from './firestoreCache.js';
-import { syncUserUnreadCountRtdb } from './notificationService.js';
+import {
+  deliverNotificationsToUsers,
+  syncUserUnreadCountRtdb,
+} from './notificationService.js';
 import { HttpRouteError } from './registrationHandlers.js';
+import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
 function requireGlobalServices() {
   const services = getGlobalStorageServices();
@@ -154,9 +159,13 @@ export async function handleGetNotificationPreferences(
   pushEnabled: boolean;
   essentialAccountAlerts: true;
   updatedAt: string;
+  registeredTokenHashes: string[];
 }> {
   const { services, uid } = await requireVerifiedUser(idToken);
-  const prefsMap = await getCachedNotificationPrefsMap(services.globalDb, [uid]);
+  const [prefsMap, tokenDocs] = await Promise.all([
+    getCachedNotificationPrefsMap(services.globalDb, [uid]),
+    getCachedFcmTokensForUsers(services.globalDb, [uid]).catch(() => []),
+  ]);
   const stored = prefsMap.get(uid) as
     | ({ updatedAt?: string } & Record<string, unknown>)
     | undefined;
@@ -169,6 +178,7 @@ export async function handleGetNotificationPreferences(
     pushEnabled: Boolean(stored?.pushEnabled),
     essentialAccountAlerts: true,
     updatedAt: typeof stored?.updatedAt === 'string' ? stored.updatedAt : '',
+    registeredTokenHashes: tokenDocs.map((item) => item.refId),
   };
 }
 
@@ -303,4 +313,57 @@ export async function handleMarkNotificationsRead(
     uid
   );
   return { updatedCount, unreadCount };
+}
+
+export async function handleSendTestNotification(
+  idToken: string
+): Promise<{
+  ok: true;
+  notificationsCreated: number;
+  pushSent: number;
+  registeredDevices: number;
+}> {
+  const { services, uid } = await requireVerifiedUser(idToken);
+  const { primary, globalDb } = services;
+
+  let actionRoute = '/student/notifications';
+  try {
+    const teacherRes = await verifyTeacherFromIdToken(idToken);
+    if (teacherRes.authorized && teacherRes.role === 'TEACHER_ADMIN') {
+      actionRoute = '/teacher/notifications';
+    }
+  } catch {
+    actionRoute = '/student/notifications';
+  }
+
+  const tokenDocs = await getCachedFcmTokensForUsers(globalDb, [uid]).catch(
+    () => []
+  );
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const res = await deliverNotificationsToUsers({
+    db: globalDb,
+    identityDb: primary.db,
+    rtdb: primary.rtdb,
+    messaging: primary.messaging,
+    recipientUids: [uid],
+    title: 'WEBDEV Test Notification',
+    body: 'Real-time device push and in-app notification delivery are working.',
+    category: 'system',
+    eventType: 'test_push',
+    actionRoute,
+    dedupeKey: `test_push_${uid}_${nowMs}`,
+    essential: true,
+    pushOnly: false,
+    now: nowIso,
+    sortEpochMs: nowMs,
+  });
+
+  return {
+    ok: true,
+    notificationsCreated: res.notificationsCreated,
+    pushSent: res.pushSent,
+    registeredDevices: tokenDocs.length,
+  };
 }

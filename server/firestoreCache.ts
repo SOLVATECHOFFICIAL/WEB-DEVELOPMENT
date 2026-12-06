@@ -637,10 +637,11 @@ export async function getCachedFcmTokensForUsers(
     }
 
     try {
-      const tokensSnap = await db
-        .collection('fcmTokens')
-        .where('userId', 'in', slice)
-        .get();
+      const tokensSnap = await withFirestoreTimeout(
+        db.collection('fcmTokens').where('userId', 'in', slice).get(),
+        7_000,
+        'fcmTokens'
+      );
 
       for (const docSnap of tokensSnap.docs) {
         const data = docSnap.data();

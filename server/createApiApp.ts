@@ -63,6 +63,7 @@ import {
   handleGetUserNotifications,
   handleMarkNotificationsRead,
   handlePushSubscriptionMutation,
+  handleSendTestNotification,
   handleUpdateNotificationPreferences,
   type MarkNotificationsReadPayload,
   type NotificationPreferencesPayload,
@@ -1302,6 +1303,21 @@ export function createApiApp(): express.Express {
         idToken,
         (req.body ?? {}) as MarkNotificationsReadPayload
       );
+      res.status(200).json(result);
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  app.post('/api/notifications/test', async (req, res) => {
+    const idToken = extractBearerToken(req.headers.authorization);
+    if (!idToken) {
+      res.status(401).json({ error: 'Missing authentication bearer token.' });
+      return;
+    }
+
+    try {
+      const result = await handleSendTestNotification(idToken);
       res.status(200).json(result);
     } catch (error) {
       sendRouteError(res, error);

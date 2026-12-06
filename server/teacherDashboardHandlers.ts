@@ -29,6 +29,7 @@ import {
   signalLiveDashboardField,
 } from './firestoreCache.js';
 import { deliverNotificationsToApprovedStudents, deliverNotificationsToUsers } from './notificationService.js';
+import { processScheduledClassReminders } from './reminderService.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
@@ -445,6 +446,10 @@ export async function handleTeacherClassMutation(
       notificationsQueued = notifRes.notificationsCreated;
     }
 
+    void processScheduledClassReminders(Date.now(), refreshedClasses).catch(
+      () => undefined
+    );
+
     return {
       classId: classRef.id,
       status: 'scheduled',
@@ -721,6 +726,10 @@ export async function handleTeacherClassMutation(
       notificationsQueued = notifRes.notificationsCreated;
     }
 
+    void processScheduledClassReminders(Date.now(), refreshedClasses).catch(
+      () => undefined
+    );
+
     return {
       classId,
       status: 'rescheduled',
@@ -893,6 +902,10 @@ export async function handleTeacherClassMutation(
         supporterRtdb
       ),
     ]);
+
+    void processScheduledClassReminders(Date.now(), refreshedClasses).catch(
+      () => undefined
+    );
 
     return {
       classId,

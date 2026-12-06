@@ -89,19 +89,33 @@ export async function syncUserUnreadCountRtdb(
   userId: string
 ): Promise<number> {
   try {
-    const aggSnap = await db
-      .collection('notifications')
-      .where('userId', '==', userId)
-      .where('read', '==', false)
-      .count()
-      .get();
-    const count = aggSnap.data().count;
+    let count = 0;
+    try {
+      const aggSnap = await db
+        .collection('notifications')
+        .where('userId', '==', userId)
+        .where('read', '==', false)
+        .count()
+        .get();
+      count = aggSnap.data().count;
+    } catch {
+      const fallbackSnap = await db
+        .collection('notifications')
+        .where('userId', '==', userId)
+        .limit(120)
+        .get();
+      count = fallbackSnap.docs.filter((docSnap) => docSnap.data()?.read !== true).length;
+    }
     await rtdb.ref(`unreadNotificationCounts/${userId}`).set({
       count,
       updatedAt: Date.now(),
     });
     return count;
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[WEBDEV] syncUserUnreadCountRtdb failed:',
+      err instanceof Error ? err.message : String(err)
+    );
     return 0;
   }
 }
@@ -269,7 +283,8 @@ export async function deliverNotificationsToUsers(
             icon: '/pwa-192x192.png',
             badge: '/pwa-192x192.png',
             tag: params.dedupeKey,
-            renotify: Boolean(isUrgentPush),
+            renotify: true,
+            silent: false,
             requireInteraction: Boolean(essential),
           },
           fcmOptions: {
@@ -292,11 +307,18 @@ export async function deliverNotificationsToUsers(
               refId: slice[idx].refId,
               userId: slice[idx].userId,
             });
+          } else if (code) {
+            console.warn(
+              `[WEBDEV] FCM delivery failed (${code}) for user ${slice[idx].userId}: ${resp.error?.message || ''}`
+            );
           }
         }
       });
-    } catch {
-      // Non-fatal push delivery error
+    } catch (err) {
+      console.warn(
+        '[WEBDEV] FCM multicast send error:',
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
 
