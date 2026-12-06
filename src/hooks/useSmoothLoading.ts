@@ -2,20 +2,33 @@ import { useEffect, useRef, useState } from 'react';
 
 /**
  * Smoothly drives progress from 0% toward 92% while network work is active,
- * then sweeps rapidly to 100% so views reveal promptly without unnecessary lag.
+ * then sweeps rapidly to 100% so views reveal promptly without getting stuck at 92% or 99%.
  */
-export function useSmoothLoading(isBusy: boolean): {
+export function useSmoothLoading(
+  isBusy: boolean,
+  options?: { maxWaitMs?: number }
+): {
   showLoader: boolean;
   progress: number;
 } {
   const [showLoader, setShowLoader] = useState<boolean>(isBusy);
   const [progress, setProgress] = useState<number>(isBusy ? 0 : 100);
   const progressRef = useRef<number>(isBusy ? 0 : 100);
+  const busyStartedAtRef = useRef<number | null>(null);
+  const maxWaitMs = options?.maxWaitMs ?? 14_000;
 
   useEffect(() => {
     let rafId: number | null = null;
     let doneTimer: number | null = null;
     let lastTime = performance.now();
+
+    if (isBusy) {
+      if (busyStartedAtRef.current === null) {
+        busyStartedAtRef.current = lastTime;
+      }
+    } else {
+      busyStartedAtRef.current = null;
+    }
 
     if (isBusy && !showLoader) {
       progressRef.current = 0;
@@ -36,9 +49,16 @@ export function useSmoothLoading(isBusy: boolean): {
       const dt = Math.min(0.05, Math.max(0.004, (now - lastTime) / 1000));
       lastTime = now;
 
+      const timedOut =
+        isBusy &&
+        maxWaitMs > 0 &&
+        busyStartedAtRef.current !== null &&
+        now - busyStartedAtRef.current >= maxWaitMs;
+      const effectiveBusy = isBusy && !timedOut;
+
       let next = progressRef.current;
 
-      if (isBusy) {
+      if (effectiveBusy) {
         if (next < 60) {
           next = Math.min(60, next + 120 * dt);
         } else if (next < 85) {
@@ -52,17 +72,20 @@ export function useSmoothLoading(isBusy: boolean): {
         return;
       }
 
-      // Network completed: finish rapidly to avoid artificial iOS/mobile stalls.
+      // Network completed (or safety cap reached): finish rapidly and snap >= 99 to 100%.
       const remaining = 100 - next;
-      const finishSpeed = Math.max(580, remaining / 0.08);
+      const finishSpeed = Math.max(720, remaining / 0.06);
       next = Math.min(100, next + finishSpeed * dt);
+      if (next >= 99) {
+        next = 100;
+      }
       progressRef.current = next;
       setProgress(Math.round(next));
 
       if (next >= 100) {
         doneTimer = window.setTimeout(() => {
           setShowLoader(false);
-        }, 20);
+        }, 16);
         return;
       }
 
@@ -75,7 +98,7 @@ export function useSmoothLoading(isBusy: boolean): {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (doneTimer !== null) window.clearTimeout(doneTimer);
     };
-  }, [isBusy, showLoader]);
+  }, [isBusy, showLoader, maxWaitMs]);
 
   return { showLoader, progress };
 }

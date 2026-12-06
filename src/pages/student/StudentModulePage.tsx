@@ -13,6 +13,7 @@ import {
 import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
+import { forceRefreshApiChannels } from '../../services/apiSubscription';
 import { resendVerificationEmail } from '../../services/authService';
 import { reportRuntimeIssue } from '../../services/diagnosticsService';
 import {
@@ -132,13 +133,16 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [classesLoaded, setClassesLoaded] = useState(false);
+  const [attendanceLoaded, setAttendanceLoaded] = useState(false);
+  const [announcementsLoaded, setAnnouncementsLoaded] = useState(false);
   const [notificationsLoaded, setNotificationsLoaded] = useState(false);
+  const [initialWaitExpired, setInitialWaitExpired] = useState(false);
   const [rtdbUnreadCount, setRtdbUnreadCount] = useState<number | null>(null);
   const [liveClass, setLiveClass] = useState<LiveClassState | null>(null);
-  const [loadingProfile, setLoadingProfile] = useState(true);
-  const { showLoader: showProfileLoader, progress: profileProgress } =
-    useSmoothLoading(loadingProfile);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
 
   const [resendingEmail, setResendingEmail] = useState(false);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
@@ -155,10 +159,32 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   const resolvedReason = profile?.statusReason ?? statusReason;
   const isApproved = emailVerified && resolvedAccountStatus === 'APPROVED';
 
+  const sectionReady = !isApproved
+    ? profileLoaded
+    : section === 'classes'
+      ? classesLoaded
+      : section === 'attendance'
+        ? attendanceLoaded || classesLoaded
+        : section === 'announcements'
+          ? announcementsLoaded
+          : section === 'notifications'
+            ? notificationsLoaded
+            : section === 'profile'
+              ? profileLoaded
+              : profileLoaded || classesLoaded || attendanceLoaded;
+
+  const isBusyLoading = Boolean(user) && !initialWaitExpired && !sectionReady;
+  const { showLoader: showProfileLoader, progress: profileProgress } =
+    useSmoothLoading(isBusyLoading, { maxWaitMs: 7_500 });
+
   useEffect(() => {
     if (!user) return;
 
     let active = true;
+    const waitCapTimer = window.setTimeout(() => {
+      if (active) setInitialWaitExpired(true);
+    }, 5_500);
+
     const handleSyncError = (err: Error) => {
       reportRuntimeIssue(
         'student-profile-sync',
@@ -167,7 +193,10 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
         err,
         'Check firestore.rules for student permissions and verify your Firebase Auth session.'
       );
-      if (active) setSyncError(getReadableAuthError(err));
+      if (active) {
+        setSyncError(getReadableAuthError(err));
+        setRetryingSync(false);
+      }
     };
 
     const unsubProfile = subscribeToStudentProfile(
@@ -175,11 +204,13 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       (data) => {
         if (!active) return;
         setProfile(data);
-        setLoadingProfile(false);
+        setProfileLoaded(true);
+        setSyncError(null);
+        setRetryingSync(false);
       },
       (err) => {
         handleSyncError(err);
-        if (active) setLoadingProfile(false);
+        if (active) setProfileLoaded(true);
       }
     );
 
@@ -190,7 +221,10 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
         setNotifications(items);
         setNotificationsLoaded(true);
       },
-      handleSyncError
+      (err) => {
+        handleSyncError(err);
+        if (active) setNotificationsLoaded(true);
+      }
     );
 
     const unsubRtdbUnread = subscribeToUnreadNotificationCount(
@@ -218,6 +252,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
 
     return () => {
       active = false;
+      window.clearTimeout(waitCapTimer);
       unsubProfile();
       unsubNotifications();
       unsubRtdbUnread();
@@ -240,18 +275,49 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
         err,
         'Check firestore.rules for classes, attendance, and announcements.'
       );
-      if (active) setSyncError(getReadableAuthError(err));
+      if (active) {
+        setSyncError(getReadableAuthError(err));
+        setRetryingSync(false);
+      }
     };
 
-    const unsubClasses = subscribeToProgrammeClasses(setClasses, handleSyncError);
+    const unsubClasses = subscribeToProgrammeClasses(
+      (data) => {
+        if (!active) return;
+        setClasses(data);
+        setClassesLoaded(true);
+        setSyncError(null);
+        setRetryingSync(false);
+      },
+      (err) => {
+        handleSyncError(err);
+        if (active) setClassesLoaded(true);
+      }
+    );
     const unsubAttendance = subscribeToStudentAttendance(
       user.uid,
-      setAttendance,
-      handleSyncError
+      (data) => {
+        if (!active) return;
+        setAttendance(data);
+        setAttendanceLoaded(true);
+        setSyncError(null);
+        setRetryingSync(false);
+      },
+      (err) => {
+        handleSyncError(err);
+        if (active) setAttendanceLoaded(true);
+      }
     );
     const unsubAnnouncements = subscribeToPublishedAnnouncements(
-      setAnnouncements,
-      handleSyncError
+      (data) => {
+        if (!active) return;
+        setAnnouncements(data);
+        setAnnouncementsLoaded(true);
+      },
+      (err) => {
+        handleSyncError(err);
+        if (active) setAnnouncementsLoaded(true);
+      }
     );
     const unsubLiveClass = subscribeToLiveClassState(setLiveClass);
 
@@ -263,6 +329,15 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       unsubLiveClass();
     };
   }, [user, isApproved]);
+
+  const handleRetrySync = () => {
+    setSyncError(null);
+    setRetryingSync(true);
+    forceRefreshApiChannels();
+    window.setTimeout(() => {
+      setRetryingSync(false);
+    }, 3_000);
+  };
 
   const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
   const unreadCount = notificationsLoaded
@@ -366,9 +441,27 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     >
       <FirebaseConfigNotice compact />
 
-      {syncError ? <AlertBanner tone="error" message={syncError} /> : null}
+      {syncError ? (
+        <AlertBanner
+          tone="error"
+          message={syncError}
+          action={
+            <Button
+              size="sm"
+              variant="outline"
+              loading={retryingSync}
+              onClick={handleRetrySync}
+            >
+              {!retryingSync ? (
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : null}
+              <span>{retryingSync ? 'Retrying...' : 'Retry'}</span>
+            </Button>
+          }
+        />
+      ) : null}
 
-      {!loadingProfile && !isApproved ? (
+      {!showProfileLoader && !isApproved ? (
         <Card padding="md" className="border-[#DBEAFE] bg-white">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="space-y-1.5">
@@ -504,12 +597,17 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
                 liveClass={liveClass}
               />
             ) : section === 'classes' ? (
-              <StudentClassesSection classes={classes} attendance={attendance} />
+              <StudentClassesSection
+                classes={classes}
+                attendance={attendance}
+                loading={!classesLoaded && classes.length === 0}
+              />
             ) : section === 'attendance' ? (
               <StudentAttendanceSection
                 records={attendance}
                 classes={classes}
                 profile={profile}
+                loading={!attendanceLoaded || !classesLoaded}
               />
             ) : section === 'announcements' ? (
               <StudentAnnouncementsSection announcements={announcements} />

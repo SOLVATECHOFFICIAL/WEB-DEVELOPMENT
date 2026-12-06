@@ -27,6 +27,52 @@ export function isTeacherAuthFlowActive(): boolean {
   return teacherAuthFlowActive;
 }
 
+async function fetchWithAbortTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 10_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), timeoutMs)
+      : setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    if (typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    } else {
+      clearTimeout(timer);
+    }
+  }
+}
+
+async function withPromiseTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = 8_000,
+  label = 'operation'
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function cleanupUnauthorizedTeacherGoogleAccount(
   firebaseUser: User,
   fallbackMessage: string
@@ -114,7 +160,11 @@ function assertFirebaseInitialized() {
 
 export async function fetchTeacherSignupStatus(): Promise<TeacherSignupStatus> {
   try {
-    const response = await fetch('/api/teacher/signup-status');
+    const response = await fetchWithAbortTimeout(
+      '/api/teacher/signup-status',
+      {},
+      8_000
+    );
     const parsed = await parseApiResponse<TeacherSignupStatus>(response);
     if (parsed.ok && parsed.data) {
       return parsed.data;
@@ -136,7 +186,11 @@ export async function fetchTeacherSignupStatus(): Promise<TeacherSignupStatus> {
 
   if (db) {
     try {
-      const snap = await getDoc(doc(db, 'applicationSettings', 'programme'));
+      const snap = await withPromiseTimeout(
+        getDoc(doc(db, 'applicationSettings', 'programme')),
+        7_000,
+        'applicationSettings read'
+      );
       if (snap.exists()) {
         const data = snap.data();
         const seatsFull = data?.teacherSeatsFull === true;
@@ -295,14 +349,22 @@ export async function verifyTeacherAuthorization(
   }
 
   try {
-    const idToken = await firebaseUser.getIdToken(true);
-    const response = await fetch('/api/auth/verify-teacher', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-        'Content-Type': 'application/json',
+    const idToken = await withPromiseTimeout(
+      firebaseUser.getIdToken(true),
+      7_000,
+      'getIdToken'
+    );
+    const response = await fetchWithAbortTimeout(
+      '/api/auth/verify-teacher',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
       },
-    });
+      10_000
+    );
 
     const parsed = await parseApiResponse<{
       authorized?: boolean;
@@ -340,10 +402,14 @@ export async function verifyTeacherAuthorization(
   if (db && firebaseUser.email) {
     try {
       const email = normalizeEmail(firebaseUser.email);
-      const [teacherAllowDoc, teacherProfileDoc] = await Promise.all([
-        getDoc(doc(db, 'authorizedTeachers', email)),
-        getDoc(doc(db, 'teacherProfiles', firebaseUser.uid)),
-      ]);
+      const [teacherAllowDoc, teacherProfileDoc] = await withPromiseTimeout(
+        Promise.all([
+          getDoc(doc(db, 'authorizedTeachers', email)),
+          getDoc(doc(db, 'teacherProfiles', firebaseUser.uid)),
+        ]),
+        8_000,
+        'teacher verification Firestore fallback'
+      );
       if (
         teacherAllowDoc.exists() &&
         teacherAllowDoc.data()?.active === true &&
@@ -383,10 +449,11 @@ async function syncStudentVerificationState(
   const applicationRef = doc(firestore, 'applications', firebaseUser.uid);
 
   try {
-    const [userSnap, studentSnap] = await Promise.all([
-      getDoc(userRef),
-      getDoc(studentRef),
-    ]);
+    const [userSnap, studentSnap] = await withPromiseTimeout(
+      Promise.all([getDoc(userRef), getDoc(studentRef)]),
+      8_000,
+      'student profile verification read'
+    );
 
     const existingStatus = studentSnap.exists()
       ? (studentSnap.data()?.accountStatus as StudentAccountStatus | undefined)
@@ -428,7 +495,11 @@ async function syncStudentVerificationState(
         });
       }
       try {
-        const appSnap = await getDoc(applicationRef);
+        const appSnap = await withPromiseTimeout(
+          getDoc(applicationRef),
+          5_000,
+          'application sync read'
+        );
         if (appSnap.exists() && appSnap.data()?.status === 'EMAIL_VERIFICATION_PENDING') {
           await updateDoc(applicationRef, {
             status: 'AWAITING_APPROVAL',
@@ -458,14 +529,41 @@ export async function resolveAccountState(
   firebaseUser: User
 ): Promise<ResolvedAccountState> {
   try {
-    const idToken = await firebaseUser.getIdToken();
-    const response = await fetch('/api/auth/session', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${idToken}`,
+    let idToken = await withPromiseTimeout(
+      firebaseUser.getIdToken(),
+      7_000,
+      'getIdToken'
+    );
+    let response = await fetchWithAbortTimeout(
+      '/api/auth/session',
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+        cache: 'no-store',
       },
-      cache: 'no-store',
-    });
+      10_000
+    );
+
+    if (response.status === 401) {
+      idToken = await withPromiseTimeout(
+        firebaseUser.getIdToken(true),
+        7_000,
+        'getIdToken refresh'
+      );
+      response = await fetchWithAbortTimeout(
+        '/api/auth/session',
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+          cache: 'no-store',
+        },
+        10_000
+      );
+    }
 
     const parsed = await parseApiResponse<{
       role?: 'TEACHER_ADMIN' | 'STUDENT' | 'NONE';

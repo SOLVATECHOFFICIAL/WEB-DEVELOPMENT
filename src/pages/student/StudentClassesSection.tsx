@@ -87,9 +87,11 @@ function getEffectiveStatusMeta(status: EffectiveClassStatus): {
 export function StudentClassesSection({
   classes,
   attendance = [],
+  loading = false,
 }: {
   classes: ClassRecord[];
   attendance?: AttendanceRecord[];
+  loading?: boolean;
 }) {
   const trustedNowMs = useTrustedNow();
   const { showToast } = useToast();
@@ -736,7 +738,12 @@ export function StudentClassesSection({
             </div>
           ) : null}
 
-          {upcoming.length === 0 ? (
+          {loading && classes.length === 0 ? (
+            <div className="space-y-3">
+              <div className="h-36 animate-pulse rounded-xl bg-slate-100" />
+              <div className="h-36 animate-pulse rounded-xl bg-slate-100" />
+            </div>
+          ) : upcoming.length === 0 ? (
             <EmptyState
               icon={<Calendar className="h-5 w-5" aria-hidden="true" />}
               title="No upcoming classes"
@@ -774,6 +781,11 @@ export function StudentClassesSection({
               {renderDayThumbnail(pastDayGroups[0], 'recent')}
             </div>
           ) : null}
+        </div>
+      ) : loading && classes.length === 0 ? (
+        <div className="space-y-3">
+          <div className="h-16 animate-pulse rounded-xl bg-slate-100" />
+          <div className="h-16 animate-pulse rounded-xl bg-slate-100" />
         </div>
       ) : pastDayGroups.length === 0 ? (
         <EmptyState

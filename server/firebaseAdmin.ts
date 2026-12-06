@@ -315,6 +315,14 @@ function initPrimaryFirestore(
   }
 }
 
+function initSupporterFirestore(app: App, preferRest: boolean): Firestore {
+  try {
+    return initializeFirestore(app, { preferRest });
+  } catch {
+    return getFirestore(app);
+  }
+}
+
 export function getAdminServices(): AdminServices | null {
   if (cachedServices) {
     return cachedServices;
@@ -404,6 +412,7 @@ export function getSupporterAdminServices(): SupporterAdminServices | null {
     return cachedSupporterServices;
   }
 
+  const preferRest = getResolvedServerFirestorePreferRest();
   const existingSupporter = getApps().find(
     (app) => app.name === SUPPORTER_APP_NAME
   );
@@ -411,7 +420,7 @@ export function getSupporterAdminServices(): SupporterAdminServices | null {
     const databaseUrl = getResolvedSupporterDatabaseUrl();
     cachedSupporterServices = {
       app: existingSupporter,
-      db: getFirestore(existingSupporter),
+      db: initSupporterFirestore(existingSupporter, preferRest),
       rtdb: databaseUrl ? getDatabase(existingSupporter) : null,
       projectId: existingSupporter.options.projectId || '',
     };
@@ -455,7 +464,7 @@ export function getSupporterAdminServices(): SupporterAdminServices | null {
     lastSupporterConfigError = null;
     cachedSupporterServices = {
       app,
-      db: getFirestore(app),
+      db: initSupporterFirestore(app, preferRest),
       rtdb: databaseURL ? getDatabase(app) : null,
       projectId: parsed.account.projectId || '',
     };
@@ -466,7 +475,7 @@ export function getSupporterAdminServices(): SupporterAdminServices | null {
       const fallbackExisting = getApp(SUPPORTER_APP_NAME);
       cachedSupporterServices = {
         app: fallbackExisting,
-        db: getFirestore(fallbackExisting),
+        db: initSupporterFirestore(fallbackExisting, preferRest),
         rtdb: databaseURL ? getDatabase(fallbackExisting) : null,
         projectId:
           fallbackExisting.options.projectId || parsed.account.projectId || '',

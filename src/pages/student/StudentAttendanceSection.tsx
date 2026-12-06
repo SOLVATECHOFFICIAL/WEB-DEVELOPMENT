@@ -86,6 +86,7 @@ interface StudentAttendanceSectionProps {
   records: AttendanceRecord[];
   classes: ClassRecord[];
   profile?: StudentProfile | null;
+  loading?: boolean;
 }
 
 type StudentReportTab = 'history' | 'classes' | 'subjects' | 'monthly';
@@ -94,6 +95,7 @@ export function StudentAttendanceSection({
   records,
   classes,
   profile,
+  loading = false,
 }: StudentAttendanceSectionProps) {
   const { user, studentId: authStudentId } = useAuth();
   const { showToast } = useToast();
@@ -630,7 +632,12 @@ export function StudentAttendanceSection({
           ) : undefined
         }
       >
-        {displayedAttendanceClasses.length === 0 ? (
+        {loading && classes.length === 0 && records.length === 0 ? (
+          <div className="space-y-3">
+            <div className="h-24 animate-pulse rounded-xl bg-slate-100" />
+            <div className="h-24 animate-pulse rounded-xl bg-slate-100" />
+          </div>
+        ) : displayedAttendanceClasses.length === 0 ? (
           <p className="text-xs text-[#64748B]">
             No class attendance sessions scheduled yet.
           </p>

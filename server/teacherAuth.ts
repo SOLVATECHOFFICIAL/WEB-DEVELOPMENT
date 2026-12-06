@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getAdminServices } from './firebaseAdmin.js';
 import {
   getCachedAllTeacherProfiles,
@@ -17,6 +18,25 @@ export const BOOTSTRAP_TEACHER_EMAIL =
   GITHUB_REPO_SERVER_CONFIG.AUTHORIZED_TEACHER_EMAILS;
 
 const syncedRtdbTeacherUids = new Set<string>();
+const TOKEN_CACHE_MAX_TTL_MS = 15_000;
+const TOKEN_CACHE_MAX_ENTRIES = 500;
+
+export interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  signInProvider?: string;
+}
+
+const verifiedTokenCache = new Map<
+  string,
+  { user: VerifiedFirebaseUser; expiresAt: number }
+>();
+const inFlightTokenVerifications = new Map<
+  string,
+  Promise<VerifiedFirebaseUser>
+>();
 
 export function isSupertechOfficialEmail(email: string | null | undefined): boolean {
   return (email ?? '').trim().toLowerCase() === SUPERTECH_OFFICIAL_EMAIL;
@@ -130,76 +150,139 @@ async function checkProvisionedTeacherProfile(
   return false;
 }
 
-export async function verifyFirebaseUserFromIdToken(idToken: string): Promise<{
-  uid: string;
-  email: string;
-  displayName: string;
-  emailVerified: boolean;
-  signInProvider?: string;
-}> {
-  const admin = getAdminServices();
-  if (admin) {
-    const decoded = await admin.auth.verifyIdToken(idToken);
-    if (!decoded.uid || !decoded.email) {
+export async function verifyFirebaseUserFromIdToken(
+  idToken: string
+): Promise<VerifiedFirebaseUser> {
+  const tokenHash = createHash('sha256').update(idToken).digest('hex');
+  const now = Date.now();
+  const cached = verifiedTokenCache.get(tokenHash);
+  if (cached && cached.expiresAt > now) {
+    return cached.user;
+  }
+  if (cached) {
+    verifiedTokenCache.delete(tokenHash);
+  }
+
+  const existingInFlight = inFlightTokenVerifications.get(tokenHash);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const verifyPromise = (async (): Promise<VerifiedFirebaseUser> => {
+    const admin = getAdminServices();
+    if (admin) {
+      const decoded = await Promise.race([
+        admin.auth.verifyIdToken(idToken),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error('Firebase ID token verification timed out.')),
+            7_000
+          )
+        ),
+      ]);
+      if (!decoded.uid || !decoded.email) {
+        throw new Error('Authenticated account details were not found.');
+      }
+      const verified: VerifiedFirebaseUser = {
+        uid: decoded.uid,
+        email: decoded.email.trim().toLowerCase(),
+        displayName:
+          typeof decoded.name === 'string' && decoded.name.trim().length > 0
+            ? decoded.name.trim()
+            : 'WEBDEV Instructor',
+        emailVerified: decoded.email_verified === true,
+        signInProvider: decoded.firebase?.sign_in_provider,
+      };
+      const expMs =
+        typeof decoded.exp === 'number' ? decoded.exp * 1000 : now + 60_000;
+      const ttlMs = Math.min(
+        TOKEN_CACHE_MAX_TTL_MS,
+        Math.max(1_000, expMs - Date.now() - 5_000)
+      );
+      if (verifiedTokenCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
+        const oldestKey = verifiedTokenCache.keys().next().value;
+        if (typeof oldestKey === 'string') {
+          verifiedTokenCache.delete(oldestKey);
+        }
+      }
+      verifiedTokenCache.set(tokenHash, {
+        user: verified,
+        expiresAt: Date.now() + ttlMs,
+      });
+      return verified;
+    }
+
+    const webApiKey = getResolvedServerWebApiKey();
+    if (!webApiKey) {
+      throw new Error('Firebase server credentials are not configured.');
+    }
+
+    const lookupUrl = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+      webApiKey
+    )}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7_000);
+    let lookupRes: Response;
+    try {
+      lookupRes = await fetch(lookupUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!lookupRes.ok) {
+      throw new Error('Unable to verify Firebase authentication token.');
+    }
+
+    const lookupData = (await lookupRes.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        displayName?: string;
+        emailVerified?: boolean;
+        providerUserInfo?: Array<{ providerId?: string }>;
+      }>;
+    };
+
+    const account = lookupData.users?.[0];
+    if (!account || !account.localId || !account.email) {
       throw new Error('Authenticated account details were not found.');
     }
-    return {
-      uid: decoded.uid,
-      email: decoded.email.trim().toLowerCase(),
-      displayName:
-        typeof decoded.name === 'string' && decoded.name.trim().length > 0
-          ? decoded.name.trim()
-          : 'WEBDEV Instructor',
-      emailVerified: decoded.email_verified === true,
-      signInProvider: decoded.firebase?.sign_in_provider,
+
+    const hasGoogleProvider = account.providerUserInfo?.some(
+      (item) => item.providerId === 'google.com'
+    );
+
+    const verified: VerifiedFirebaseUser = {
+      uid: account.localId,
+      email: account.email.trim().toLowerCase(),
+      displayName: account.displayName?.trim() || 'WEBDEV Instructor',
+      emailVerified: account.emailVerified === true,
+      signInProvider: hasGoogleProvider ? 'google.com' : undefined,
     };
-  }
 
-  const webApiKey = getResolvedServerWebApiKey();
-  if (!webApiKey) {
-    throw new Error('Firebase server credentials are not configured.');
-  }
-
-  const lookupUrl = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
-    webApiKey
-  )}`;
-
-  const lookupRes = await fetch(lookupUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ idToken }),
+    if (verifiedTokenCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
+      const oldestKey = verifiedTokenCache.keys().next().value;
+      if (typeof oldestKey === 'string') {
+        verifiedTokenCache.delete(oldestKey);
+      }
+    }
+    verifiedTokenCache.set(tokenHash, {
+      user: verified,
+      expiresAt: Date.now() + TOKEN_CACHE_MAX_TTL_MS,
+    });
+    return verified;
+  })().finally(() => {
+    inFlightTokenVerifications.delete(tokenHash);
   });
 
-  if (!lookupRes.ok) {
-    throw new Error('Unable to verify Firebase authentication token.');
-  }
-
-  const lookupData = (await lookupRes.json()) as {
-    users?: Array<{
-      localId?: string;
-      email?: string;
-      displayName?: string;
-      emailVerified?: boolean;
-      providerUserInfo?: Array<{ providerId?: string }>;
-    }>;
-  };
-
-  const account = lookupData.users?.[0];
-  if (!account || !account.localId || !account.email) {
-    throw new Error('Authenticated account details were not found.');
-  }
-
-  const hasGoogleProvider = account.providerUserInfo?.some(
-    (item) => item.providerId === 'google.com'
-  );
-
-  return {
-    uid: account.localId,
-    email: account.email.trim().toLowerCase(),
-    displayName: account.displayName?.trim() || 'WEBDEV Instructor',
-    emailVerified: account.emailVerified === true,
-    signInProvider: hasGoogleProvider ? 'google.com' : undefined,
-  };
+  inFlightTokenVerifications.set(tokenHash, verifyPromise);
+  return verifyPromise;
 }
 
 /**

@@ -1,11 +1,13 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
-import { AlertBanner, LoadingState } from '../../components/ui';
+import { AlertBanner, Button, LoadingState } from '../../components/ui';
 import { useAuth } from '../../context/authContext';
 import { useToast } from '../../context/toastContext';
 import { useSmoothLoading } from '../../hooks/useSmoothLoading';
+import { forceRefreshApiChannels } from '../../services/apiSubscription';
 import { fetchTeacherSignupStatus } from '../../services/authService';
 import { reportRuntimeIssue } from '../../services/diagnosticsService';
 import {
@@ -156,7 +158,13 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [profilesLoaded, setProfilesLoaded] = useState(false);
+  const [classesLoaded, setClassesLoaded] = useState(false);
+  const [attendanceLoaded, setAttendanceLoaded] = useState(false);
+  const [announcementsLoaded, setAnnouncementsLoaded] = useState(false);
   const [notificationsLoaded, setNotificationsLoaded] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [initialWaitExpired, setInitialWaitExpired] = useState(false);
   const [rtdbUnreadCount, setRtdbUnreadCount] = useState<number | null>(null);
   const [settings, setSettings] = useState<ApplicationSettings | null>(null);
   const [teacherSeatsFull, setTeacherSeatsFull] = useState<boolean>(() => {
@@ -177,15 +185,37 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
     }
     return 1;
   });
-  const [initialLoading, setInitialLoading] = useState(true);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [retryingSync, setRetryingSync] = useState(false);
 
-  const { showLoader, progress } = useSmoothLoading(initialLoading);
+  const activeSectionReady =
+    section === 'classes'
+      ? classesLoaded
+      : section === 'attendance'
+        ? attendanceLoaded || classesLoaded
+        : section === 'announcements'
+          ? announcementsLoaded
+          : section === 'notifications'
+            ? notificationsLoaded
+            : section === 'settings'
+              ? settingsLoaded
+              : section === 'participants'
+                ? profilesLoaded
+                : profilesLoaded || classesLoaded || attendanceLoaded;
+
+  const isBusyLoading = Boolean(user) && !initialWaitExpired && !activeSectionReady;
+  const { showLoader, progress } = useSmoothLoading(isBusyLoading, {
+    maxWaitMs: 8_000,
+  });
 
   useEffect(() => {
     if (!user) return undefined;
 
     let active = true;
+    const waitCapTimer = window.setTimeout(() => {
+      if (active) setInitialWaitExpired(true);
+    }, 6_000);
+
     const handleSyncError = (error: Error) => {
       reportRuntimeIssue(
         'teacher-firestore-sync',
@@ -196,6 +226,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       );
       if (active) {
         setSyncError(getReadableAuthError(error));
+        setRetryingSync(false);
       }
     };
 
@@ -204,26 +235,42 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
         if (!active) return;
         // Teachers must never appear in the student participant list
         setProfiles(data.filter((item) => item.uid !== user.uid));
-        setInitialLoading(false);
+        setProfilesLoaded(true);
+        setSyncError(null);
+        setRetryingSync(false);
       },
       (error) => {
         handleSyncError(error);
-        if (active) setInitialLoading(false);
+        if (active) setProfilesLoaded(true);
       }
     );
 
     const unsubClasses = subscribeToProgrammeClasses(
       (data) => {
-        if (active) setClasses(data);
+        if (!active) return;
+        setClasses(data);
+        setClassesLoaded(true);
+        setSyncError(null);
+        setRetryingSync(false);
       },
-      handleSyncError
+      (error) => {
+        handleSyncError(error);
+        if (active) setClassesLoaded(true);
+      }
     );
 
     const unsubAttendance = subscribeToAllAttendance(
       (data) => {
-        if (active) setAttendance(data);
+        if (!active) return;
+        setAttendance(data);
+        setAttendanceLoaded(true);
+        setSyncError(null);
+        setRetryingSync(false);
       },
-      handleSyncError
+      (error) => {
+        handleSyncError(error);
+        if (active) setAttendanceLoaded(true);
+      }
     );
 
     const unsubAttendanceCodes = subscribeToAllAttendanceCodes(
@@ -235,9 +282,16 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
 
     const unsubAnnouncements = subscribeToAllAnnouncements(
       (data) => {
-        if (active) setAnnouncements(data);
+        if (!active) return;
+        setAnnouncements(data);
+        setAnnouncementsLoaded(true);
+        setSyncError(null);
+        setRetryingSync(false);
       },
-      handleSyncError
+      (error) => {
+        handleSyncError(error);
+        if (active) setAnnouncementsLoaded(true);
+      }
     );
 
     const unsubAuditLogs = subscribeToTeacherAuditLogs(
@@ -249,20 +303,27 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
 
     const unsubSettings = subscribeToProgrammeSettings(
       (data) => {
-        if (active) setSettings(data);
+        if (!active) return;
+        setSettings(data);
+        setSettingsLoaded(true);
       },
-      handleSyncError
+      (error) => {
+        handleSyncError(error);
+        if (active) setSettingsLoaded(true);
+      }
     );
 
     const unsubNotifications = subscribeToTeacherNotifications(
       user.uid,
       (data) => {
-        if (active) {
-          setNotifications(data);
-          setNotificationsLoaded(true);
-        }
+        if (!active) return;
+        setNotifications(data);
+        setNotificationsLoaded(true);
       },
-      handleSyncError
+      (error) => {
+        handleSyncError(error);
+        if (active) setNotificationsLoaded(true);
+      }
     );
 
     const unsubRtdbUnread = subscribeToUnreadNotificationCount(
@@ -334,6 +395,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
 
     return () => {
       active = false;
+      window.clearTimeout(waitCapTimer);
       unsubProfiles();
       unsubClasses();
       unsubAttendance();
@@ -347,6 +409,15 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       unsubSwNav();
     };
   }, [user, canManageTeachers, navigate, showToast]);
+
+  const handleRetrySync = () => {
+    setSyncError(null);
+    setRetryingSync(true);
+    forceRefreshApiChannels();
+    window.setTimeout(() => {
+      setRetryingSync(false);
+    }, 3_000);
+  };
 
   const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
   const unreadCount = notificationsLoaded
@@ -362,7 +433,25 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
     >
       <FirebaseConfigNotice compact />
 
-      {syncError ? <AlertBanner tone="error" message={syncError} /> : null}
+      {syncError ? (
+        <AlertBanner
+          tone="error"
+          message={syncError}
+          action={
+            <Button
+              size="sm"
+              variant="outline"
+              loading={retryingSync}
+              onClick={handleRetrySync}
+            >
+              {!retryingSync ? (
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : null}
+              <span>{retryingSync ? 'Retrying...' : 'Retry'}</span>
+            </Button>
+          }
+        />
+      ) : null}
 
       {showLoader ? (
         <LoadingState
@@ -389,13 +478,13 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
               settings={settings}
               teacherSeatsFull={teacherSeatsFull || Boolean(settings?.teacherSeatsFull)}
               teacherCount={teacherCount}
-              loading={false}
+              loading={!profilesLoaded && !classesLoaded && !attendanceLoaded}
             />
           ) : section === 'participants' ? (
             <TeacherParticipantsPanel
               profiles={profiles}
               auditLogs={auditLogs}
-              loading={false}
+              loading={!profilesLoaded && profiles.length === 0}
             />
           ) : section === 'classes' ? (
             <TeacherClassesSection
@@ -404,7 +493,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
               attendanceCodes={attendanceCodes}
               profiles={profiles}
               settings={settings}
-              loading={false}
+              loading={!classesLoaded && classes.length === 0}
             />
           ) : section === 'attendance' ? (
             <TeacherAttendanceSection
@@ -412,17 +501,17 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
               attendanceCodes={attendanceCodes}
               classes={classes}
               profiles={profiles}
-              loading={false}
+              loading={!attendanceLoaded && attendance.length === 0}
             />
           ) : section === 'announcements' ? (
             <TeacherAnnouncementsSection
               announcements={announcements}
-              loading={false}
+              loading={!announcementsLoaded && announcements.length === 0}
             />
           ) : section === 'notifications' ? (
             <TeacherNotificationsSection
               notifications={notifications}
-              loading={false}
+              loading={!notificationsLoaded && notifications.length === 0}
             />
           ) : section === 'reports' ? (
             <TeacherReportsSection
@@ -430,7 +519,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
               classes={classes}
               attendance={attendance}
               teacherCount={teacherCount}
-              loading={false}
+              loading={!profilesLoaded && !classesLoaded && !attendanceLoaded}
             />
           ) : (
             <TeacherSettingsPanel sharedSettings={settings} />

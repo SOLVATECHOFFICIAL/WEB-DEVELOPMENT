@@ -1,9 +1,9 @@
+import type { Database } from 'firebase-admin/database';
 import {
   getAdminConfigurationMessage,
   getGlobalStorageServices,
 } from './firebaseAdmin.js';
 import {
-  getCachedActiveTeachers,
   getCachedAllAttendance,
   getCachedAllStudentProfiles,
   getCachedAnnouncements,
@@ -13,12 +13,15 @@ import {
   getCachedProgrammeSettings,
   getCachedStudentAttendance,
   getCachedStudentProfileByUid,
+  getStaleStudentProfileByUid,
+  getStaleTeacherProfileByUid,
   invalidateStudentProfilesCache,
   signalLiveDashboardField,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import {
   isEmailAllowlisted,
+  verifyFirebaseUserFromIdToken,
   verifyTeacherFromIdToken,
 } from './teacherAuth.js';
 
@@ -32,6 +35,29 @@ function requireGlobalServices() {
     );
   }
   return services;
+}
+
+async function hasRtdbTeacherGrant(
+  rtdb: Database | null | undefined,
+  uid: string
+): Promise<boolean> {
+  if (!rtdb || !uid) return false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const snap = await Promise.race([
+      rtdb.ref(`authorizedTeachers/${uid}`).get(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('RTDB timeout')), 2_000);
+      }),
+    ]);
+    return snap.exists() && snap.val() === true;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 async function verifyTeacherAdmin(idToken: string) {
@@ -51,8 +77,8 @@ async function verifyApprovedStudentOrTeacher(idToken: string): Promise<{
   isTeacher: boolean;
 }> {
   const { primary } = requireGlobalServices();
-  const decoded = await primary.auth.verifyIdToken(idToken);
-  if (!decoded.uid || decoded.email_verified !== true) {
+  const decoded = await verifyFirebaseUserFromIdToken(idToken);
+  if (!decoded.uid || !decoded.emailVerified) {
     throw new HttpRouteError(
       403,
       'EMAIL_NOT_VERIFIED',
@@ -60,32 +86,62 @@ async function verifyApprovedStudentOrTeacher(idToken: string): Promise<{
     );
   }
 
-  const teachers = await getCachedActiveTeachers(primary.db);
-  if (teachers.some((t) => t.id === decoded.uid)) {
+  let primaryDbError: unknown = null;
+
+  try {
+    if (decoded.email && (await isEmailAllowlisted(decoded.email, idToken))) {
+      const teacherCheck = await verifyTeacherFromIdToken(idToken);
+      if (teacherCheck.authorized) {
+        return { uid: decoded.uid, isTeacher: true };
+      }
+    }
+  } catch (err) {
+    primaryDbError = err;
+  }
+
+  try {
+    const student = await getCachedStudentProfileByUid(primary.db, decoded.uid);
+    if (student.exists && student.data?.accountStatus === 'APPROVED') {
+      return { uid: decoded.uid, isTeacher: false };
+    }
+
+    // Re-check once with forceRefresh if stale cache missed a brand-new approval
+    const freshStudent = await getCachedStudentProfileByUid(
+      primary.db,
+      decoded.uid,
+      true
+    );
+    if (
+      freshStudent.exists &&
+      freshStudent.data?.accountStatus === 'APPROVED'
+    ) {
+      return { uid: decoded.uid, isTeacher: false };
+    }
+  } catch (err) {
+    primaryDbError = err;
+  }
+
+  // Fallback when Primary Firestore is throttled or temporarily timing out:
+  // allow verified sessions already confirmed in stale memory cache or RTDB teacher grants
+  const staleTeacher = getStaleTeacherProfileByUid(decoded.uid);
+  if (
+    staleTeacher &&
+    staleTeacher.data?.active === true &&
+    staleTeacher.data?.role === 'TEACHER_ADMIN'
+  ) {
     return { uid: decoded.uid, isTeacher: true };
   }
 
-  const normalizedEmail = (decoded.email || '').trim().toLowerCase();
-  if (normalizedEmail && (await isEmailAllowlisted(normalizedEmail, idToken))) {
-    const teacherCheck = await verifyTeacherFromIdToken(idToken);
-    if (teacherCheck.authorized) {
+  const staleStudent = getStaleStudentProfileByUid(decoded.uid);
+  if (staleStudent?.exists && staleStudent.data?.accountStatus === 'APPROVED') {
+    return { uid: decoded.uid, isTeacher: false };
+  }
+
+  if (primaryDbError) {
+    if (await hasRtdbTeacherGrant(primary.rtdb, decoded.uid)) {
       return { uid: decoded.uid, isTeacher: true };
     }
-  }
-
-  const student = await getCachedStudentProfileByUid(primary.db, decoded.uid);
-  if (student.exists && student.data?.accountStatus === 'APPROVED') {
-    return { uid: decoded.uid, isTeacher: false };
-  }
-
-  // Re-check once with forceRefresh if stale cache missed a brand-new approval
-  const freshStudent = await getCachedStudentProfileByUid(
-    primary.db,
-    decoded.uid,
-    true
-  );
-  if (freshStudent.exists && freshStudent.data?.accountStatus === 'APPROVED') {
-    return { uid: decoded.uid, isTeacher: false };
+    throw primaryDbError;
   }
 
   throw new HttpRouteError(
@@ -188,7 +244,7 @@ export async function handleGetAuthSession(idToken: string): Promise<{
   profile: Record<string, unknown> | null;
 }> {
   const { primary } = requireGlobalServices();
-  const decoded = await primary.auth.verifyIdToken(idToken);
+  const decoded = await verifyFirebaseUserFromIdToken(idToken);
   if (!decoded.uid || !decoded.email) {
     throw new HttpRouteError(
       401,
@@ -197,15 +253,7 @@ export async function handleGetAuthSession(idToken: string): Promise<{
     );
   }
 
-  const normalizedEmail = decoded.email.trim().toLowerCase();
-  const teachers = await getCachedActiveTeachers(primary.db);
-  const activeTeacher = teachers.find((t) => t.id === decoded.uid);
-
-  if (
-    activeTeacher ||
-    (decoded.email_verified === true &&
-      (await isEmailAllowlisted(normalizedEmail, idToken)))
-  ) {
+  if (decoded.emailVerified && (await isEmailAllowlisted(decoded.email, idToken))) {
     const teacher = await verifyTeacherFromIdToken(idToken);
     if (teacher.authorized && teacher.role === 'TEACHER_ADMIN') {
       return {
@@ -228,10 +276,7 @@ export async function handleGetAuthSession(idToken: string): Promise<{
         : 'AWAITING_APPROVAL';
     let profileData = student.data;
 
-    if (
-      rawStatus === 'EMAIL_VERIFICATION_PENDING' &&
-      decoded.email_verified === true
-    ) {
+    if (rawStatus === 'EMAIL_VERIFICATION_PENDING' && decoded.emailVerified) {
       const now = new Date().toISOString();
       try {
         await primary.db.runTransaction(async (tx) => {
@@ -316,17 +361,24 @@ export async function handleGetAuthSession(idToken: string): Promise<{
   }
 
   // Check if user doc marks REMOVED_TEACHER without keeping a student profile
-  const userSnap = await primary.db.collection('users').doc(decoded.uid).get();
-  if (userSnap.exists && userSnap.data()?.role === 'REMOVED_TEACHER') {
-    return {
-      role: 'NONE',
-      canManageTeachers: false,
-      removedTeacher: true,
-      studentStatus: 'NONE',
-      studentId: null,
-      statusReason: null,
-      profile: null,
-    };
+  try {
+    const userSnap = await Promise.race([
+      primary.db.collection('users').doc(decoded.uid).get(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6_000)),
+    ]);
+    if (userSnap && userSnap.exists && userSnap.data()?.role === 'REMOVED_TEACHER') {
+      return {
+        role: 'NONE',
+        canManageTeachers: false,
+        removedTeacher: true,
+        studentStatus: 'NONE',
+        studentId: null,
+        statusReason: null,
+        profile: null,
+      };
+    }
+  } catch {
+    // Non-fatal fallback
   }
 
   return {
@@ -345,7 +397,7 @@ export async function handleGetStudentProfile(
   forceRefresh = false
 ): Promise<{ profile: Record<string, unknown> | null }> {
   const { primary } = requireGlobalServices();
-  const decoded = await primary.auth.verifyIdToken(idToken);
+  const decoded = await verifyFirebaseUserFromIdToken(idToken);
   if (!decoded.uid) {
     throw new HttpRouteError(401, 'INVALID_AUTH_TOKEN', 'Invalid auth token.');
   }
@@ -372,8 +424,8 @@ export async function handleGetStudentAttendance(
   forceRefresh = false
 ): Promise<{ records: Array<Record<string, unknown>> }> {
   const { primary } = requireGlobalServices();
-  const decoded = await primary.auth.verifyIdToken(idToken);
-  if (!decoded.uid || decoded.email_verified !== true) {
+  const decoded = await verifyFirebaseUserFromIdToken(idToken);
+  if (!decoded.uid || !decoded.emailVerified) {
     throw new HttpRouteError(
       403,
       'EMAIL_NOT_VERIFIED',

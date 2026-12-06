@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 
 export type AlertTone = 'error' | 'warning' | 'success' | 'info';
@@ -6,6 +7,7 @@ interface AlertBannerProps {
   tone?: AlertTone;
   title?: string;
   message: string;
+  action?: ReactNode;
   className?: string;
 }
 
@@ -41,18 +43,22 @@ export function AlertBanner({
   tone = 'info',
   title,
   message,
+  action,
   className = '',
 }: AlertBannerProps) {
   return (
     <div
       role={tone === 'error' ? 'alert' : 'status'}
-      className={`flex items-start gap-3 rounded-lg border px-4 py-3 text-xs leading-relaxed ${TONE_STYLES[tone]} ${className}`}
+      className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border px-4 py-3 text-xs leading-relaxed ${TONE_STYLES[tone]} ${className}`}
     >
-      {renderAlertIcon(tone)}
-      <div className="min-w-0 flex-1">
-        {title ? <p className="font-semibold">{title}</p> : null}
-        <p className={title ? 'mt-0.5' : ''}>{message}</p>
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        {renderAlertIcon(tone)}
+        <div className="min-w-0 flex-1">
+          {title ? <p className="font-semibold">{title}</p> : null}
+          <p className={title ? 'mt-0.5' : ''}>{message}</p>
+        </div>
       </div>
+      {action ? <div className="shrink-0">{action}</div> : null}
     </div>
   );
 }
