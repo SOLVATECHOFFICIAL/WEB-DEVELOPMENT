@@ -22,13 +22,13 @@ import {
   getCachedClasses,
   getCachedStudentAttendance,
   getCachedStudentProfileByUid,
-  invalidateAuditLogsCache,
+  prependCachedAuditLog,
   registerReportCacheInvalidator,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import { verifyTeacherFromIdToken } from './teacherAuth.js';
 
-const REPORT_CACHE_TTL_MS = 5 * 60_000;
+const REPORT_CACHE_TTL_MS = 30_000;
 const teacherReportCache = new Map<
   string,
   { cachedAtMs: number; payload: AttendanceReportPayload }
@@ -486,19 +486,18 @@ export async function handleLogReportExportAudit(
     return { logged: true, timestamp: now };
   }
 
-  await globalDb
-    .collection('auditLogs')
-    .doc()
-    .set({
-      action: 'ATTENDANCE_REPORT_EXPORTED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetLabel: reportTitle,
-      newStatus: `${format.toUpperCase()} (${scope})`,
-      timestamp: now,
-    })
-    .catch(() => undefined);
-  invalidateAuditLogsCache();
+  const auditRef = globalDb.collection('auditLogs').doc();
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
+    action: 'ATTENDANCE_REPORT_EXPORTED',
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    targetLabel: reportTitle,
+    newStatus: `${format.toUpperCase()} (${scope})`,
+    timestamp: now,
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
 
   return { logged: true, timestamp: now };
 }

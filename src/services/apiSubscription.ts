@@ -110,19 +110,23 @@ export function clearApiSubscriptionCache(): void {
   sharedChannels.clear();
 }
 
-export function forceRefreshApiChannels(cacheKeys?: string[]): void {
+export async function forceRefreshApiChannels(
+  cacheKeys?: string[]
+): Promise<void> {
   const filterSet =
     cacheKeys && cacheKeys.length > 0 ? new Set(cacheKeys) : null;
+  const tasks: Array<Promise<void>> = [];
   for (const channel of sharedChannels.values()) {
     if (filterSet && !filterSet.has(channel.cacheKey)) continue;
     channel.lastFetchAt = 0;
     channel.retryAttempts = 0;
     if (channel.subscribers.size > 0) {
-      void channel.fetchLatest(channel.hasData);
+      tasks.push(channel.fetchLatest(true));
     } else {
       channel.hasData = false;
     }
   }
+  await Promise.all(tasks);
 }
 
 export function emitAppRefreshEvent(eventName: string): void {
@@ -134,7 +138,7 @@ export function emitAppRefreshEvent(eventName: string): void {
       channel.lastFetchAt = 0;
       channel.retryAttempts = 0;
       if (channel.subscribers.size > 0) {
-        void channel.fetchLatest(true);
+        void channel.fetchLatest(false);
       } else {
         channel.hasData = false;
       }
@@ -152,8 +156,8 @@ function createSharedSubscription<TApi, TData>(
     | undefined;
 
   if (!channel) {
-    const focusThrottleMs = options.focusThrottleMs ?? 90_000;
-    const staleTimeMs = options.staleTimeMs ?? 120_000;
+    const focusThrottleMs = options.focusThrottleMs ?? 15_000;
+    const staleTimeMs = options.staleTimeMs ?? 30_000;
     const appendRefreshOnSignal = options.appendRefreshOnSignal !== false;
     const requestTimeoutMs =
       options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -185,7 +189,7 @@ function createSharedSubscription<TApi, TData>(
       activeListenersAttached: false,
       handleWindowEvent: () => {
         newChannel.lastFetchAt = 0;
-        void newChannel.fetchLatest(true);
+        void newChannel.fetchLatest(false);
       },
       handleVisibility: () => {
         if (
@@ -381,6 +385,7 @@ function createSharedSubscription<TApi, TData>(
     sharedChannels.set(mapKey, newChannel as SharedChannel<unknown, unknown>);
   } else {
     channel.mapResponse = options.mapResponse;
+    channel.appendRefreshOnSignal = options.appendRefreshOnSignal !== false;
   }
 
   if (channel.disposeTimer !== null && typeof window !== 'undefined') {
@@ -413,7 +418,7 @@ function createSharedSubscription<TApi, TData>(
           return;
         }
         activeChannel.lastFetchAt = 0;
-        void activeChannel.fetchLatest(true);
+        void activeChannel.fetchLatest(false);
       });
     }
   }
@@ -463,7 +468,7 @@ export function createApiSignalSubscription<TApi, TData>(
   let pendingForce = false;
   let lastFetchAt = 0;
   let initialRtdbSeen = false;
-  const focusThrottleMs = options.focusThrottleMs ?? 90_000;
+  const focusThrottleMs = options.focusThrottleMs ?? 15_000;
   const appendRefreshOnSignal = options.appendRefreshOnSignal !== false;
   const requestTimeoutMs =
     options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -627,7 +632,8 @@ export function createApiSignalSubscription<TApi, TData>(
   };
 
   const handleWindowEvent = () => {
-    void fetchLatest(true);
+    lastFetchAt = 0;
+    void fetchLatest(false);
   };
 
   const handleVisibility = () => {
@@ -656,7 +662,8 @@ export function createApiSignalSubscription<TApi, TData>(
         initialRtdbSeen = true;
         return;
       }
-      void fetchLatest(true);
+      lastFetchAt = 0;
+      void fetchLatest(false);
     });
   }
 

@@ -153,9 +153,17 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   } | null>(null);
 
   const emailVerified = Boolean(user?.emailVerified);
+  const rawProfileOrSessionStatus =
+    profile?.accountStatus &&
+    !(emailVerified && profile.accountStatus === 'EMAIL_VERIFICATION_PENDING')
+      ? profile.accountStatus
+      : studentStatus;
   const resolvedAccountStatus: StudentAccountStatus = !emailVerified
     ? 'EMAIL_VERIFICATION_PENDING'
-    : (profile?.accountStatus ?? studentStatus ?? 'AWAITING_APPROVAL');
+    : rawProfileOrSessionStatus === 'EMAIL_VERIFICATION_PENDING' ||
+        !rawProfileOrSessionStatus
+      ? 'AWAITING_APPROVAL'
+      : rawProfileOrSessionStatus;
   const resolvedReason = profile?.statusReason ?? statusReason;
   const isApproved = emailVerified && resolvedAccountStatus === 'APPROVED';
 
@@ -214,18 +222,23 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       }
     );
 
-    const unsubNotifications = subscribeToStudentNotifications(
-      user.uid,
-      (items) => {
-        if (!active) return;
-        setNotifications(items);
-        setNotificationsLoaded(true);
-      },
-      (err) => {
-        handleSyncError(err);
-        if (active) setNotificationsLoaded(true);
-      }
-    );
+    const unsubNotifications = user.emailVerified
+      ? subscribeToStudentNotifications(
+          user.uid,
+          (items) => {
+            if (!active) return;
+            setNotifications(items);
+            setNotificationsLoaded(true);
+          },
+          (err) => {
+            handleSyncError(err);
+            if (active) setNotificationsLoaded(true);
+          }
+        )
+      : (() => {
+          setNotificationsLoaded(true);
+          return () => {};
+        })();
 
     const unsubRtdbUnread = subscribeToUnreadNotificationCount(
       user.uid,
@@ -259,7 +272,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       unsubForegroundPush();
       unsubSwNav();
     };
-  }, [user, navigate, showToast]);
+  }, [user, user?.emailVerified, navigate, showToast]);
 
   useEffect(() => {
     if (!user || !isApproved) {
@@ -333,10 +346,9 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
   const handleRetrySync = () => {
     setSyncError(null);
     setRetryingSync(true);
-    forceRefreshApiChannels();
-    window.setTimeout(() => {
+    void forceRefreshApiChannels().finally(() => {
       setRetryingSync(false);
-    }, 3_000);
+    });
   };
 
   const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
@@ -373,6 +385,9 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     setRefreshingStatus(true);
     try {
       await refreshSession();
+      if (user) {
+        await forceRefreshApiChannels([`student-profile:${user.uid}`]);
+      }
       setStatusFeedback({
         tone: 'info',
         message: 'Account status checked.',

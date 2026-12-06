@@ -17,16 +17,17 @@ import {
   getCachedAnnouncements,
   getCachedClasses,
   invalidateAnnouncementsCache,
-  invalidateAttendanceCache,
-  invalidateAttendanceCodesCache,
-  invalidateAuditLogsCache,
   invalidateClassesCache,
   invalidateFcmTokensCache,
-  invalidateProgrammeSettingsCache,
-  invalidateStudentProfilesCache,
   invalidateUserNotificationsCache,
   invalidateUserPrefsCache,
+  markCachedAttendanceCodesRevokedByClassId,
+  prependCachedAuditLog,
+  removeCachedAttendanceByClassId,
+  removeCachedStudentProfile,
   signalLiveDashboardField,
+  upsertCachedAttendanceRecord,
+  upsertCachedProgrammeSettings,
 } from './firestoreCache.js';
 import { deliverNotificationsToApprovedStudents, deliverNotificationsToUsers } from './notificationService.js';
 import { processScheduledClassReminders } from './reminderService.js';
@@ -109,7 +110,7 @@ export async function handleDeleteStudentAccount(
   idToken: string,
   payload: { studentUid?: unknown; reason?: unknown }
 ): Promise<{ studentUid: string; deletedAt: string }> {
-  const teacher = await verifyTeacherFromIdToken(idToken);
+  const teacher = await requireVerifiedTeacher(idToken);
   const { primary, globalDb } = requireGlobalServices();
   const { auth, db } = primary;
 
@@ -158,7 +159,7 @@ export async function handleDeleteStudentAccount(
   const globalBatch = globalDb.batch();
   globalBatch.delete(globalDb.collection('notificationPreferences').doc(studentUid));
   const auditRef = globalDb.collection('auditLogs').doc();
-  globalBatch.set(auditRef, {
+  const auditEntry: Record<string, unknown> = {
     id: auditRef.id,
     action: 'STUDENT_ACCOUNT_DELETED',
     actorUid: teacher.uid,
@@ -177,14 +178,16 @@ export async function handleDeleteStudentAccount(
     newStatus: 'DELETED',
     reason,
     timestamp: now,
-  });
+  };
+  globalBatch.set(auditRef, auditEntry);
   await globalBatch.commit();
 
-  invalidateStudentProfilesCache(studentUid);
+  removeCachedStudentProfile(studentUid);
   invalidateUserPrefsCache(studentUid);
   invalidateFcmTokensCache(studentUid);
   invalidateUserNotificationsCache(studentUid);
-  invalidateAuditLogsCache();
+  prependCachedAuditLog(auditRef.id, auditEntry);
+  await invalidateCachedInstitutionReport(globalDb);
   signalLiveDashboardField(primary.rtdb, { studentsUpdatedAt: Date.now() });
 
   // Best-effort cleanup of auth user and related tokens/notifications
@@ -363,7 +366,7 @@ export async function handleTeacherClassMutation(
     globalBatch.set(classRef, classRecord);
 
     const auditRef = globalDb.collection('auditLogs').doc();
-    globalBatch.set(auditRef, {
+    const auditEntry: Record<string, unknown> = {
       id: auditRef.id,
       action: 'CLASS_CREATED',
       actorUid: teacher.uid,
@@ -371,47 +374,46 @@ export async function handleTeacherClassMutation(
       targetLabel: title,
       newStatus: `${scheduledDate} ${startTime}-${endTime}`,
       timestamp: nowIso,
-    });
+    };
+    globalBatch.set(auditRef, auditEntry);
 
     await globalBatch.commit();
 
     if (!isOnline && payload.saveAsDefaultLocation !== false && location) {
+      const settingsPatch: Record<string, unknown> = {
+        id: 'programme',
+        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+        physicalLocationName: location,
+        ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
+        defaultAttendanceRadiusMeters: radius,
+        ...(hasCoords
+          ? {
+              physicalLatitude: payload.latitude as number,
+              physicalLongitude: payload.longitude as number,
+              ...(typeof payload.locationAccuracyMeters === 'number'
+                ? {
+                    physicalLocationAccuracyMeters:
+                      payload.locationAccuracyMeters,
+                  }
+                : {}),
+              physicalLocationConfirmedAt:
+                sanitizeText(payload.locationConfirmedAt, 40) || nowIso,
+              physicalLocationConfirmedByUid: teacher.uid,
+            }
+          : {}),
+        updatedAt: nowIso,
+        updatedByUid: teacher.uid,
+      };
       await db
         .collection('applicationSettings')
         .doc('programme')
-        .set(
-          {
-            id: 'programme',
-            programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
-            physicalLocationName: location,
-            ...(locationAddress ? { physicalLocationAddress: locationAddress } : {}),
-            defaultAttendanceRadiusMeters: radius,
-            ...(hasCoords
-              ? {
-                  physicalLatitude: payload.latitude as number,
-                  physicalLongitude: payload.longitude as number,
-                  ...(typeof payload.locationAccuracyMeters === 'number'
-                    ? {
-                        physicalLocationAccuracyMeters:
-                          payload.locationAccuracyMeters,
-                      }
-                    : {}),
-                  physicalLocationConfirmedAt:
-                    sanitizeText(payload.locationConfirmedAt, 40) || nowIso,
-                  physicalLocationConfirmedByUid: teacher.uid,
-                }
-              : {}),
-            updatedAt: nowIso,
-            updatedByUid: teacher.uid,
-          },
-          { merge: true }
-        );
-      invalidateProgrammeSettingsCache();
+        .set(settingsPatch, { merge: true });
+      upsertCachedProgrammeSettings(settingsPatch, true);
       signalLiveDashboardField(rtdb, { settingsUpdatedAt: nowMs });
     }
 
-    invalidateClassesCache();
-    invalidateAuditLogsCache();
+    invalidateClassesCache(supporterRtdb);
+    prependCachedAuditLog(auditRef.id, auditEntry);
     await invalidateCachedInstitutionReport(globalDb);
     const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
     await Promise.all([
@@ -550,7 +552,7 @@ export async function handleTeacherClassMutation(
       { merge: true }
     );
     const auditRef = globalDb.collection('auditLogs').doc();
-    globalBatch.set(auditRef, {
+    const auditEntry: Record<string, unknown> = {
       id: auditRef.id,
       action: 'CLASS_CANCELLED',
       actorUid: teacher.uid,
@@ -563,13 +565,21 @@ export async function handleTeacherClassMutation(
           : 'cancelled',
       ...(reason ? { reason } : {}),
       timestamp: nowIso,
-    });
+    };
+    globalBatch.set(auditRef, auditEntry);
     await globalBatch.commit();
 
-    invalidateClassesCache();
-    invalidateAttendanceCache();
-    invalidateAttendanceCodesCache();
-    invalidateAuditLogsCache();
+    invalidateClassesCache(supporterRtdb);
+    removeCachedAttendanceByClassId(classId);
+    markCachedAttendanceCodesRevokedByClassId(classId, {
+      revoked: true,
+      status: 'revoked',
+      revokedAt: nowIso,
+      revokedByUid: teacher.uid,
+      revokedByName: teacher.displayName,
+      revokedReason: 'Class cancelled',
+    });
+    prependCachedAuditLog(auditRef.id, auditEntry);
     signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
     await invalidateCachedInstitutionReport(globalDb);
     const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
@@ -677,7 +687,9 @@ export async function handleTeacherClassMutation(
       { merge: true }
     );
 
-    await globalDb.collection('auditLogs').doc().set({
+    const auditRef = globalDb.collection('auditLogs').doc();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
       action: 'CLASS_RESCHEDULED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
@@ -685,10 +697,11 @@ export async function handleTeacherClassMutation(
       newStatus: `${scheduledDate} ${startTime}-${endTime}`,
       ...(reason ? { reason } : {}),
       timestamp: nowIso,
-    });
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
 
-    invalidateClassesCache();
-    invalidateAuditLogsCache();
+    invalidateClassesCache(supporterRtdb);
+    prependCachedAuditLog(auditRef.id, auditEntry);
     await invalidateCachedInstitutionReport(globalDb);
     const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
     await Promise.all([
@@ -879,16 +892,19 @@ export async function handleTeacherClassMutation(
       { merge: true }
     );
 
-    await globalDb.collection('auditLogs').doc().set({
+    const auditRef = globalDb.collection('auditLogs').doc();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
       action: 'CLASS_UPDATED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: title,
       timestamp: nowIso,
-    });
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
 
-    invalidateClassesCache();
-    invalidateAuditLogsCache();
+    invalidateClassesCache(supporterRtdb);
+    prependCachedAuditLog(auditRef.id, auditEntry);
     await invalidateCachedInstitutionReport(globalDb);
     const refreshedClasses = await getCachedClasses(globalDb, true, supporterRtdb);
     await Promise.all([
@@ -970,31 +986,30 @@ export async function handleCorrectAttendanceRecord(
 
   const nowIso = new Date().toISOString();
 
-  await recordRef.set(
-    {
-      status: 'present',
-      originalStatus:
-        typeof data.originalStatus === 'string'
-          ? data.originalStatus
-          : data.status || 'absent',
-      excusedCorrection: true,
-      correctionReason: reason,
-      verificationMethod: 'teacher_excused',
-      markedBy: 'teacher',
-      teacherUid: teacher.uid,
-      correctedByUid: teacher.uid,
-      correctedByEmail: teacher.email,
-      correctedAt: nowIso,
-    },
-    { merge: true }
-  );
+  const attendancePatch: Record<string, unknown> = {
+    status: 'present',
+    originalStatus:
+      typeof data.originalStatus === 'string'
+        ? data.originalStatus
+        : data.status || 'absent',
+    excusedCorrection: true,
+    correctionReason: reason,
+    verificationMethod: 'teacher_excused',
+    markedBy: 'teacher',
+    teacherUid: teacher.uid,
+    correctedByUid: teacher.uid,
+    correctedByEmail: teacher.email,
+    correctedAt: nowIso,
+  };
 
-  invalidateAttendanceCache(
-    typeof data.studentUid === 'string' ? data.studentUid : undefined
-  );
+  await recordRef.set(attendancePatch, { merge: true });
+
+  upsertCachedAttendanceRecord(recordId, attendancePatch, true);
   await invalidateCachedInstitutionReport(globalDb);
 
-  await globalDb.collection('auditLogs').doc().set({
+  const auditRef = globalDb.collection('auditLogs').doc();
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
     action: 'ATTENDANCE_EXCUSED_CORRECTION',
     actorUid: teacher.uid,
     actorEmail: teacher.email,
@@ -1008,8 +1023,9 @@ export async function handleCorrectAttendanceRecord(
     newStatus: 'present (excused)',
     reason,
     timestamp: nowIso,
-  });
-  invalidateAuditLogsCache();
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
   await rtdb.ref('liveState/attendanceUpdatedAt').set(Date.now()).catch(() => undefined);
 
   if (typeof data.studentUid === 'string' && data.studentUid) {
@@ -1083,7 +1099,7 @@ export async function handleTeacherAnnouncementMutation(
   const publishNow = Boolean(payload.publishNow);
 
   const syncAnnouncementsLive = async () => {
-    invalidateAnnouncementsCache();
+    invalidateAnnouncementsCache(supporterRtdb);
     await getCachedAnnouncements(globalDb, true, supporterRtdb).catch(
       () => undefined
     );
@@ -1123,14 +1139,17 @@ export async function handleTeacherAnnouncementMutation(
       updatedAt: nowIso,
     });
 
-    await globalDb.collection('auditLogs').doc().set({
+    const auditRef = globalDb.collection('auditLogs').doc();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
       action: publishNow ? 'ANNOUNCEMENT_PUBLISHED' : 'ANNOUNCEMENT_DRAFTED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: title,
       timestamp: nowIso,
-    });
-    invalidateAuditLogsCache();
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
+    prependCachedAuditLog(auditRef.id, auditEntry);
     await syncAnnouncementsLive();
 
     if (publishNow) {
@@ -1181,14 +1200,17 @@ export async function handleTeacherAnnouncementMutation(
 
   if (action === 'DELETE') {
     await ref.delete();
-    await globalDb.collection('auditLogs').doc().set({
+    const auditRef = globalDb.collection('auditLogs').doc();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
       action: 'ANNOUNCEMENT_DELETED',
       actorUid: teacher.uid,
       actorEmail: teacher.email,
       targetLabel: (existing.title as string) || announcementId,
       timestamp: nowIso,
-    });
-    invalidateAuditLogsCache();
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
+    prependCachedAuditLog(auditRef.id, auditEntry);
     await syncAnnouncementsLive();
     return {
       announcementId,
@@ -1368,50 +1390,52 @@ export async function handleUpdateProgrammePreferences(
   const physicalLocationConfirmedAt =
     sanitizeText(payload.physicalLocationConfirmedAt, 40) || nowIso;
 
+  const settingsPatch: Record<string, unknown> = {
+    id: 'programme',
+    programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+    defaultAttendanceType,
+    physicalLocationName,
+    physicalLocationAddress,
+    defaultAttendanceRadiusMeters,
+    defaultAttendanceWindowMinutes,
+    supportContactEmail,
+    ...(hasCoords
+      ? {
+          physicalLatitude: payload.physicalLatitude as number,
+          physicalLongitude: payload.physicalLongitude as number,
+          ...(typeof payload.physicalLocationAccuracyMeters === 'number'
+            ? {
+                physicalLocationAccuracyMeters:
+                  payload.physicalLocationAccuracyMeters,
+              }
+            : {}),
+          physicalLocationConfirmedAt,
+          physicalLocationConfirmedByUid: teacher.uid,
+        }
+      : {}),
+    updatedAt: nowIso,
+    updatedByUid: teacher.uid,
+  };
+
   await db
     .collection('applicationSettings')
     .doc('programme')
-    .set(
-      {
-        id: 'programme',
-        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
-        defaultAttendanceType,
-        physicalLocationName,
-        physicalLocationAddress,
-        defaultAttendanceRadiusMeters,
-        defaultAttendanceWindowMinutes,
-        supportContactEmail,
-        ...(hasCoords
-          ? {
-              physicalLatitude: payload.physicalLatitude as number,
-              physicalLongitude: payload.physicalLongitude as number,
-              ...(typeof payload.physicalLocationAccuracyMeters === 'number'
-                ? {
-                    physicalLocationAccuracyMeters:
-                      payload.physicalLocationAccuracyMeters,
-                  }
-                : {}),
-              physicalLocationConfirmedAt,
-              physicalLocationConfirmedByUid: teacher.uid,
-            }
-          : {}),
-        updatedAt: nowIso,
-        updatedByUid: teacher.uid,
-      },
-      { merge: true }
-    );
+    .set(settingsPatch, { merge: true });
 
-  invalidateProgrammeSettingsCache();
+  upsertCachedProgrammeSettings(settingsPatch, true);
   signalLiveDashboardField(primary.rtdb, { settingsUpdatedAt: Date.now() });
 
-  await globalDb.collection('auditLogs').doc().set({
+  const auditRef = globalDb.collection('auditLogs').doc();
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
     action: 'PROGRAMME_PREFERENCES_UPDATED',
     actorUid: teacher.uid,
     actorEmail: teacher.email,
     targetLabel: defaultAttendanceType,
     timestamp: nowIso,
-  });
-  invalidateAuditLogsCache();
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
 
   return {
     defaultAttendanceType,

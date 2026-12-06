@@ -526,11 +526,12 @@ async function syncStudentVerificationState(
 }
 
 export async function resolveAccountState(
-  firebaseUser: User
+  firebaseUser: User,
+  forceTokenRefresh = false
 ): Promise<ResolvedAccountState> {
   try {
     let idToken = await withPromiseTimeout(
-      firebaseUser.getIdToken(),
+      firebaseUser.getIdToken(forceTokenRefresh),
       7_000,
       'getIdToken'
     );
@@ -565,13 +566,49 @@ export async function resolveAccountState(
       );
     }
 
-    const parsed = await parseApiResponse<{
+    let parsed = await parseApiResponse<{
       role?: 'TEACHER_ADMIN' | 'STUDENT' | 'NONE';
       canManageTeachers?: boolean;
       studentStatus?: string | null;
       studentId?: string | null;
       statusReason?: string | null;
     }>(response);
+
+    if (
+      parsed.ok &&
+      parsed.data &&
+      parsed.data.role === 'STUDENT' &&
+      parsed.data.studentStatus === 'EMAIL_VERIFICATION_PENDING' &&
+      firebaseUser.emailVerified &&
+      !forceTokenRefresh
+    ) {
+      idToken = await withPromiseTimeout(
+        firebaseUser.getIdToken(true),
+        7_000,
+        'getIdToken verification sync'
+      );
+      const syncedResponse = await fetchWithAbortTimeout(
+        '/api/auth/session',
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+          cache: 'no-store',
+        },
+        10_000
+      );
+      const syncedParsed = await parseApiResponse<{
+        role?: 'TEACHER_ADMIN' | 'STUDENT' | 'NONE';
+        canManageTeachers?: boolean;
+        studentStatus?: string | null;
+        studentId?: string | null;
+        statusReason?: string | null;
+      }>(syncedResponse);
+      if (syncedParsed.ok && syncedParsed.data) {
+        parsed = syncedParsed;
+      }
+    }
 
     if (parsed.ok && parsed.data) {
       if (parsed.data.role === 'TEACHER_ADMIN') {
@@ -585,9 +622,12 @@ export async function resolveAccountState(
       const fallbackStatus: StudentAccountStatus = firebaseUser.emailVerified
         ? 'AWAITING_APPROVAL'
         : 'EMAIL_VERIFICATION_PENDING';
+      const rawStatus = parsed.data.studentStatus;
       const resolvedStatus =
-        parsed.data.studentStatus && parsed.data.studentStatus !== 'NONE'
-          ? (parsed.data.studentStatus as StudentAccountStatus)
+        rawStatus &&
+        rawStatus !== 'NONE' &&
+        !(firebaseUser.emailVerified && rawStatus === 'EMAIL_VERIFICATION_PENDING')
+          ? (rawStatus as StudentAccountStatus)
           : fallbackStatus;
 
       return {
@@ -975,7 +1015,10 @@ export async function refreshVerificationStatus(): Promise<{
     return { emailVerified: false, accountState: null };
   }
 
-  const accountState = await resolveAccountState(refreshedUser);
+  const accountState = await resolveAccountState(
+    refreshedUser,
+    Boolean(refreshedUser.emailVerified)
+  );
   return {
     emailVerified: refreshedUser.emailVerified,
     accountState,

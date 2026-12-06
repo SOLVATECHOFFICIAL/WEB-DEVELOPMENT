@@ -413,10 +413,9 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const handleRetrySync = () => {
     setSyncError(null);
     setRetryingSync(true);
-    forceRefreshApiChannels();
-    window.setTimeout(() => {
+    void forceRefreshApiChannels().finally(() => {
       setRetryingSync(false);
-    }, 3_000);
+    });
   };
 
   const firestoreUnreadCount = notifications.filter((item) => !item.read).length;
@@ -485,6 +484,12 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
               profiles={profiles}
               auditLogs={auditLogs}
               loading={!profilesLoaded && profiles.length === 0}
+              onRefresh={() =>
+                forceRefreshApiChannels([
+                  'teacher-students',
+                  'teacher-audit-logs',
+                ])
+              }
             />
           ) : section === 'classes' ? (
             <TeacherClassesSection

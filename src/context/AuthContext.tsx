@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, isFirebaseReady } from '../lib/firebase';
 import { isFirebaseConfigured } from '../config/firebaseConfig';
-import { clearApiSubscriptionCache } from '../services/apiSubscription';
+import {
+  clearApiSubscriptionCache,
+  forceRefreshApiChannels,
+} from '../services/apiSubscription';
 import {
   isTeacherAuthFlowActive,
   refreshVerificationStatus,
@@ -92,6 +95,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [statusReason, setStatusReason] = useState<string | undefined>(undefined);
   const [rawLoading, setRawLoading] = useState<boolean>(isFirebaseReady);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authRevision, setAuthRevision] = useState<number>(0);
   const { showLoader: loading, progress: loadingProgress } = useSmoothLoading(rawLoading);
 
   const syncUserState = useCallback(async (firebaseUser: User | null) => {
@@ -106,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentStatus(null);
       setStudentId(undefined);
       setStatusReason(undefined);
+      setAuthRevision((v) => v + 1);
       setRawLoading(false);
       return;
     }
@@ -118,20 +123,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentStatus(cached.studentStatus);
       setStudentId(cached.studentId);
       setStatusReason(cached.statusReason);
+      setAuthRevision((v) => v + 1);
       setRawLoading(false);
     }
 
+    let activeUser = firebaseUser;
+    if (
+      !activeUser.emailVerified ||
+      cached?.studentStatus === 'EMAIL_VERIFICATION_PENDING'
+    ) {
+      try {
+        await activeUser.reload();
+        if (auth?.currentUser && auth.currentUser.uid === activeUser.uid) {
+          activeUser = auth.currentUser;
+        }
+      } catch {
+        // Non-fatal reload error; continue with current user snapshot
+      }
+    }
+
     try {
-      const resolved = await resolveAccountState(firebaseUser);
-      setUser(firebaseUser);
+      const resolved = await resolveAccountState(
+        activeUser,
+        Boolean(activeUser.emailVerified)
+      );
+      setUser(activeUser);
       setRole(resolved.role);
       setCanManageTeachers(resolved.canManageTeachers);
       setStudentStatus(resolved.studentStatus);
       setStudentId(resolved.studentId);
       setStatusReason(resolved.statusReason);
+      setAuthRevision((v) => v + 1);
       writeSavedDeviceAccount({
-        uid: firebaseUser.uid,
-        email: firebaseUser.email || '',
+        uid: activeUser.uid,
+        email: activeUser.email || '',
         role: resolved.role,
         canManageTeachers: resolved.canManageTeachers,
         studentStatus: resolved.studentStatus,
@@ -253,14 +278,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!auth || !auth.currentUser) return;
     const { accountState } = await refreshVerificationStatus();
     if (auth.currentUser && accountState) {
+      const currentUid = auth.currentUser.uid;
       setUser(auth.currentUser);
       setRole(accountState.role);
       setCanManageTeachers(accountState.canManageTeachers);
       setStudentStatus(accountState.studentStatus);
       setStudentId(accountState.studentId);
       setStatusReason(accountState.statusReason);
+      setAuthRevision((v) => v + 1);
       writeSavedDeviceAccount({
-        uid: auth.currentUser.uid,
+        uid: currentUid,
         email: auth.currentUser.email || '',
         role: accountState.role,
         canManageTeachers: accountState.canManageTeachers,
@@ -269,8 +296,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         statusReason: accountState.statusReason,
         savedAt: new Date().toISOString(),
       });
+      if (accountState.role === 'STUDENT') {
+        void forceRefreshApiChannels([`student-profile:${currentUid}`]);
+      }
     }
   }, []);
+
+  // Automatically detect when an unverified student finishes clicking their email verification link
+  // Uses Firebase Auth user.reload() only (0 Firestore reads) until emailVerified flips to true.
+  useEffect(() => {
+    if (!user || !auth?.currentUser) return;
+    const awaitingEmailVerify =
+      !user.emailVerified || studentStatus === 'EMAIL_VERIFICATION_PENDING';
+    if (!awaitingEmailVerify) return;
+
+    let cancelled = false;
+    let checking = false;
+
+    const checkVerificationState = async () => {
+      if (cancelled || checking || !auth?.currentUser) return;
+      checking = true;
+      try {
+        await auth.currentUser.reload();
+        if (cancelled || !auth?.currentUser) return;
+        if (auth.currentUser.emailVerified) {
+          await refreshSession();
+        }
+      } catch {
+        // Ignore transient network errors while polling auth status
+      } finally {
+        checking = false;
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (
+        typeof document === 'undefined' ||
+        document.visibilityState === 'visible'
+      ) {
+        void checkVerificationState();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkVerificationState();
+      }
+    }, 10_000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
+    };
+  }, [user, authRevision, studentStatus, refreshSession]);
 
   const signOutPromiseRef = useRef<Promise<void> | null>(null);
 
@@ -319,6 +401,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }),
     [
       user,
+      authRevision,
       role,
       canManageTeachers,
       studentStatus,

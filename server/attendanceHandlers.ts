@@ -29,11 +29,12 @@ import {
   getCachedClasses,
   getCachedStudentProfileByUid,
   getRecordedStudentUidsForClass,
-  invalidateAttendanceCache,
-  invalidateAttendanceCodesCache,
-  invalidateAuditLogsCache,
   invalidateClassesCache,
+  prependCachedAuditLog,
   signalLiveDashboardField,
+  upsertCachedAttendanceBatch,
+  upsertCachedAttendanceCode,
+  upsertCachedAttendanceRecord,
   type CachedDoc,
 } from './firestoreCache.js';
 import { deliverNotificationsToUsers } from './notificationService.js';
@@ -445,7 +446,7 @@ export async function handleStudentPhysicalAttendance(
       );
     }
 
-    tx.set(attendanceRef, {
+    const attendanceRecord: Record<string, unknown> = {
       id: recordId,
       classId,
       classTitle: cls.title || 'WEBDEV Session',
@@ -462,7 +463,9 @@ export async function handleStudentPhysicalAttendance(
       permittedRadiusMeters: permittedRadius,
       markedAt: nowIso,
       markedBy: 'student_checkin',
-    });
+    };
+
+    tx.set(attendanceRef, attendanceRecord);
 
     return {
       recordId,
@@ -472,8 +475,16 @@ export async function handleStudentPhysicalAttendance(
       distanceMeters: roundedDistance,
       permittedRadiusMeters: permittedRadius,
       markedAt: nowIso,
+      attendanceRecord,
     };
   });
+
+  upsertCachedAttendanceRecord(recordId, result.attendanceRecord);
+  void globalDb
+    .collection('reports')
+    .doc('institution_summary_v1')
+    .delete()
+    .catch(() => undefined);
 
   await deliverNotificationsToUsers({
     db: globalDb,
@@ -491,7 +502,6 @@ export async function handleStudentPhysicalAttendance(
     now: nowIso,
   });
 
-  invalidateAttendanceCache(uid);
   await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
   return {
     recordId: result.recordId,
@@ -672,19 +682,18 @@ export async function handleTeacherAttendanceCodeMutation(
     await batch.commit();
 
     const auditRef = globalDb.collection('auditLogs').doc();
-    await auditRef
-      .set({
-        id: auditRef.id,
-        action: 'ONLINE_ATTENDANCE_CODE_GENERATED',
-        actorUid: teacher.uid,
-        actorEmail: teacher.email,
-        targetLabel: `${cls.title || classId} (${codeMask})`,
-        newStatus: isUnlimited ? 'Unlimited' : `${maxUses} submissions`,
-        timestamp: nowIso,
-      })
-      .catch(() => undefined);
-    invalidateAuditLogsCache();
-    invalidateAttendanceCodesCache();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
+      action: 'ONLINE_ATTENDANCE_CODE_GENERATED',
+      actorUid: teacher.uid,
+      actorEmail: teacher.email,
+      targetLabel: `${cls.title || classId} (${codeMask})`,
+      newStatus: isUnlimited ? 'Unlimited' : `${maxUses} submissions`,
+      timestamp: nowIso,
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
+    prependCachedAuditLog(auditRef.id, auditEntry);
+    upsertCachedAttendanceCode(codeRef.id, record, false);
     signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
 
     await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
@@ -772,19 +781,29 @@ export async function handleTeacherAttendanceCodeMutation(
     });
 
     const auditRef = globalDb.collection('auditLogs').doc();
-    await auditRef
-      .set({
-        id: auditRef.id,
-        action: 'ONLINE_ATTENDANCE_CODE_REVOKED',
-        actorUid: teacher.uid,
-        actorEmail: teacher.email,
-        targetLabel: `${updatedRecord.classTitle || updatedRecord.classId} (${updatedRecord.codeMask})`,
-        ...(reason ? { reason } : {}),
-        timestamp: nowIso,
-      })
-      .catch(() => undefined);
-    invalidateAuditLogsCache();
-    invalidateAttendanceCodesCache();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
+      action: 'ONLINE_ATTENDANCE_CODE_REVOKED',
+      actorUid: teacher.uid,
+      actorEmail: teacher.email,
+      targetLabel: `${updatedRecord.classTitle || updatedRecord.classId} (${updatedRecord.codeMask})`,
+      ...(reason ? { reason } : {}),
+      timestamp: nowIso,
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
+    prependCachedAuditLog(auditRef.id, auditEntry);
+    upsertCachedAttendanceCode(
+      codeId,
+      {
+        revoked: true,
+        status: 'revoked',
+        revokedAt: nowIso,
+        revokedByUid: teacher.uid,
+        revokedByName: teacher.displayName,
+        ...(reason ? { revokedReason: reason } : {}),
+      },
+      true
+    );
     signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
 
     await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
@@ -994,17 +1013,15 @@ export async function handleStudentOnlineAttendance(
         ? 'exhausted'
         : 'active';
 
-    tx.set(
-      codeRef,
-      {
-        usedCount: nextUsedCount,
-        status: nextStatus,
-        lastUsedAt: nowIso,
-      },
-      { merge: true }
-    );
+    const codePatch: Record<string, unknown> = {
+      usedCount: nextUsedCount,
+      status: nextStatus,
+      lastUsedAt: nowIso,
+    };
 
-    tx.set(attendanceRef, {
+    tx.set(codeRef, codePatch, { merge: true });
+
+    const attendanceRecord: Record<string, unknown> = {
       id: recordId,
       classId,
       classTitle: cls.title || 'Online Class',
@@ -1018,7 +1035,9 @@ export async function handleStudentOnlineAttendance(
       codeId,
       markedAt: nowIso,
       markedBy: 'student_checkin',
-    });
+    };
+
+    tx.set(attendanceRef, attendanceRecord);
 
     return {
       recordId,
@@ -1026,8 +1045,19 @@ export async function handleStudentOnlineAttendance(
       classTitle: (cls.title as string) || 'Online Class',
       status: 'present' as const,
       markedAt: nowIso,
+      codeId,
+      codePatch,
+      attendanceRecord,
     };
   });
+
+  upsertCachedAttendanceRecord(recordId, result.attendanceRecord);
+  upsertCachedAttendanceCode(result.codeId, result.codePatch, true);
+  void globalDb
+    .collection('reports')
+    .doc('institution_summary_v1')
+    .delete()
+    .catch(() => undefined);
 
   await deliverNotificationsToUsers({
     db: globalDb,
@@ -1045,8 +1075,6 @@ export async function handleStudentOnlineAttendance(
     now: nowIso,
   });
 
-  invalidateAttendanceCache(uid);
-  invalidateAttendanceCodesCache();
   signalLiveDashboardField(rtdb, { codesUpdatedAt: nowMs });
   await syncLiveAttendanceRtdb(globalDb, rtdb, nowMs, undefined, true, supporterRtdb);
   return {
@@ -1140,6 +1168,10 @@ export async function finalizeClosedClassAbsences(
     let finalizedClasses = 0;
     let absentRecordsCreated = 0;
     let classesMutated = false;
+    const createdAbsentRecords: Array<{
+      id: string;
+      data: Record<string, unknown>;
+    }> = [];
 
     for (const classDoc of closedPendingClasses) {
       const cls = classDoc.data as ScheduleableClassLike & {
@@ -1185,7 +1217,7 @@ export async function finalizeClosedClassAbsences(
             if (existingSnaps[idx]?.exists) return;
             const recordRef = refs[idx];
             const recordId = recordRef.id;
-            batch.set(recordRef, {
+            const recordData: Record<string, unknown> = {
               id: recordId,
               classId,
               classTitle: cls.title || 'WEBDEV Session',
@@ -1198,10 +1230,12 @@ export async function finalizeClosedClassAbsences(
               verificationMethod: 'auto_absent',
               markedAt: nowIso,
               markedBy: 'teacher',
-            });
+            };
+            batch.set(recordRef, recordData);
             batchCount += 1;
             absentRecordsCreated += 1;
             newlyAbsentUids.push(student.uid);
+            createdAbsentRecords.push({ id: recordId, data: recordData });
           });
 
           if (batchCount > 0) {
@@ -1246,15 +1280,18 @@ export async function finalizeClosedClassAbsences(
         }
 
         if (missingEligible.length > 0) {
-          await globalDb.collection('auditLogs').doc().set({
+          const auditRef = globalDb.collection('auditLogs').doc();
+          const auditEntry: Record<string, unknown> = {
+            id: auditRef.id,
             action: 'AUTO_ABSENT_FINALIZED',
             actorUid: 'system',
             actorEmail: 'system@webdev.local',
             targetLabel: cls.title || classId,
             newStatus: `${missingEligible.length} absent`,
             timestamp: nowIso,
-          });
-          invalidateAuditLogsCache();
+          };
+          await auditRef.set(auditEntry).catch(() => undefined);
+          prependCachedAuditLog(auditRef.id, auditEntry);
         }
         finalizedClasses += 1;
       } else if (effectiveStatus === 'completed' && cls.status !== 'completed') {
@@ -1270,11 +1307,16 @@ export async function finalizeClosedClassAbsences(
       }
     }
 
-    if (absentRecordsCreated > 0) {
-      invalidateAttendanceCache();
+    if (createdAbsentRecords.length > 0) {
+      upsertCachedAttendanceBatch(createdAbsentRecords);
+      void globalDb
+        .collection('reports')
+        .doc('institution_summary_v1')
+        .delete()
+        .catch(() => undefined);
     }
     if (classesMutated) {
-      invalidateClassesCache();
+      invalidateClassesCache(supporterRtdb);
       await rtdb.ref('liveState/classesUpdatedAt').set(nowMs).catch(() => undefined);
     }
     const refreshedClasses = classesMutated

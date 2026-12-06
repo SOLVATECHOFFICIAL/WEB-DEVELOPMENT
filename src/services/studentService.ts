@@ -78,7 +78,6 @@ export function subscribeToStudentProfile(
   >({
     cacheKey: `student-profile:${uid}`,
     endpoint: '/api/student/profile',
-    appendRefreshOnSignal: false,
     mapResponse: (payload) => payload.profile ?? null,
     onData,
     onError,
@@ -186,7 +185,6 @@ export function subscribeToStudentAttendance(
   >({
     cacheKey: `student-attendance:${uid}`,
     endpoint: '/api/student/attendance',
-    appendRefreshOnSignal: false,
     mapResponse: (payload) => sortStudentAttendanceList(payload.records ?? []),
     onData,
     onError,

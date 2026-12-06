@@ -6,10 +6,10 @@ import {
 } from './firebaseAdmin.js';
 import {
   getCachedProgrammeSettings,
-  invalidateAuditLogsCache,
-  invalidateProgrammeSettingsCache,
-  invalidateStudentProfilesCache,
+  prependCachedAuditLog,
   signalLiveDashboardField,
+  upsertCachedProgrammeSettings,
+  upsertCachedStudentProfile,
 } from './firestoreCache.js';
 import {
   deliverNotificationsToActiveTeachers,
@@ -247,7 +247,7 @@ export async function handleSubmitRegistration(
     ? 'AWAITING_APPROVAL'
     : 'EMAIL_VERIFICATION_PENDING';
 
-  await db.runTransaction(async (tx) => {
+  const studentPayload = await db.runTransaction(async (tx) => {
     const settingsRef = db.collection('applicationSettings').doc('programme');
     const settingsSnap = await tx.get(settingsRef);
     if (settingsSnap.exists && settingsSnap.data()?.maintenanceMode === true) {
@@ -313,6 +313,10 @@ export async function handleSubmitRegistration(
         : {}),
     };
 
+    const createdAtValue = existingStudent.exists
+      ? existingStudent.data()?.createdAt || now
+      : now;
+
     tx.set(
       userRef,
       {
@@ -323,15 +327,13 @@ export async function handleSubmitRegistration(
         role: 'STUDENT',
         accountStatus: initialStatus,
         emailVerified: Boolean(decoded.email_verified),
-        createdAt: existingStudent.exists
-          ? existingStudent.data()?.createdAt || now
-          : now,
+        createdAt: createdAtValue,
         updatedAt: now,
       },
       { merge: true }
     );
 
-    tx.set(studentRef, {
+    const nextStudentProfile: Record<string, unknown> = {
       uid,
       firstName,
       middleName,
@@ -342,11 +344,11 @@ export async function handleSubmitRegistration(
       normalizedEmail: tokenEmail,
       academic: academicPayload,
       accountStatus: initialStatus,
-      createdAt: existingStudent.exists
-        ? existingStudent.data()?.createdAt || now
-        : now,
+      createdAt: createdAtValue,
       updatedAt: now,
-    });
+    };
+
+    tx.set(studentRef, nextStudentProfile);
 
     tx.set(applicationRef, {
       id: uid,
@@ -363,22 +365,28 @@ export async function handleSubmitRegistration(
       submittedAt: now,
       updatedAt: now,
     });
+
+    return nextStudentProfile;
   });
 
   const auditRef = globalDb.collection('auditLogs').doc();
-  await auditRef
-    .set({
-      id: auditRef.id,
-      action: 'STUDENT_APPLICATION_SUBMITTED',
-      actorUid: uid,
-      actorEmail: tokenEmail,
-      targetStudentUid: uid,
-      newStatus: initialStatus,
-      timestamp: now,
-    })
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
+    action: 'STUDENT_APPLICATION_SUBMITTED',
+    actorUid: uid,
+    actorEmail: tokenEmail,
+    targetStudentUid: uid,
+    newStatus: initialStatus,
+    timestamp: now,
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
+  upsertCachedStudentProfile(uid, studentPayload, false);
+  void globalDb
+    .collection('reports')
+    .doc('institution_summary_v1')
+    .delete()
     .catch(() => undefined);
-  invalidateAuditLogsCache();
-  invalidateStudentProfilesCache(uid);
   signalLiveDashboardField(rtdb, { studentsUpdatedAt: Date.now() });
 
   await deliverNotificationsToActiveTeachers({
@@ -592,18 +600,16 @@ export async function handleTeacherDecision(
     const statusReasonValue =
       action === 'APPROVE' || action === 'RESTORE' ? '' : reason;
 
-    tx.set(
-      studentRef,
-      {
-        accountStatus: nextStatus,
-        ...(assignedStudentId ? { studentId: assignedStudentId } : {}),
-        statusReason: statusReasonValue,
-        reviewedByUid: teacher.uid,
-        reviewedAt: now,
-        updatedAt: now,
-      },
-      { merge: true }
-    );
+    const studentPatch: Record<string, unknown> = {
+      accountStatus: nextStatus,
+      ...(assignedStudentId ? { studentId: assignedStudentId } : {}),
+      statusReason: statusReasonValue,
+      reviewedByUid: teacher.uid,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+
+    tx.set(studentRef, studentPatch, { merge: true });
 
     tx.set(
       userRef,
@@ -635,26 +641,31 @@ export async function handleTeacherDecision(
       accountStatus: nextStatus,
       studentId: assignedStudentId,
       previousStatus: currentStatus,
+      studentPatch,
     };
   });
 
   const auditRef = globalDb.collection('auditLogs').doc();
-  await auditRef
-    .set({
-      id: auditRef.id,
-      action: `APPLICATION_${action}`,
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      targetStudentUid: studentUid,
-      previousStatus: result.previousStatus,
-      newStatus: result.accountStatus,
-      ...(result.studentId ? { studentId: result.studentId } : {}),
-      ...(reason ? { reason } : {}),
-      timestamp: now,
-    })
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
+    action: `APPLICATION_${action}`,
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    targetStudentUid: studentUid,
+    previousStatus: result.previousStatus,
+    newStatus: result.accountStatus,
+    ...(result.studentId ? { studentId: result.studentId } : {}),
+    ...(reason ? { reason } : {}),
+    timestamp: now,
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
+  upsertCachedStudentProfile(studentUid, result.studentPatch, true);
+  void globalDb
+    .collection('reports')
+    .doc('institution_summary_v1')
+    .delete()
     .catch(() => undefined);
-  invalidateAuditLogsCache();
-  invalidateStudentProfilesCache(studentUid);
   signalLiveDashboardField(rtdb, { studentsUpdatedAt: Date.now() });
 
   const statusMessageMap: Record<
@@ -735,6 +746,14 @@ export async function handleUpdateRegistrationSetting(
   const { db } = primary;
   const now = new Date().toISOString();
 
+  const settingsPatch: Record<string, unknown> = {
+    id: 'programme',
+    programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+    registrationOpen: Boolean(registrationOpen),
+    updatedAt: now,
+    updatedByUid: teacher.uid,
+  };
+
   const previousState = await db.runTransaction(async (tx) => {
     const settingsRef = db.collection('applicationSettings').doc('programme');
     const currentSnap = await tx.get(settingsRef);
@@ -742,35 +761,24 @@ export async function handleUpdateRegistrationSetting(
       ? currentSnap.data()?.registrationOpen !== false
       : true;
 
-    tx.set(
-      settingsRef,
-      {
-        id: 'programme',
-        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
-        registrationOpen: Boolean(registrationOpen),
-        updatedAt: now,
-        updatedByUid: teacher.uid,
-      },
-      { merge: true }
-    );
+    tx.set(settingsRef, settingsPatch, { merge: true });
 
     return prev;
   });
 
   const auditRef = globalDb.collection('auditLogs').doc();
-  await auditRef
-    .set({
-      id: auditRef.id,
-      action: registrationOpen ? 'REGISTRATION_OPENED' : 'REGISTRATION_CLOSED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      previousState,
-      newState: Boolean(registrationOpen),
-      timestamp: now,
-    })
-    .catch(() => undefined);
-  invalidateAuditLogsCache();
-  invalidateProgrammeSettingsCache();
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
+    action: registrationOpen ? 'REGISTRATION_OPENED' : 'REGISTRATION_CLOSED',
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    previousState,
+    newState: Boolean(registrationOpen),
+    timestamp: now,
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
+  upsertCachedProgrammeSettings(settingsPatch, true);
   signalLiveDashboardField(primary.rtdb, { settingsUpdatedAt: Date.now() });
 
   return {
@@ -801,6 +809,17 @@ export async function handleUpdateMaintenanceSetting(
   const now = new Date().toISOString();
   const nextValue = Boolean(maintenanceMode);
 
+  const settingsPatch: Record<string, unknown> = {
+    id: 'programme',
+    programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
+    maintenanceMode: nextValue,
+    maintenanceUpdatedAt: now,
+    maintenanceUpdatedByUid: teacher.uid,
+    maintenanceUpdatedByEmail: teacher.email,
+    updatedAt: now,
+    updatedByUid: teacher.uid,
+  };
+
   const previousState = await db.runTransaction(async (tx) => {
     const settingsRef = db.collection('applicationSettings').doc('programme');
     const currentSnap = await tx.get(settingsRef);
@@ -808,38 +827,24 @@ export async function handleUpdateMaintenanceSetting(
       ? currentSnap.data()?.maintenanceMode === true
       : false;
 
-    tx.set(
-      settingsRef,
-      {
-        id: 'programme',
-        programmeName: 'WEBDEV — Web Development Skill Acquisition Programme',
-        maintenanceMode: nextValue,
-        maintenanceUpdatedAt: now,
-        maintenanceUpdatedByUid: teacher.uid,
-        maintenanceUpdatedByEmail: teacher.email,
-        updatedAt: now,
-        updatedByUid: teacher.uid,
-      },
-      { merge: true }
-    );
+    tx.set(settingsRef, settingsPatch, { merge: true });
 
     return prev;
   });
 
   const auditRef = globalDb.collection('auditLogs').doc();
-  await auditRef
-    .set({
-      id: auditRef.id,
-      action: nextValue ? 'MAINTENANCE_MODE_ENABLED' : 'MAINTENANCE_MODE_DISABLED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      previousState,
-      newState: nextValue,
-      timestamp: now,
-    })
-    .catch(() => undefined);
-  invalidateAuditLogsCache();
-  invalidateProgrammeSettingsCache();
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
+    action: nextValue ? 'MAINTENANCE_MODE_ENABLED' : 'MAINTENANCE_MODE_DISABLED',
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    previousState,
+    newState: nextValue,
+    timestamp: now,
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
+  upsertCachedProgrammeSettings(settingsPatch, true);
   signalLiveDashboardField(primary.rtdb, { settingsUpdatedAt: Date.now() });
 
   return {

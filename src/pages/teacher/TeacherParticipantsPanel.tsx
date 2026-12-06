@@ -77,12 +77,14 @@ interface TeacherParticipantsPanelProps {
   profiles?: StudentProfile[];
   auditLogs?: AuditLogRecord[];
   loading?: boolean;
+  onRefresh?: () => Promise<void> | void;
 }
 
 export function TeacherParticipantsPanel({
   profiles: sharedProfiles,
   auditLogs: sharedAuditLogs,
   loading: sharedLoading,
+  onRefresh,
 }: TeacherParticipantsPanelProps = {}) {
   const { showToast } = useToast();
   const isControlled = sharedProfiles !== undefined;
@@ -91,6 +93,7 @@ export function TeacherParticipantsPanel({
   const [localProfiles, setLocalProfiles] = useState<StudentProfile[]>([]);
   const [localAuditLogs, setLocalAuditLogs] = useState<AuditLogRecord[]>([]);
   const [localLoading, setLocalLoading] = useState(!isControlled);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const profiles = sharedProfiles ?? localProfiles;
@@ -123,13 +126,13 @@ export function TeacherParticipantsPanel({
     );
   }, [profiles, selectedStudent]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (forceRefresh = false) => {
     setLocalLoading(true);
     setLoadError(null);
     try {
       const [fetchedProfiles, fetchedLogs] = await Promise.all([
-        fetchAllStudentProfiles(),
-        fetchRecentAuditLogs(),
+        fetchAllStudentProfiles(forceRefresh),
+        fetchRecentAuditLogs(forceRefresh),
       ]);
       setLocalProfiles(fetchedProfiles);
       setLocalAuditLogs(fetchedLogs);
@@ -144,6 +147,22 @@ export function TeacherParticipantsPanel({
       setLocalLoading(false);
     }
   }, []);
+
+  const handleManualRefresh = useCallback(async () => {
+    setManualRefreshing(true);
+    setLoadError(null);
+    try {
+      if (isControlled && onRefresh) {
+        await onRefresh();
+      } else {
+        await loadData(true);
+      }
+    } catch (error) {
+      setLoadError(getReadableAuthError(error));
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [isControlled, onRefresh, loadData]);
 
   useEffect(() => {
     if (isControlled) return undefined;
@@ -479,13 +498,15 @@ export function TeacherParticipantsPanel({
         <Button
           variant="outline"
           size="sm"
-          onClick={() => void loadData()}
-          loading={loading}
+          onClick={() => void handleManualRefresh()}
+          loading={loading || manualRefreshing}
         >
-          {!loading ? (
+          {!(loading || manualRefreshing) ? (
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
           ) : null}
-          <span>{loading ? 'Refreshing...' : 'Refresh Records'}</span>
+          <span>
+            {loading || manualRefreshing ? 'Refreshing...' : 'Refresh Records'}
+          </span>
         </Button>
       </div>
 

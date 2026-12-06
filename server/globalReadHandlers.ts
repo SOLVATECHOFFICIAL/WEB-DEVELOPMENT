@@ -15,8 +15,8 @@ import {
   getCachedStudentProfileByUid,
   getStaleStudentProfileByUid,
   getStaleTeacherProfileByUid,
-  invalidateStudentProfilesCache,
   signalLiveDashboardField,
+  upsertCachedStudentProfile,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import {
@@ -234,6 +234,79 @@ export async function handleGetTeacherAuditLogs(
   };
 }
 
+async function promoteVerifiedStudentIfPending(
+  primary: NonNullable<ReturnType<typeof getGlobalStorageServices>>['primary'],
+  uid: string,
+  studentData: Record<string, unknown>,
+  options: { signalDashboard?: boolean } = {}
+): Promise<Record<string, unknown>> {
+  if (studentData.accountStatus !== 'EMAIL_VERIFICATION_PENDING') {
+    return studentData;
+  }
+
+  const now = new Date().toISOString();
+  try {
+    await primary.db.runTransaction(async (tx) => {
+      const studentRef = primary.db.collection('studentProfiles').doc(uid);
+      const userRef = primary.db.collection('users').doc(uid);
+      const appRef = primary.db.collection('applications').doc(uid);
+      const [studentSnap, userSnap, appSnap] = await Promise.all([
+        tx.get(studentRef),
+        tx.get(userRef),
+        tx.get(appRef),
+      ]);
+      if (
+        studentSnap.exists &&
+        studentSnap.data()?.accountStatus === 'EMAIL_VERIFICATION_PENDING'
+      ) {
+        tx.set(
+          studentRef,
+          { accountStatus: 'AWAITING_APPROVAL', updatedAt: now },
+          { merge: true }
+        );
+      }
+      if (userSnap.exists) {
+        tx.set(
+          userRef,
+          {
+            emailVerified: true,
+            ...(userSnap.data()?.accountStatus === 'EMAIL_VERIFICATION_PENDING'
+              ? { accountStatus: 'AWAITING_APPROVAL' }
+              : {}),
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+      if (
+        appSnap.exists &&
+        appSnap.data()?.status === 'EMAIL_VERIFICATION_PENDING'
+      ) {
+        tx.set(
+          appRef,
+          { status: 'AWAITING_APPROVAL', updatedAt: now },
+          { merge: true }
+        );
+      }
+    });
+
+    const updatedProfile: Record<string, unknown> = {
+      ...studentData,
+      accountStatus: 'AWAITING_APPROVAL',
+      updatedAt: now,
+    };
+    upsertCachedStudentProfile(uid, updatedProfile, false);
+    if (options.signalDashboard !== false) {
+      signalLiveDashboardField(primary.rtdb, {
+        studentsUpdatedAt: Date.now(),
+      });
+    }
+    return updatedProfile;
+  } catch {
+    return studentData;
+  }
+}
+
 export async function handleGetAuthSession(idToken: string): Promise<{
   role: 'TEACHER_ADMIN' | 'STUDENT' | 'NONE';
   canManageTeachers: boolean;
@@ -270,75 +343,21 @@ export async function handleGetAuthSession(idToken: string): Promise<{
 
   const student = await getCachedStudentProfileByUid(primary.db, decoded.uid);
   if (student.exists && student.data) {
-    let rawStatus =
-      typeof student.data.accountStatus === 'string'
-        ? student.data.accountStatus
-        : 'AWAITING_APPROVAL';
     let profileData = student.data;
-
-    if (rawStatus === 'EMAIL_VERIFICATION_PENDING' && decoded.emailVerified) {
-      const now = new Date().toISOString();
-      try {
-        await primary.db.runTransaction(async (tx) => {
-          const studentRef = primary.db
-            .collection('studentProfiles')
-            .doc(decoded.uid);
-          const userRef = primary.db.collection('users').doc(decoded.uid);
-          const appRef = primary.db.collection('applications').doc(decoded.uid);
-          const [studentSnap, userSnap, appSnap] = await Promise.all([
-            tx.get(studentRef),
-            tx.get(userRef),
-            tx.get(appRef),
-          ]);
-          if (
-            studentSnap.exists &&
-            studentSnap.data()?.accountStatus === 'EMAIL_VERIFICATION_PENDING'
-          ) {
-            tx.set(
-              studentRef,
-              { accountStatus: 'AWAITING_APPROVAL', updatedAt: now },
-              { merge: true }
-            );
-          }
-          if (userSnap.exists) {
-            tx.set(
-              userRef,
-              {
-                emailVerified: true,
-                ...(userSnap.data()?.accountStatus ===
-                'EMAIL_VERIFICATION_PENDING'
-                  ? { accountStatus: 'AWAITING_APPROVAL' }
-                  : {}),
-                updatedAt: now,
-              },
-              { merge: true }
-            );
-          }
-          if (
-            appSnap.exists &&
-            appSnap.data()?.status === 'EMAIL_VERIFICATION_PENDING'
-          ) {
-            tx.set(
-              appRef,
-              { status: 'AWAITING_APPROVAL', updatedAt: now },
-              { merge: true }
-            );
-          }
-        });
-        invalidateStudentProfilesCache(decoded.uid);
-        signalLiveDashboardField(primary.rtdb, {
-          studentsUpdatedAt: Date.now(),
-        });
-        rawStatus = 'AWAITING_APPROVAL';
-        profileData = {
-          ...student.data,
-          accountStatus: 'AWAITING_APPROVAL',
-          updatedAt: now,
-        };
-      } catch {
-        // Keep read response intact if promotion transaction fails transiently
-      }
+    if (
+      profileData.accountStatus === 'EMAIL_VERIFICATION_PENDING' &&
+      decoded.emailVerified
+    ) {
+      profileData = await promoteVerifiedStudentIfPending(
+        primary,
+        decoded.uid,
+        profileData
+      );
     }
+    const rawStatus =
+      typeof profileData.accountStatus === 'string'
+        ? profileData.accountStatus
+        : 'AWAITING_APPROVAL';
 
     return {
       role: 'STUDENT',
@@ -411,9 +430,21 @@ export async function handleGetStudentProfile(
     return { profile: null };
   }
 
+  let profileData = student.data;
+  if (
+    profileData.accountStatus === 'EMAIL_VERIFICATION_PENDING' &&
+    decoded.emailVerified
+  ) {
+    profileData = await promoteVerifiedStudentIfPending(
+      primary,
+      decoded.uid,
+      profileData
+    );
+  }
+
   return {
     profile: {
-      ...student.data,
+      ...profileData,
       uid: decoded.uid,
     },
   };
@@ -464,13 +495,57 @@ export async function handleGetTeacherStudents(
   const { primary } = requireGlobalServices();
   const docs = await getCachedAllStudentProfiles(primary.db, forceRefresh);
 
-  const students = docs
+  const visibleDocs = docs
     .filter((docItem) => docItem.id !== teacher.uid)
-    .slice(0, 400)
-    .map((docItem) => ({
-      ...docItem.data,
-      uid: docItem.id,
-    }));
+    .slice(0, 400);
+
+  const pendingDocs = visibleDocs.filter(
+    (docItem) => docItem.data?.accountStatus === 'EMAIL_VERIFICATION_PENDING'
+  );
+
+  const promotedByUid = new Map<string, Record<string, unknown>>();
+  if (pendingDocs.length > 0) {
+    try {
+      for (let i = 0; i < pendingDocs.length; i += 100) {
+        const chunk = pendingDocs.slice(i, i + 100);
+        const usersRes = await primary.auth.getUsers(
+          chunk.map((docItem) => ({ uid: docItem.id }))
+        );
+        const verifiedUids = new Set(
+          usersRes.users
+            .filter((userRecord) => userRecord.emailVerified)
+            .map((userRecord) => userRecord.uid)
+        );
+        if (verifiedUids.size > 0) {
+          await Promise.all(
+            chunk
+              .filter((docItem) => verifiedUids.has(docItem.id))
+              .map(async (docItem) => {
+                const updated = await promoteVerifiedStudentIfPending(
+                  primary,
+                  docItem.id,
+                  docItem.data,
+                  { signalDashboard: false }
+                );
+                promotedByUid.set(docItem.id, updated);
+              })
+          );
+        }
+      }
+      if (promotedByUid.size > 0) {
+        signalLiveDashboardField(primary.rtdb, {
+          studentsUpdatedAt: Date.now(),
+        });
+      }
+    } catch {
+      // Non-fatal if Firebase Auth batch lookup transiently fails
+    }
+  }
+
+  const students = visibleDocs.map((docItem) => ({
+    ...(promotedByUid.get(docItem.id) ?? docItem.data),
+    uid: docItem.id,
+  }));
 
   return { students };
 }

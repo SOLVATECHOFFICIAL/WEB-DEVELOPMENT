@@ -19,22 +19,22 @@ export interface CachedFcmTokenDoc {
   token: string;
 }
 
-const CLASSES_TTL_MS = 5 * 60_000;
-const ANNOUNCEMENTS_TTL_MS = 5 * 60_000;
-const AUDIT_LOGS_TTL_MS = 2 * 60_000;
-const USER_NOTIFICATIONS_TTL_MS = 3 * 60_000;
-const FCM_TOKENS_TTL_MS = 10 * 60_000;
-const STUDENTS_TTL_MS = 15 * 60_000;
-const STUDENT_UID_TTL_MS = 5 * 60_000;
-const TEACHERS_TTL_MS = 15 * 60_000;
-const AUTHORIZED_TEACHERS_TTL_MS = 15 * 60_000;
-const SETTINGS_TTL_MS = 10 * 60_000;
+const CLASSES_TTL_MS = 30_000;
+const ANNOUNCEMENTS_TTL_MS = 30_000;
+const AUDIT_LOGS_TTL_MS = 20_000;
+const USER_NOTIFICATIONS_TTL_MS = 15_000;
+const FCM_TOKENS_TTL_MS = 5 * 60_000;
+const STUDENTS_TTL_MS = 10 * 60_000;
+const STUDENT_UID_TTL_MS = 3 * 60_000;
+const TEACHERS_TTL_MS = 10 * 60_000;
+const AUTHORIZED_TEACHERS_TTL_MS = 10 * 60_000;
+const SETTINGS_TTL_MS = 5 * 60_000;
 const ATTENDANCE_TTL_MS = 10 * 60_000;
 const STUDENT_ATTENDANCE_TTL_MS = 5 * 60_000;
-const ATTENDANCE_CODES_TTL_MS = 10 * 60_000;
-const PREFS_TTL_MS = 10 * 60_000;
-const RTDB_MIRROR_MAX_AGE_MS = 15 * 60_000;
-const FORCE_REFRESH_MIN_AGE_MS = 3_000;
+const ATTENDANCE_CODES_TTL_MS = 5 * 60_000;
+const PREFS_TTL_MS = 3 * 60_000;
+const RTDB_MIRROR_MAX_AGE_MS = 60_000;
+const FORCE_REFRESH_MIN_AGE_MS = 0;
 
 let classesCache: { items: Array<CachedDoc>; fetchedAt: number } | null = null;
 let classesInFlight: Promise<Array<CachedDoc>> | null = null;
@@ -196,17 +196,67 @@ export function getStaleTeacherProfileByUid(
   return allTeachersCache.items.find((item) => item.id === uid) ?? null;
 }
 
-export function invalidateClassesCache(): void {
+function sortStudentProfileDocs(items: Array<CachedDoc>): Array<CachedDoc> {
+  return [...items].sort((a, b) => {
+    const keyA =
+      (typeof a.data.createdAt === 'string' && a.data.createdAt) ||
+      (typeof a.data.updatedAt === 'string' && a.data.updatedAt) ||
+      '';
+    const keyB =
+      (typeof b.data.createdAt === 'string' && b.data.createdAt) ||
+      (typeof b.data.updatedAt === 'string' && b.data.updatedAt) ||
+      '';
+    return keyB.localeCompare(keyA);
+  });
+}
+
+function sortAttendanceDocs(items: Array<CachedDoc>): Array<CachedDoc> {
+  return [...items].sort((a, b) => {
+    const keyA =
+      (typeof a.data.correctedAt === 'string' && a.data.correctedAt) ||
+      (typeof a.data.markedAt === 'string' && a.data.markedAt) ||
+      (typeof a.data.createdAt === 'string' && a.data.createdAt) ||
+      '';
+    const keyB =
+      (typeof b.data.correctedAt === 'string' && b.data.correctedAt) ||
+      (typeof b.data.markedAt === 'string' && b.data.markedAt) ||
+      (typeof b.data.createdAt === 'string' && b.data.createdAt) ||
+      '';
+    return keyB.localeCompare(keyA);
+  });
+}
+
+export function invalidateClassesCache(
+  supporterRtdb?: Database | null
+): void {
   classesCache = null;
+  if (supporterRtdb) {
+    clearGlobalRtdbMirror(supporterRtdb, 'classes');
+  }
   invalidateServerReportCache();
 }
 
-export function invalidateAnnouncementsCache(): void {
+export function invalidateAnnouncementsCache(
+  supporterRtdb?: Database | null
+): void {
   announcementsCache = null;
+  if (supporterRtdb) {
+    clearGlobalRtdbMirror(supporterRtdb, 'announcements');
+  }
 }
 
 export function invalidateAuditLogsCache(): void {
   auditLogsCache = null;
+}
+
+export function prependCachedAuditLog(
+  id: string,
+  data: Record<string, unknown>
+): void {
+  if (!auditLogsCache) return;
+  const filtered = auditLogsCache.items.filter((item) => item.id !== id);
+  const next = [{ id, data }, ...filtered].slice(0, 80);
+  auditLogsCache = { items: next, fetchedAt: Date.now() };
 }
 
 export function invalidateStudentProfilesCache(uid?: string): void {
@@ -216,6 +266,58 @@ export function invalidateStudentProfilesCache(uid?: string): void {
   } else {
     studentProfileByUidCache.clear();
   }
+  invalidateServerReportCache();
+}
+
+export function upsertCachedStudentProfile(
+  uid: string,
+  data: Record<string, unknown>,
+  merge = true
+): void {
+  const now = Date.now();
+  const prevPerUid = studentProfileByUidCache.get(uid)?.data;
+  const prevInList = allStudentsCache?.items.find((item) => item.id === uid)?.data;
+  const baseData = prevPerUid ?? prevInList;
+  const nextData = merge && baseData ? { ...baseData, ...data } : { ...data };
+
+  studentProfileByUidCache.set(uid, {
+    exists: true,
+    data: nextData,
+    fetchedAt: now,
+  });
+
+  if (allStudentsCache) {
+    const idx = allStudentsCache.items.findIndex((item) => item.id === uid);
+    const nextItems = [...allStudentsCache.items];
+    if (idx >= 0) {
+      nextItems[idx] = { id: uid, data: nextData };
+    } else {
+      nextItems.unshift({ id: uid, data: nextData });
+    }
+    allStudentsCache = {
+      items: sortStudentProfileDocs(nextItems),
+      fetchedAt: now,
+    };
+  }
+
+  invalidateServerReportCache();
+}
+
+export function removeCachedStudentProfile(uid: string): void {
+  const now = Date.now();
+  studentProfileByUidCache.set(uid, {
+    exists: false,
+    data: undefined,
+    fetchedAt: now,
+  });
+
+  if (allStudentsCache) {
+    allStudentsCache = {
+      items: allStudentsCache.items.filter((item) => item.id !== uid),
+      fetchedAt: now,
+    };
+  }
+
   invalidateServerReportCache();
 }
 
@@ -236,6 +338,18 @@ export function invalidateProgrammeSettingsCache(): void {
   programmeSettingsCache = null;
 }
 
+export function upsertCachedProgrammeSettings(
+  data: Record<string, unknown>,
+  merge = true
+): void {
+  const baseData = programmeSettingsCache?.data;
+  programmeSettingsCache = {
+    exists: true,
+    data: merge && baseData ? { ...baseData, ...data } : { ...data },
+    fetchedAt: Date.now(),
+  };
+}
+
 export function invalidateAttendanceCache(uid?: string): void {
   allAttendanceCache = null;
   if (uid) {
@@ -246,8 +360,159 @@ export function invalidateAttendanceCache(uid?: string): void {
   invalidateServerReportCache();
 }
 
+export function upsertCachedAttendanceRecord(
+  recordId: string,
+  data: Record<string, unknown>,
+  merge = false
+): void {
+  const now = Date.now();
+  const existingGlobal = allAttendanceCache?.items.find(
+    (item) => item.id === recordId
+  )?.data;
+  const studentUid =
+    typeof data.studentUid === 'string'
+      ? data.studentUid
+      : typeof existingGlobal?.studentUid === 'string'
+        ? existingGlobal.studentUid
+        : '';
+
+  const existingPerStudent = studentUid
+    ? studentAttendanceCache
+        .get(studentUid)
+        ?.items.find((item) => item.id === recordId)?.data
+    : undefined;
+  const baseData = existingGlobal ?? existingPerStudent;
+  const nextData = merge && baseData ? { ...baseData, ...data } : { ...data };
+
+  if (allAttendanceCache) {
+    const idx = allAttendanceCache.items.findIndex(
+      (item) => item.id === recordId
+    );
+    const nextItems = [...allAttendanceCache.items];
+    if (idx >= 0) {
+      nextItems[idx] = { id: recordId, data: nextData };
+    } else {
+      nextItems.unshift({ id: recordId, data: nextData });
+    }
+    allAttendanceCache = {
+      items: sortAttendanceDocs(nextItems).slice(0, 1500),
+      fetchedAt: now,
+    };
+  }
+
+  if (studentUid && studentAttendanceCache.has(studentUid)) {
+    const entry = studentAttendanceCache.get(studentUid)!;
+    const idx = entry.items.findIndex((item) => item.id === recordId);
+    const nextItems = [...entry.items];
+    if (idx >= 0) {
+      nextItems[idx] = { id: recordId, data: nextData };
+    } else {
+      nextItems.unshift({ id: recordId, data: nextData });
+    }
+    studentAttendanceCache.set(studentUid, {
+      items: sortAttendanceDocs(nextItems).slice(0, 300),
+      fetchedAt: now,
+    });
+  }
+
+  invalidateServerReportCache();
+}
+
+export function upsertCachedAttendanceBatch(
+  records: Array<{ id: string; data: Record<string, unknown> }>
+): void {
+  if (records.length === 0) return;
+  const now = Date.now();
+
+  if (allAttendanceCache) {
+    const byId = new Map<string, CachedDoc>();
+    for (const item of allAttendanceCache.items) {
+      byId.set(item.id, item);
+    }
+    for (const rec of records) {
+      byId.set(rec.id, { id: rec.id, data: rec.data });
+    }
+    allAttendanceCache = {
+      items: sortAttendanceDocs(Array.from(byId.values())).slice(0, 1500),
+      fetchedAt: now,
+    };
+  }
+
+  for (const rec of records) {
+    const studentUid =
+      typeof rec.data.studentUid === 'string' ? rec.data.studentUid : '';
+    if (!studentUid || !studentAttendanceCache.has(studentUid)) continue;
+    const entry = studentAttendanceCache.get(studentUid)!;
+    const nextItems = entry.items.filter((item) => item.id !== rec.id);
+    nextItems.unshift({ id: rec.id, data: rec.data });
+    studentAttendanceCache.set(studentUid, {
+      items: sortAttendanceDocs(nextItems).slice(0, 300),
+      fetchedAt: now,
+    });
+  }
+
+  invalidateServerReportCache();
+}
+
+export function removeCachedAttendanceByClassId(classId: string): void {
+  const now = Date.now();
+  if (allAttendanceCache) {
+    allAttendanceCache = {
+      items: allAttendanceCache.items.filter(
+        (item) => item.data?.classId !== classId
+      ),
+      fetchedAt: now,
+    };
+  }
+  for (const [uid, entry] of studentAttendanceCache.entries()) {
+    studentAttendanceCache.set(uid, {
+      items: entry.items.filter((item) => item.data?.classId !== classId),
+      fetchedAt: now,
+    });
+  }
+  invalidateServerReportCache();
+}
+
 export function invalidateAttendanceCodesCache(): void {
   attendanceCodesCache = null;
+}
+
+export function upsertCachedAttendanceCode(
+  codeId: string,
+  data: Record<string, unknown>,
+  merge = false
+): void {
+  if (!attendanceCodesCache) return;
+  const now = Date.now();
+  const idx = attendanceCodesCache.items.findIndex((item) => item.id === codeId);
+  const nextItems = [...attendanceCodesCache.items];
+  const existingData = idx >= 0 ? nextItems[idx].data : undefined;
+  const nextData = merge && existingData ? { ...existingData, ...data } : { ...data };
+  if (idx >= 0) {
+    nextItems[idx] = { id: codeId, data: nextData };
+  } else {
+    nextItems.unshift({ id: codeId, data: nextData });
+  }
+  attendanceCodesCache = {
+    items: nextItems.slice(0, 120),
+    fetchedAt: now,
+  };
+}
+
+export function markCachedAttendanceCodesRevokedByClassId(
+  classId: string,
+  patch: Record<string, unknown>
+): void {
+  if (!attendanceCodesCache) return;
+  const now = Date.now();
+  attendanceCodesCache = {
+    items: attendanceCodesCache.items.map((item) =>
+      item.data?.classId === classId
+        ? { id: item.id, data: { ...item.data, ...patch } }
+        : item
+    ),
+    fetchedAt: now,
+  };
 }
 
 export function invalidateUserPrefsCache(uid?: string): void {
@@ -264,6 +529,23 @@ export function invalidateUserNotificationsCache(uid?: string): void {
   } else {
     userNotificationsCache.clear();
   }
+}
+
+export function prependCachedUserNotification(
+  uid: string,
+  id: string,
+  data: Record<string, unknown>
+): void {
+  const existing = userNotificationsCache.get(uid);
+  if (!existing) return;
+  const nextItems = [
+    { id, data },
+    ...existing.items.filter((item) => item.id !== id),
+  ].slice(0, 120);
+  userNotificationsCache.set(uid, {
+    items: nextItems,
+    fetchedAt: Date.now(),
+  });
 }
 
 export function invalidateFcmTokensCache(uid?: string): void {

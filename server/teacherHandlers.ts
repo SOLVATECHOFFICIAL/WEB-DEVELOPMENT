@@ -10,10 +10,10 @@ import {
   getCachedProgrammeSettings,
   getCachedStudentProfileByUid,
   invalidateActiveTeachersCache,
-  invalidateAuditLogsCache,
   invalidateAuthorizedTeachersCache,
-  invalidateProgrammeSettingsCache,
+  prependCachedAuditLog,
   signalLiveDashboardField,
+  upsertCachedProgrammeSettings,
 } from './firestoreCache.js';
 import { HttpRouteError } from './registrationHandlers.js';
 import {
@@ -521,21 +521,30 @@ export async function handleProvisionTeacher(
 
   if (!txResult.alreadyProvisioned) {
     const auditRef = getAuditDb().collection('auditLogs').doc();
-    await auditRef
-      .set({
-        id: auditRef.id,
-        action: 'TEACHER_ACCOUNT_PROVISIONED',
-        actorUid: user.uid,
-        actorEmail: user.email,
-        newStatus: 'TEACHER_ADMIN',
-        reason: `Provisioned Teacher Admin seat ${txResult.teacherCount} of ${MAX_TEACHER_ACCOUNTS}`,
-        timestamp: now,
-      })
-      .catch(() => undefined);
-    invalidateAuditLogsCache();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
+      action: 'TEACHER_ACCOUNT_PROVISIONED',
+      actorUid: user.uid,
+      actorEmail: user.email,
+      newStatus: 'TEACHER_ADMIN',
+      reason: `Provisioned Teacher Admin seat ${txResult.teacherCount} of ${MAX_TEACHER_ACCOUNTS}`,
+      timestamp: now,
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
+    prependCachedAuditLog(auditRef.id, auditEntry);
     invalidateActiveTeachersCache();
     invalidateAuthorizedTeachersCache();
-    invalidateProgrammeSettingsCache();
+    upsertCachedProgrammeSettings(
+      {
+        ...(txResult.teacherCount >= MAX_TEACHER_ACCOUNTS
+          ? { teacherSignupEnabled: false }
+          : {}),
+        teacherSeatsFull: txResult.teacherCount >= MAX_TEACHER_ACCOUNTS,
+        updatedAt: now,
+        updatedByUid: user.uid,
+      },
+      true
+    );
     signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
   }
 
@@ -643,22 +652,29 @@ export async function handleUpdateTeacherSignupSetting(
   });
 
   const auditRef = getAuditDb().collection('auditLogs').doc();
-  await auditRef
-    .set({
-      id: auditRef.id,
-      action: result.response.teacherSignupEnabled
-        ? 'TEACHER_SIGNUP_ENABLED'
-        : 'TEACHER_SIGNUP_DISABLED',
-      actorUid: teacher.uid,
-      actorEmail: teacher.email,
-      previousState: result.previousState,
-      newState: result.response.teacherSignupEnabled,
-      timestamp: now,
-    })
-    .catch(() => undefined);
-  invalidateAuditLogsCache();
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
+    action: result.response.teacherSignupEnabled
+      ? 'TEACHER_SIGNUP_ENABLED'
+      : 'TEACHER_SIGNUP_DISABLED',
+    actorUid: teacher.uid,
+    actorEmail: teacher.email,
+    previousState: result.previousState,
+    newState: result.response.teacherSignupEnabled,
+    timestamp: now,
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
   invalidateActiveTeachersCache();
-  invalidateProgrammeSettingsCache();
+  upsertCachedProgrammeSettings(
+    {
+      teacherSignupEnabled: result.response.teacherSignupEnabled,
+      teacherSeatsFull: result.response.seatsFull,
+      updatedAt: now,
+      updatedByUid: teacher.uid,
+    },
+    true
+  );
   signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
   return result.response;
 }
@@ -951,17 +967,16 @@ export async function handleMutateTeacherAdmin(
     });
 
     const auditRef = getAuditDb().collection('auditLogs').doc();
-    await auditRef
-      .set({
-        id: auditRef.id,
-        action: 'TEACHER_ADMIN_EMAIL_ADDED',
-        actorUid: caller.uid,
-        actorEmail: caller.email,
-        targetEmail: email,
-        timestamp: now,
-      })
-      .catch(() => undefined);
-    invalidateAuditLogsCache();
+    const auditEntry: Record<string, unknown> = {
+      id: auditRef.id,
+      action: 'TEACHER_ADMIN_EMAIL_ADDED',
+      actorUid: caller.uid,
+      actorEmail: caller.email,
+      targetEmail: email,
+      timestamp: now,
+    };
+    await auditRef.set(auditEntry).catch(() => undefined);
+    prependCachedAuditLog(auditRef.id, auditEntry);
     invalidateAuthorizedTeachersCache();
     signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
 
@@ -1094,20 +1109,18 @@ export async function handleMutateTeacherAdmin(
   });
 
   const auditRef = getAuditDb().collection('auditLogs').doc();
-  await auditRef
-    .set({
-      id: auditRef.id,
-      action: 'TEACHER_ADMIN_EMAIL_REMOVED',
-      actorUid: caller.uid,
-      actorEmail: caller.email,
-      targetEmail: email,
-      timestamp: now,
-    })
-    .catch(() => undefined);
-  invalidateAuditLogsCache();
+  const auditEntry: Record<string, unknown> = {
+    id: auditRef.id,
+    action: 'TEACHER_ADMIN_EMAIL_REMOVED',
+    actorUid: caller.uid,
+    actorEmail: caller.email,
+    targetEmail: email,
+    timestamp: now,
+  };
+  await auditRef.set(auditEntry).catch(() => undefined);
+  prependCachedAuditLog(auditRef.id, auditEntry);
   invalidateActiveTeachersCache();
   invalidateAuthorizedTeachersCache();
-  invalidateProgrammeSettingsCache();
   signalLiveDashboardField(rtdb, { settingsUpdatedAt: Date.now() });
 
   if (removedUid) {

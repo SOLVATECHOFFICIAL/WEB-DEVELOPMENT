@@ -30,9 +30,9 @@ import { AuthDomainError } from '../utils/firebaseErrors';
 import { emitAppRefreshEvent } from './apiSubscription';
 import { reportRuntimeIssue } from './diagnosticsService';
 
-const REGISTRATION_CACHE_TTL_MS = 60_000;
-const MAINTENANCE_CACHE_TTL_MS = 60_000;
-const STATUS_VISIBILITY_THROTTLE_MS = 180_000;
+const REGISTRATION_CACHE_TTL_MS = 15_000;
+const MAINTENANCE_CACHE_TTL_MS = 15_000;
+const STATUS_VISIBILITY_THROTTLE_MS = 15_000;
 
 let registrationFetchCache: {
   value: { registrationOpen: boolean; adminConfigured: boolean };
@@ -679,15 +679,21 @@ export async function fetchStudentProfile(
   return snap.data() as StudentProfile;
 }
 
-export async function fetchAllStudentProfiles(): Promise<StudentProfile[]> {
+export async function fetchAllStudentProfiles(
+  forceRefresh = false
+): Promise<StudentProfile[]> {
   if (auth?.currentUser) {
     try {
       const idToken = await auth.currentUser.getIdToken();
-      const response = await fetch('/api/teacher/students', {
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-        },
-      });
+      const response = await fetch(
+        forceRefresh ? '/api/teacher/students?refresh=1' : '/api/teacher/students',
+        {
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+          cache: 'no-store',
+        }
+      );
       const parsed = await parseApiResponse<{
         students?: StudentProfile[];
       }>(response);
@@ -717,7 +723,40 @@ export async function fetchAllStudentProfiles(): Promise<StudentProfile[]> {
   return items;
 }
 
-export async function fetchRecentAuditLogs(): Promise<AuditLogRecord[]> {
+export async function fetchRecentAuditLogs(
+  forceRefresh = false
+): Promise<AuditLogRecord[]> {
+  if (auth?.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const response = await fetch(
+        forceRefresh
+          ? '/api/teacher/audit-logs?refresh=1'
+          : '/api/teacher/audit-logs',
+        {
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+          },
+          cache: 'no-store',
+        }
+      );
+      const parsed = await parseApiResponse<{
+        logs?: AuditLogRecord[];
+      }>(response);
+      if (parsed.ok && Array.isArray(parsed.data?.logs)) {
+        const items = [...parsed.data.logs];
+        items.sort((a, b) => {
+          const tsA = Date.parse(a.timestamp || '') || 0;
+          const tsB = Date.parse(b.timestamp || '') || 0;
+          if (tsB !== tsA) return tsB - tsA;
+          return (b.timestamp || '').localeCompare(a.timestamp || '');
+        });
+        return items;
+      }
+    } catch {
+      // Fall through to bounded Firestore fallback below
+    }
+  }
   if (!db) return [];
   const q = query(
     collection(db, 'auditLogs'),

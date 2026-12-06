@@ -8,7 +8,7 @@ import {
   getCachedFcmTokensForUsers,
   getCachedNotificationPrefsMap,
   invalidateFcmTokensCache,
-  invalidateUserNotificationsCache,
+  prependCachedUserNotification,
   type StoredNotificationPrefs,
 } from './firestoreCache.js';
 
@@ -149,6 +149,11 @@ export async function deliverNotificationsToUsers(
   }
 
   let createdUids: string[] = [];
+  const createdRecords: Array<{
+    uid: string;
+    id: string;
+    data: Record<string, unknown>;
+  }> = [];
 
   if (!pushOnly) {
     // Write notification docs idempotently (no duplicate notifications on retries)
@@ -175,7 +180,7 @@ export async function deliverNotificationsToUsers(
           return;
         }
         const ref = refs[index];
-        batch.set(ref, {
+        const notifData: Record<string, unknown> = {
           id: ref.id,
           userId: uid,
           title: params.title,
@@ -191,9 +196,11 @@ export async function deliverNotificationsToUsers(
           essential,
           read: false,
           createdAt: now,
-        });
+        };
+        batch.set(ref, notifData);
         batchWrites += 1;
         createdUids.push(uid);
+        createdRecords.push({ uid, id: ref.id, data: notifData });
       });
 
       if (batchWrites > 0) {
@@ -205,8 +212,8 @@ export async function deliverNotificationsToUsers(
       return { notificationsCreated: 0, pushSent: 0 };
     }
 
-    for (const uid of createdUids) {
-      invalidateUserNotificationsCache(uid);
+    for (const rec of createdRecords) {
+      prependCachedUserNotification(rec.uid, rec.id, rec.data);
     }
 
     // Update unread counts in Primary RTDB for affected recipients
