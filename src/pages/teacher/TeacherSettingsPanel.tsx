@@ -58,7 +58,9 @@ export function TeacherSettingsPanel({
   const { canManageTeachers } = useAuth();
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
-  const { showLoader, progress } = useSmoothLoading(loading);
+  const { showLoader, progress } = useSmoothLoading(loading, {
+    maxWaitMs: 4_500,
+  });
   const [localRegistrationOpen, setLocalRegistrationOpen] = useState<
     boolean | null
   >(null);

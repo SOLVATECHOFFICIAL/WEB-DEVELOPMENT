@@ -9,7 +9,6 @@ export interface AuthContextValue {
   studentId?: string;
   statusReason?: string;
   loading: boolean;
-  loadingProgress: number;
   firebaseConfigured: boolean;
   authError: string | null;
   isTeacher: boolean;

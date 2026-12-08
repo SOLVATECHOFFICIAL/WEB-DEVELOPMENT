@@ -197,8 +197,7 @@ export function PublicLayout({ children }: PublicLayoutProps) {
       <main
         id="main-content"
         tabIndex={-1}
-        key={location.pathname}
-        className="animate-webdev-page flex-1 min-w-0 w-full focus:outline-none"
+        className="flex-1 min-w-0 w-full focus:outline-none"
       >
         {children}
       </main>

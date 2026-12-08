@@ -189,6 +189,23 @@ function RouteAndScrollPersistence() {
 
 function IdleRoutePrefetcher() {
   useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem('webdev_saved_device_account_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { role?: string };
+        if (parsed.role === 'TEACHER_ADMIN') {
+          void import('./pages/teacher/TeacherModulePage').catch(() => undefined);
+          return undefined;
+        }
+        if (parsed.role === 'STUDENT') {
+          void import('./pages/student/StudentModulePage').catch(() => undefined);
+          return undefined;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
     const timer = window.setTimeout(() => {
       void import('./pages/LoginPage').catch(() => undefined);
       void import('./pages/AboutPage').catch(() => undefined);
@@ -252,126 +269,22 @@ function AppContent() {
               <Route path="/teacher/login" element={<Navigate to="/login" replace />} />
               <Route path="/teacher/signup" element={<TeacherSignupPage />} />
 
-              {/* Student Portal Routes */}
+              {/* Student Portal Routes (persistent wrapper prevents tab remount blink) */}
               <Route
-                path="/student"
+                path="/student/*"
                 element={
                   <ProtectedRoute allowedRole="STUDENT">
-                    <StudentModulePage section="overview" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/student/classes"
-                element={
-                  <ProtectedRoute allowedRole="STUDENT">
-                    <StudentModulePage section="classes" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/student/attendance"
-                element={
-                  <ProtectedRoute allowedRole="STUDENT">
-                    <StudentModulePage section="attendance" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/student/announcements"
-                element={
-                  <ProtectedRoute allowedRole="STUDENT">
-                    <StudentModulePage section="announcements" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/student/notifications"
-                element={
-                  <ProtectedRoute allowedRole="STUDENT">
-                    <StudentModulePage section="notifications" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/student/profile"
-                element={
-                  <ProtectedRoute allowedRole="STUDENT">
-                    <StudentModulePage section="profile" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/student/settings"
-                element={
-                  <ProtectedRoute allowedRole="STUDENT">
-                    <StudentModulePage section="profile" />
+                    <StudentModulePage />
                   </ProtectedRoute>
                 }
               />
 
-              {/* Teacher Admin Portal Routes */}
+              {/* Teacher Admin Portal Routes (persistent wrapper prevents tab remount blink) */}
               <Route
-                path="/teacher"
+                path="/teacher/*"
                 element={
                   <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="overview" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/teacher/participants"
-                element={
-                  <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="participants" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/teacher/classes"
-                element={
-                  <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="classes" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/teacher/attendance"
-                element={
-                  <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="attendance" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/teacher/announcements"
-                element={
-                  <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="announcements" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/teacher/notifications"
-                element={
-                  <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="notifications" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/teacher/reports"
-                element={
-                  <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="reports" />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/teacher/settings"
-                element={
-                  <ProtectedRoute allowedRole="TEACHER_ADMIN">
-                    <TeacherModulePage section="settings" />
+                    <TeacherModulePage />
                   </ProtectedRoute>
                 }
               />

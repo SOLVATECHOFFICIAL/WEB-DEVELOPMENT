@@ -54,8 +54,8 @@ interface SharedChannel<TApi = unknown, TData = unknown> {
 
 const sharedChannels = new Map<string, SharedChannel<unknown, unknown>>();
 const DORMANCY_GRACE_MS = 4_000;
-const DEFAULT_REQUEST_TIMEOUT_MS = 12_000;
-const MAX_TRANSIENT_RETRIES = 2;
+const DEFAULT_REQUEST_TIMEOUT_MS = 7_500;
+const MAX_TRANSIENT_RETRIES = 1;
 
 function withRefreshQuery(endpoint: string, forceRefresh: boolean): string {
   if (!forceRefresh) return endpoint;
@@ -216,6 +216,14 @@ function createSharedSubscription<TApi, TData>(
           newChannel.retryTimer = null;
         }
 
+        const switchToFirestoreFallback = () => {
+          newChannel.rtdbUnsub?.();
+          newChannel.rtdbUnsub = null;
+          if (!newChannel.fallbackUnsub) {
+            newChannel.fallbackUnsub = options.createFirestoreFallback();
+          }
+        };
+
         const scheduleTransientRetry = (err: Error, elapsedMs: number) => {
           const canRetry =
             typeof window !== 'undefined' &&
@@ -223,8 +231,8 @@ function createSharedSubscription<TApi, TData>(
             !newChannel.hasData &&
             newChannel.retryAttempts < MAX_TRANSIENT_RETRIES;
 
-          if (canRetry && elapsedMs < 4_500) {
-            const delayMs = 1_400 * (newChannel.retryAttempts + 1);
+          if (canRetry && elapsedMs < 3_500) {
+            const delayMs = 900 * (newChannel.retryAttempts + 1);
             newChannel.retryAttempts += 1;
             newChannel.retryTimer = window.setTimeout(() => {
               newChannel.retryTimer = null;
@@ -235,18 +243,13 @@ function createSharedSubscription<TApi, TData>(
             return;
           }
 
-          for (const sub of newChannel.subscribers) {
-            sub.onError?.(err);
+          if (!newChannel.hasData) {
+            switchToFirestoreFallback();
+            return;
           }
 
-          if (canRetry) {
-            newChannel.retryAttempts += 1;
-            newChannel.retryTimer = window.setTimeout(() => {
-              newChannel.retryTimer = null;
-              if (newChannel.subscribers.size > 0 && !newChannel.fallbackUnsub) {
-                void newChannel.fetchLatest(false);
-              }
-            }, 4_000);
+          for (const sub of newChannel.subscribers) {
+            sub.onError?.(err);
           }
         };
 
@@ -298,13 +301,12 @@ function createSharedSubscription<TApi, TData>(
 
             if (
               parsed.code === 'ADMIN_NOT_CONFIGURED' ||
-              parsed.code === 'API_UNAVAILABLE'
+              parsed.code === 'API_UNAVAILABLE' ||
+              response.status === 502 ||
+              response.status === 503 ||
+              response.status === 504
             ) {
-              newChannel.rtdbUnsub?.();
-              newChannel.rtdbUnsub = null;
-              if (!newChannel.fallbackUnsub) {
-                newChannel.fallbackUnsub = options.createFirestoreFallback();
-              }
+              switchToFirestoreFallback();
               return;
             }
 
@@ -508,6 +510,11 @@ export function createApiSignalSubscription<TApi, TData>(
       retryTimer = null;
     }
 
+    const switchToFirestoreFallback = () => {
+      stopApiListeners();
+      fallbackUnsub = options.createFirestoreFallback();
+    };
+
     const handleTransientError = (err: Error, elapsedMs: number) => {
       if (disposed) return;
       const canRetry =
@@ -515,8 +522,8 @@ export function createApiSignalSubscription<TApi, TData>(
         !hasData &&
         retryAttempts < MAX_TRANSIENT_RETRIES;
 
-      if (canRetry && elapsedMs < 4_500) {
-        const delayMs = 1_400 * (retryAttempts + 1);
+      if (canRetry && elapsedMs < 3_500) {
+        const delayMs = 900 * (retryAttempts + 1);
         retryAttempts += 1;
         retryTimer = window.setTimeout(() => {
           retryTimer = null;
@@ -527,17 +534,12 @@ export function createApiSignalSubscription<TApi, TData>(
         return;
       }
 
-      options.onError?.(err);
-
-      if (canRetry) {
-        retryAttempts += 1;
-        retryTimer = window.setTimeout(() => {
-          retryTimer = null;
-          if (!disposed && !fallbackUnsub) {
-            void fetchLatest(false);
-          }
-        }, 4_000);
+      if (!hasData) {
+        switchToFirestoreFallback();
+        return;
       }
+
+      options.onError?.(err);
     };
 
     const run = async () => {
@@ -583,10 +585,12 @@ export function createApiSignalSubscription<TApi, TData>(
 
         if (
           parsed.code === 'ADMIN_NOT_CONFIGURED' ||
-          parsed.code === 'API_UNAVAILABLE'
+          parsed.code === 'API_UNAVAILABLE' ||
+          response.status === 502 ||
+          response.status === 503 ||
+          response.status === 504
         ) {
-          stopApiListeners();
-          fallbackUnsub = options.createFirestoreFallback();
+          switchToFirestoreFallback();
           return;
         }
 

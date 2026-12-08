@@ -1,6 +1,6 @@
-import { useContext, useEffect, useId, useState } from 'react';
+import { memo, useId } from 'react';
 import { PROGRAMME_BRAND } from '../../constants/programme';
-import { AuthContext } from '../../context/authContext';
+import { useSmoothLoading } from '../../hooks/useSmoothLoading';
 import { Card } from './Card';
 
 export type LoaderSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
@@ -41,59 +41,25 @@ const CUBE_FACES: Array<{
   { faceClass: 'webdev-cube-bottom', diagonalPath: 'M 100 0 L 0 100' },
 ];
 
-function LogoFillPlane({
+const LogoFillPlane = memo(function LogoFillPlane({
   tone,
   compact,
-  percent,
 }: {
   tone: 'brand' | 'white';
   compact: boolean;
-  percent: number;
 }) {
-  const clamped = Math.max(0, Math.min(100, percent));
-  const coverHeight = 100 - clamped;
-
   return (
     <span className="relative block h-full w-full overflow-hidden rounded-[1px]">
       {!compact ? (
-        <>
-          <img
-            src={PROGRAMME_BRAND.logoSrc}
-            alt=""
-            width={28}
-            height={28}
-            decoding="async"
-            referrerPolicy="no-referrer"
-            className="block h-full w-full object-cover"
-          />
-          {coverHeight > 0 ? (
-            <svg
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              className="pointer-events-none absolute inset-0 h-full w-full"
-              aria-hidden="true"
-            >
-              <rect
-                x="0"
-                y="0"
-                width="100"
-                height={coverHeight}
-                fill={tone === 'white' ? '#1E3A8A' : '#0F172A'}
-                fillOpacity="0.72"
-              />
-              {coverHeight < 98 ? (
-                <line
-                  x1="0"
-                  y1={coverHeight}
-                  x2="100"
-                  y2={coverHeight}
-                  stroke={tone === 'white' ? '#FFFFFF' : '#60A5FA'}
-                  strokeWidth="6"
-                />
-              ) : null}
-            </svg>
-          ) : null}
-        </>
+        <img
+          src={PROGRAMME_BRAND.logoSrc}
+          alt=""
+          width={28}
+          height={28}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className="block h-full w-full object-cover"
+        />
       ) : (
         <span
           className={`webdev-fill-tide absolute inset-0 block ${
@@ -103,7 +69,7 @@ function LogoFillPlane({
       )}
     </span>
   );
-}
+});
 
 function HexPercentBar({
   size,
@@ -227,33 +193,14 @@ export function WebdevMarkLoader({
   const compact = size === 'xs';
   const showHexBar = !compact;
   const hasControlledProgress = typeof progress === 'number';
-  const [autoPercent, setAutoPercent] = useState(0);
-
-  useEffect(() => {
-    if (!showHexBar || hasControlledProgress) return undefined;
-
-    let rafId = 0;
-    let current = 0;
-    let lastTime = performance.now();
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.004, (now - lastTime) / 1000));
-      lastTime = now;
-      current += 78 * dt;
-      if (current > 100) {
-        current = 0;
-      }
-      setAutoPercent(Math.round(current));
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [showHexBar, hasControlledProgress]);
+  const { progress: localSmoothProgress } = useSmoothLoading(
+    showHexBar && !hasControlledProgress,
+    { maxWaitMs: 6_500 }
+  );
 
   const activePercent = hasControlledProgress
     ? Math.max(0, Math.min(100, Math.round(progress)))
-    : autoPercent;
+    : localSmoothProgress;
 
   const borderClass =
     tone === 'white'
@@ -276,11 +223,7 @@ export function WebdevMarkLoader({
                 className={`webdev-cube-face ${faceClass} ${borderClass}`}
               >
                 <span className="relative block h-full w-full">
-                  <LogoFillPlane
-                    tone={tone}
-                    compact={compact}
-                    percent={activePercent}
-                  />
+                  <LogoFillPlane tone={tone} compact={compact} />
                   <svg
                     viewBox="0 0 100 100"
                     preserveAspectRatio="none"
@@ -301,18 +244,10 @@ export function WebdevMarkLoader({
             {!compact ? (
               <>
                 <span className="webdev-cube-core-a border border-[#60A5FA]/70 bg-[#102A43]/35">
-                  <LogoFillPlane
-                    tone={tone}
-                    compact={false}
-                    percent={activePercent}
-                  />
+                  <LogoFillPlane tone={tone} compact={false} />
                 </span>
                 <span className="webdev-cube-core-b border border-[#60A5FA]/70 bg-[#102A43]/35">
-                  <LogoFillPlane
-                    tone={tone}
-                    compact={false}
-                    percent={activePercent}
-                  />
+                  <LogoFillPlane tone={tone} compact={false} />
                 </span>
               </>
             ) : null}
@@ -383,19 +318,15 @@ export function AppLoadingScreen({
   message?: string;
   progress?: number;
 }) {
-  const authCtx = useContext(AuthContext);
-  const resolvedProgress =
-    typeof progress === 'number' ? progress : authCtx?.loadingProgress;
-
   return (
     <div
       className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] px-4 text-center"
       role="status"
       aria-live="polite"
     >
-      <div className="animate-webdev-modal flex flex-col items-center rounded-2xl border border-[#E2E8F0] bg-white px-9 py-7 shadow-sm">
+      <div className="flex flex-col items-center rounded-2xl border border-[#E2E8F0] bg-white px-9 py-7 shadow-sm">
         <div className="py-1">
-          <WebdevMarkLoader size="xl" progress={resolvedProgress} />
+          <WebdevMarkLoader size="xl" progress={progress} />
         </div>
         <p className="font-display mt-3.5 text-lg font-bold tracking-tight text-[#102A43]">
           {PROGRAMME_BRAND.name}

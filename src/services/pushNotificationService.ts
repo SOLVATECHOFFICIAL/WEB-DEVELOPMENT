@@ -541,13 +541,28 @@ export async function requestDeviceNotificationPermission(): Promise<Notificatio
 }
 
 let syncExistingInFlight: Promise<void> | null = null;
+let lastPushTokenSyncUid = '';
+let lastPushTokenSyncAt = 0;
+const PUSH_TOKEN_SYNC_COOLDOWN_MS = 30_000;
 
 /**
  * Quietly refreshes an existing push subscription ONLY when the browser
  * permission is already 'granted' and the user enabled push alerts.
  * Never prompts the user automatically.
  */
-export async function syncExistingPushTokenIfGranted(): Promise<void> {
+export async function syncExistingPushTokenIfGranted(
+  force = false
+): Promise<void> {
+  const currentUid = auth?.currentUser?.uid || '';
+  if (
+    !force &&
+    currentUid &&
+    lastPushTokenSyncUid === currentUid &&
+    Date.now() - lastPushTokenSyncAt < PUSH_TOKEN_SYNC_COOLDOWN_MS
+  ) {
+    return;
+  }
+
   if (syncExistingInFlight) {
     return syncExistingInFlight;
   }
@@ -644,6 +659,8 @@ export async function syncExistingPushTokenIfGranted(): Promise<void> {
           // Ignore
         }
       }
+      lastPushTokenSyncUid = uid;
+      lastPushTokenSyncAt = Date.now();
     } catch {
       // Non-fatal background refresh
     }
@@ -731,7 +748,7 @@ export async function sendTestPushNotification(): Promise<{
     );
   }
 
-  await syncExistingPushTokenIfGranted().catch(() => undefined);
+  await syncExistingPushTokenIfGranted(true).catch(() => undefined);
 
   const idToken = await auth.currentUser.getIdToken(true);
   const response = await fetch('/api/notifications/test', {

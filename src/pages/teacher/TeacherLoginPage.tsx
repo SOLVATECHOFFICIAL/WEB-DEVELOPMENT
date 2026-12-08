@@ -30,7 +30,6 @@ export function TeacherLoginPage() {
     user,
     role,
     loading,
-    loadingProgress,
     firebaseConfigured,
     authError,
     refreshSession,
@@ -65,12 +64,7 @@ export function TeacherLoginPage() {
   }, []);
 
   if (loading) {
-    return (
-      <AppLoadingScreen
-        message="Opening your account..."
-        progress={loadingProgress}
-      />
-    );
+    return <AppLoadingScreen message="Opening your account..." />;
   }
 
   if (!submitting && user && role) {

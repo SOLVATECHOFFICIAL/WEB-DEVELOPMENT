@@ -380,10 +380,7 @@ export function DashboardLayout({
           tabIndex={-1}
           className="flex-1 min-w-0 w-full px-4 pt-5 pb-24 focus:outline-none sm:px-6 lg:px-8 lg:py-7"
         >
-          <div
-            key={location.pathname}
-            className="animate-webdev-page mx-auto w-full max-w-6xl space-y-6"
-          >
+          <div className="mx-auto w-full max-w-6xl space-y-6">
             {role === 'TEACHER_ADMIN' && maintenanceMode ? (
               <div
                 role="status"

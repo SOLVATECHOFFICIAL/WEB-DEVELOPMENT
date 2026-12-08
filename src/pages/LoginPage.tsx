@@ -39,7 +39,6 @@ export function LoginPage() {
     user,
     role,
     loading,
-    loadingProgress,
     firebaseConfigured,
     authError,
     signOutUser,
@@ -98,12 +97,7 @@ export function LoginPage() {
   }, []);
 
   if (loading) {
-    return (
-      <AppLoadingScreen
-        message="Opening your account..."
-        progress={loadingProgress}
-      />
-    );
+    return <AppLoadingScreen message="Opening your account..." />;
   }
 
   if (!submitting && !teacherModalOpen && user && role) {

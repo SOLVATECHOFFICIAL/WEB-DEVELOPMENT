@@ -20,12 +20,11 @@ import {
 
 export function TeacherSignupPage() {
   const navigate = useNavigate();
-  const { user, role, loading, loadingProgress, firebaseConfigured } =
-    useAuth();
+  const { user, role, loading, firebaseConfigured } = useAuth();
 
   const [checkingStatus, setCheckingStatus] = useState(true);
   const { showLoader: showStatusLoader, progress: statusProgress } =
-    useSmoothLoading(checkingStatus);
+    useSmoothLoading(checkingStatus, { maxWaitMs: 4_500 });
   const [signupStatus, setSignupStatus] = useState<TeacherSignupStatus>({
     teacherSignupEnabled: false,
     seatsFull: false,
@@ -54,12 +53,7 @@ export function TeacherSignupPage() {
   }, []);
 
   if (loading) {
-    return (
-      <AppLoadingScreen
-        message="Opening your account..."
-        progress={loadingProgress}
-      />
-    );
+    return <AppLoadingScreen message="Opening your account..." />;
   }
 
   if (user && role) {

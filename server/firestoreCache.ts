@@ -55,6 +55,10 @@ const studentProfileByUidCache = new Map<
   string,
   { exists: boolean; data: Record<string, unknown> | undefined; fetchedAt: number }
 >();
+const studentProfileByUidInFlight = new Map<
+  string,
+  Promise<{ exists: boolean; data: Record<string, unknown> | undefined }>
+>();
 
 let allTeachersCache: { items: Array<CachedDoc>; fetchedAt: number } | null =
   null;
@@ -84,6 +88,7 @@ const studentAttendanceCache = new Map<
   string,
   { items: Array<CachedDoc>; fetchedAt: number }
 >();
+const studentAttendanceInFlight = new Map<string, Promise<Array<CachedDoc>>>();
 
 let attendanceCodesCache: {
   items: Array<CachedDoc>;
@@ -100,6 +105,7 @@ const userNotificationsCache = new Map<
   string,
   { items: Array<CachedDoc>; fetchedAt: number }
 >();
+const userNotificationsInFlight = new Map<string, Promise<Array<CachedDoc>>>();
 
 const userFcmTokensCache = new Map<
   string,
@@ -194,6 +200,21 @@ export function getStaleTeacherProfileByUid(
 ): CachedDoc | null {
   if (!allTeachersCache) return null;
   return allTeachersCache.items.find((item) => item.id === uid) ?? null;
+}
+
+export function getStudentProfileCacheAgeMs(uid: string): number {
+  const now = Date.now();
+  const perUid = studentProfileByUidCache.get(uid);
+  if (perUid) {
+    return Math.max(0, now - perUid.fetchedAt);
+  }
+  if (allStudentsCache) {
+    const matched = allStudentsCache.items.find((item) => item.id === uid);
+    if (matched) {
+      return Math.max(0, now - allStudentsCache.fetchedAt);
+    }
+  }
+  return Number.POSITIVE_INFINITY;
 }
 
 function sortStudentProfileDocs(items: Array<CachedDoc>): Array<CachedDoc> {
@@ -852,40 +873,54 @@ export async function getCachedUserNotifications(
     return existing.items.slice(0, maxItems);
   }
 
-  try {
-    const snap = await withFirestoreTimeout(
-      db
-        .collection('notifications')
-        .where('userId', '==', uid)
-        .limit(120)
-        .get(),
-      8_000,
-      'notifications'
-    );
-
-    const items = snap.docs.map((docSnap) => ({
-      id: docSnap.id,
-      data: docSnap.data() as Record<string, unknown>,
-    }));
-
-    items.sort((a, b) => {
-      const ca = typeof a.data.createdAt === 'string' ? a.data.createdAt : '';
-      const cb = typeof b.data.createdAt === 'string' ? b.data.createdAt : '';
-      const tsA = Date.parse(ca) || 0;
-      const tsB = Date.parse(cb) || 0;
-      if (tsB !== tsA) return tsB - tsA;
-      return cb.localeCompare(ca);
-    });
-
-    const sliced = items.slice(0, maxItems);
-    userNotificationsCache.set(uid, { items: sliced, fetchedAt: Date.now() });
-    return sliced;
-  } catch (err) {
-    if (existing) {
-      return existing.items.slice(0, maxItems);
-    }
-    throw err;
+  const existingInFlight = userNotificationsInFlight.get(uid);
+  if (existingInFlight) {
+    const items = await existingInFlight;
+    return items.slice(0, maxItems);
   }
+
+  const fetchPromise = (async () => {
+    try {
+      const snap = await withFirestoreTimeout(
+        db
+          .collection('notifications')
+          .where('userId', '==', uid)
+          .limit(120)
+          .get(),
+        8_000,
+        'notifications'
+      );
+
+      const items = snap.docs.map((docSnap) => ({
+        id: docSnap.id,
+        data: docSnap.data() as Record<string, unknown>,
+      }));
+
+      items.sort((a, b) => {
+        const ca = typeof a.data.createdAt === 'string' ? a.data.createdAt : '';
+        const cb = typeof b.data.createdAt === 'string' ? b.data.createdAt : '';
+        const tsA = Date.parse(ca) || 0;
+        const tsB = Date.parse(cb) || 0;
+        if (tsB !== tsA) return tsB - tsA;
+        return cb.localeCompare(ca);
+      });
+
+      const sliced = items.slice(0, Math.max(maxItems, 120));
+      userNotificationsCache.set(uid, { items: sliced, fetchedAt: Date.now() });
+      return sliced;
+    } catch (err) {
+      if (existing) {
+        return existing.items;
+      }
+      throw err;
+    }
+  })().finally(() => {
+    userNotificationsInFlight.delete(uid);
+  });
+
+  userNotificationsInFlight.set(uid, fetchPromise);
+  const items = await fetchPromise;
+  return items.slice(0, maxItems);
 }
 
 export async function getCachedFcmTokensForUsers(
@@ -1060,26 +1095,38 @@ export async function getCachedStudentProfileByUid(
     return { exists: perUid.exists, data: perUid.data };
   }
 
-  try {
-    const snap = await withFirestoreTimeout(
-      db.collection('studentProfiles').doc(uid).get(),
-      7_000,
-      'studentProfileByUid'
-    );
-    const result = {
-      exists: snap.exists,
-      data: snap.exists ? (snap.data() as Record<string, unknown>) : undefined,
-      fetchedAt: Date.now(),
-    };
-    studentProfileByUidCache.set(uid, result);
-    return { exists: result.exists, data: result.data };
-  } catch (err) {
-    const stale = getStaleStudentProfileByUid(uid);
-    if (stale) {
-      return stale;
-    }
-    throw err;
+  const existingInFlight = studentProfileByUidInFlight.get(uid);
+  if (existingInFlight) {
+    return existingInFlight;
   }
+
+  const fetchPromise = (async () => {
+    try {
+      const snap = await withFirestoreTimeout(
+        db.collection('studentProfiles').doc(uid).get(),
+        7_000,
+        'studentProfileByUid'
+      );
+      const result = {
+        exists: snap.exists,
+        data: snap.exists ? (snap.data() as Record<string, unknown>) : undefined,
+        fetchedAt: Date.now(),
+      };
+      studentProfileByUidCache.set(uid, result);
+      return { exists: result.exists, data: result.data };
+    } catch (err) {
+      const stale = getStaleStudentProfileByUid(uid);
+      if (stale) {
+        return stale;
+      }
+      throw err;
+    }
+  })().finally(() => {
+    studentProfileByUidInFlight.delete(uid);
+  });
+
+  studentProfileByUidInFlight.set(uid, fetchPromise);
+  return fetchPromise;
 }
 
 export async function getCachedAllTeacherProfiles(
@@ -1351,41 +1398,55 @@ export async function getCachedStudentAttendance(
     return existing.items.slice(0, maxItems);
   }
 
-  try {
-    const snap = await withFirestoreTimeout(
-      db
-        .collection('attendance')
-        .where('studentUid', '==', uid)
-        .limit(Math.max(maxItems, 300))
-        .get(),
-      9_000,
-      'studentAttendance'
-    );
-
-    const items = snap.docs.map((docSnap) => ({
-      id: docSnap.id,
-      data: docSnap.data() as Record<string, unknown>,
-    }));
-    items.sort((a, b) => {
-      const keyA =
-        (typeof a.data.markedAt === 'string' && a.data.markedAt) ||
-        (typeof a.data.createdAt === 'string' && a.data.createdAt) ||
-        '';
-      const keyB =
-        (typeof b.data.markedAt === 'string' && b.data.markedAt) ||
-        (typeof b.data.createdAt === 'string' && b.data.createdAt) ||
-        '';
-      return keyB.localeCompare(keyA);
-    });
-
-    studentAttendanceCache.set(uid, { items, fetchedAt: Date.now() });
+  const existingInFlight = studentAttendanceInFlight.get(uid);
+  if (existingInFlight) {
+    const items = await existingInFlight;
     return items.slice(0, maxItems);
-  } catch (err) {
-    if (existing) {
-      return existing.items.slice(0, maxItems);
-    }
-    throw err;
   }
+
+  const fetchPromise = (async () => {
+    try {
+      const snap = await withFirestoreTimeout(
+        db
+          .collection('attendance')
+          .where('studentUid', '==', uid)
+          .limit(Math.max(maxItems, 300))
+          .get(),
+        9_000,
+        'studentAttendance'
+      );
+
+      const items = snap.docs.map((docSnap) => ({
+        id: docSnap.id,
+        data: docSnap.data() as Record<string, unknown>,
+      }));
+      items.sort((a, b) => {
+        const keyA =
+          (typeof a.data.markedAt === 'string' && a.data.markedAt) ||
+          (typeof a.data.createdAt === 'string' && a.data.createdAt) ||
+          '';
+        const keyB =
+          (typeof b.data.markedAt === 'string' && b.data.markedAt) ||
+          (typeof b.data.createdAt === 'string' && b.data.createdAt) ||
+          '';
+        return keyB.localeCompare(keyA);
+      });
+
+      studentAttendanceCache.set(uid, { items, fetchedAt: Date.now() });
+      return items;
+    } catch (err) {
+      if (existing) {
+        return existing.items;
+      }
+      throw err;
+    }
+  })().finally(() => {
+    studentAttendanceInFlight.delete(uid);
+  });
+
+  studentAttendanceInFlight.set(uid, fetchPromise);
+  const items = await fetchPromise;
+  return items.slice(0, maxItems);
 }
 
 export async function getRecordedStudentUidsForClass(

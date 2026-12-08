@@ -15,6 +15,7 @@ import {
   getCachedStudentProfileByUid,
   getStaleStudentProfileByUid,
   getStaleTeacherProfileByUid,
+  getStudentProfileCacheAgeMs,
   signalLiveDashboardField,
   upsertCachedStudentProfile,
 } from './firestoreCache.js';
@@ -105,17 +106,19 @@ async function verifyApprovedStudentOrTeacher(idToken: string): Promise<{
       return { uid: decoded.uid, isTeacher: false };
     }
 
-    // Re-check once with forceRefresh if stale cache missed a brand-new approval
-    const freshStudent = await getCachedStudentProfileByUid(
-      primary.db,
-      decoded.uid,
-      true
-    );
-    if (
-      freshStudent.exists &&
-      freshStudent.data?.accountStatus === 'APPROVED'
-    ) {
-      return { uid: decoded.uid, isTeacher: false };
+    // Re-check once with forceRefresh ONLY if the result came from an older cache entry (> 2s)
+    if (getStudentProfileCacheAgeMs(decoded.uid) > 2_000) {
+      const freshStudent = await getCachedStudentProfileByUid(
+        primary.db,
+        decoded.uid,
+        true
+      );
+      if (
+        freshStudent.exists &&
+        freshStudent.data?.accountStatus === 'APPROVED'
+      ) {
+        return { uid: decoded.uid, isTeacher: false };
+      }
     }
   } catch (err) {
     primaryDbError = err;
@@ -383,7 +386,7 @@ export async function handleGetAuthSession(idToken: string): Promise<{
   try {
     const userSnap = await Promise.race([
       primary.db.collection('users').doc(decoded.uid).get(),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6_000)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_500)),
     ]);
     if (userSnap && userSnap.exists && userSnap.data()?.role === 'REMOVED_TEACHER') {
       return {

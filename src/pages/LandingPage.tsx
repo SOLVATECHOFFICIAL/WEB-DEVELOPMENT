@@ -50,12 +50,7 @@ const STEPS = [
 ] as const;
 
 export function LandingPage() {
-  const {
-    user,
-    role,
-    loading: authLoading,
-    loadingProgress,
-  } = useAuth();
+  const { user, role, loading: authLoading } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
   const [heroImageError, setHeroImageError] = useState(false);
@@ -67,12 +62,7 @@ export function LandingPage() {
     Boolean(window.localStorage.getItem('webdev_saved_device_account_v1'));
 
   if (authLoading && hasCachedAccount) {
-    return (
-      <AppLoadingScreen
-        message="Opening your account..."
-        progress={loadingProgress}
-      />
-    );
+    return <AppLoadingScreen message="Opening your account..." />;
   }
 
   if (isSignedIn) {

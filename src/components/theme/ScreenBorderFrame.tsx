@@ -2,8 +2,8 @@ import { useTheme } from '../../context/themeContext';
 
 /**
  * Full-viewport screen-hugging animated border frame.
- * Cycles sharply through blue, green, red, and white every second with
- * a crisp moving luminous transparency sweep along the perimeter.
+ * Uses GPU-composited perimeter glints without full-screen opacity blink
+ * or heavy mask/drop-shadow repaints.
  */
 export function ScreenBorderFrame() {
   const { borderEnabled } = useTheme();
@@ -18,7 +18,18 @@ export function ScreenBorderFrame() {
       className="webdev-screen-border-frame pointer-events-none fixed inset-0 z-[99999]"
     >
       <div className="webdev-screen-border-ring" />
-      <div className="webdev-screen-border-sweep" />
+      <div className="webdev-screen-border-edge webdev-screen-border-edge-top">
+        <div className="webdev-screen-border-glint-x" />
+      </div>
+      <div className="webdev-screen-border-edge webdev-screen-border-edge-right">
+        <div className="webdev-screen-border-glint-y" />
+      </div>
+      <div className="webdev-screen-border-edge webdev-screen-border-edge-bottom">
+        <div className="webdev-screen-border-glint-x" />
+      </div>
+      <div className="webdev-screen-border-edge webdev-screen-border-edge-left">
+        <div className="webdev-screen-border-glint-y" />
+      </div>
     </div>
   );
 }

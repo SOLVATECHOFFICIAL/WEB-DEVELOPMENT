@@ -30,7 +30,7 @@ export function isTeacherAuthFlowActive(): boolean {
 async function fetchWithAbortTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = 10_000
+  timeoutMs = 5_000
 ): Promise<Response> {
   const controller = new AbortController();
   const timer =
@@ -53,7 +53,7 @@ async function fetchWithAbortTimeout(
 
 async function withPromiseTimeout<T>(
   promise: Promise<T>,
-  timeoutMs = 8_000,
+  timeoutMs = 5_000,
   label = 'operation'
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -163,7 +163,7 @@ export async function fetchTeacherSignupStatus(): Promise<TeacherSignupStatus> {
     const response = await fetchWithAbortTimeout(
       '/api/teacher/signup-status',
       {},
-      8_000
+      5_000
     );
     const parsed = await parseApiResponse<TeacherSignupStatus>(response);
     if (parsed.ok && parsed.data) {
@@ -188,7 +188,7 @@ export async function fetchTeacherSignupStatus(): Promise<TeacherSignupStatus> {
     try {
       const snap = await withPromiseTimeout(
         getDoc(doc(db, 'applicationSettings', 'programme')),
-        7_000,
+        5_000,
         'applicationSettings read'
       );
       if (snap.exists()) {
@@ -342,61 +342,64 @@ export interface TeacherAuthorizationStatus {
 }
 
 export async function verifyTeacherAuthorization(
-  firebaseUser: User
+  firebaseUser: User,
+  options?: { skipApi?: boolean }
 ): Promise<TeacherAuthorizationStatus> {
   if (!firebaseUser.emailVerified) {
     return { authorized: false, canManageTeachers: false };
   }
 
-  try {
-    const idToken = await withPromiseTimeout(
-      firebaseUser.getIdToken(true),
-      7_000,
-      'getIdToken'
-    );
-    const response = await fetchWithAbortTimeout(
-      '/api/auth/verify-teacher',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-          'Content-Type': 'application/json',
+  if (!options?.skipApi) {
+    try {
+      const idToken = await withPromiseTimeout(
+        firebaseUser.getIdToken(true),
+        4_500,
+        'getIdToken'
+      );
+      const response = await fetchWithAbortTimeout(
+        '/api/auth/verify-teacher',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json',
+          },
         },
-      },
-      10_000
-    );
+        5_000
+      );
 
-    const parsed = await parseApiResponse<{
-      authorized?: boolean;
-      provisioned?: boolean;
-      canManageTeachers?: boolean;
-      role?: string;
-    }>(response);
+      const parsed = await parseApiResponse<{
+        authorized?: boolean;
+        provisioned?: boolean;
+        canManageTeachers?: boolean;
+        role?: string;
+      }>(response);
 
-    if (parsed.ok && parsed.data) {
-      const authorized =
-        parsed.data.authorized === true &&
-        parsed.data.provisioned === true &&
-        parsed.data.role === 'TEACHER_ADMIN';
-      return {
-        authorized,
-        canManageTeachers: authorized && parsed.data.canManageTeachers === true,
-      };
+      if (parsed.ok && parsed.data) {
+        const authorized =
+          parsed.data.authorized === true &&
+          parsed.data.provisioned === true &&
+          parsed.data.role === 'TEACHER_ADMIN';
+        return {
+          authorized,
+          canManageTeachers: authorized && parsed.data.canManageTeachers === true,
+        };
+      }
+
+      reportRuntimeIssue(
+        'verify-teacher-api',
+        'api',
+        'POST /api/auth/verify-teacher failed',
+        parsed.error || `HTTP ${parsed.status}`
+      );
+    } catch (err) {
+      reportRuntimeIssue(
+        'verify-teacher-api',
+        'api',
+        'POST /api/auth/verify-teacher request failed',
+        err
+      );
     }
-
-    reportRuntimeIssue(
-      'verify-teacher-api',
-      'api',
-      'POST /api/auth/verify-teacher failed',
-      parsed.error || `HTTP ${parsed.status}`
-    );
-  } catch (err) {
-    reportRuntimeIssue(
-      'verify-teacher-api',
-      'api',
-      'POST /api/auth/verify-teacher request failed',
-      err
-    );
   }
 
   if (db && firebaseUser.email) {
@@ -407,7 +410,7 @@ export async function verifyTeacherAuthorization(
           getDoc(doc(db, 'authorizedTeachers', email)),
           getDoc(doc(db, 'teacherProfiles', firebaseUser.uid)),
         ]),
-        8_000,
+        5_000,
         'teacher verification Firestore fallback'
       );
       if (
@@ -451,7 +454,7 @@ async function syncStudentVerificationState(
   try {
     const [userSnap, studentSnap] = await withPromiseTimeout(
       Promise.all([getDoc(userRef), getDoc(studentRef)]),
-      8_000,
+      5_000,
       'student profile verification read'
     );
 
@@ -529,10 +532,11 @@ export async function resolveAccountState(
   firebaseUser: User,
   forceTokenRefresh = false
 ): Promise<ResolvedAccountState> {
+  let apiBackendUnavailable = false;
   try {
     let idToken = await withPromiseTimeout(
       firebaseUser.getIdToken(forceTokenRefresh),
-      7_000,
+      4_500,
       'getIdToken'
     );
     let response = await fetchWithAbortTimeout(
@@ -544,13 +548,13 @@ export async function resolveAccountState(
         },
         cache: 'no-store',
       },
-      10_000
+      5_000
     );
 
     if (response.status === 401) {
       idToken = await withPromiseTimeout(
         firebaseUser.getIdToken(true),
-        7_000,
+        4_500,
         'getIdToken refresh'
       );
       response = await fetchWithAbortTimeout(
@@ -562,7 +566,7 @@ export async function resolveAccountState(
           },
           cache: 'no-store',
         },
-        10_000
+        5_000
       );
     }
 
@@ -584,7 +588,7 @@ export async function resolveAccountState(
     ) {
       idToken = await withPromiseTimeout(
         firebaseUser.getIdToken(true),
-        7_000,
+        4_500,
         'getIdToken verification sync'
       );
       const syncedResponse = await fetchWithAbortTimeout(
@@ -596,7 +600,7 @@ export async function resolveAccountState(
           },
           cache: 'no-store',
         },
-        10_000
+        5_000
       );
       const syncedParsed = await parseApiResponse<{
         role?: 'TEACHER_ADMIN' | 'STUDENT' | 'NONE';
@@ -638,11 +642,22 @@ export async function resolveAccountState(
         statusReason: parsed.data.statusReason || undefined,
       };
     }
+
+    if (
+      parsed.code === 'API_UNAVAILABLE' ||
+      parsed.code === 'ADMIN_NOT_CONFIGURED' ||
+      response.status >= 500
+    ) {
+      apiBackendUnavailable = true;
+    }
   } catch {
-    // Fall back to direct verification below
+    // Fall back directly to Firestore verification below
+    apiBackendUnavailable = true;
   }
 
-  const teacherAuth = await verifyTeacherAuthorization(firebaseUser);
+  const teacherAuth = await verifyTeacherAuthorization(firebaseUser, {
+    skipApi: apiBackendUnavailable,
+  });
   if (teacherAuth.authorized) {
     return {
       role: 'TEACHER_ADMIN',

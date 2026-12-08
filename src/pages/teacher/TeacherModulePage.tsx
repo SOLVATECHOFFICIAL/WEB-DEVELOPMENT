@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
@@ -17,7 +17,6 @@ import {
 import {
   subscribeForegroundPushMessages,
   subscribeServiceWorkerNavigation,
-  syncExistingPushTokenIfGranted,
 } from '../../services/pushNotificationService';
 import { subscribeToUnreadNotificationCount } from '../../services/realtimeService';
 import { subscribeToProgrammeClasses } from '../../services/studentService';
@@ -40,6 +39,7 @@ import type {
   StudentProfile,
 } from '../../types/programme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
+import { TeacherOverviewSection } from './TeacherOverviewSection';
 
 const TeacherAnnouncementsSection = lazy(() =>
   import('./TeacherAnnouncementsSection').then((m) => ({
@@ -59,11 +59,6 @@ const TeacherClassesSection = lazy(() =>
 const TeacherNotificationsSection = lazy(() =>
   import('./TeacherNotificationsSection').then((m) => ({
     default: m.TeacherNotificationsSection,
-  }))
-);
-const TeacherOverviewSection = lazy(() =>
-  import('./TeacherOverviewSection').then((m) => ({
-    default: m.TeacherOverviewSection,
   }))
 );
 const TeacherParticipantsPanel = lazy(() =>
@@ -143,10 +138,32 @@ let cachedTeacherSignupStatus: {
   fetchedAt: number;
 } | null = null;
 
-export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
+function resolveTeacherSectionFromPath(
+  pathname: string
+): TeacherSectionKey | null {
+  const normalized = pathname.replace(/\/+$/, '') || '/teacher';
+  if (normalized === '/teacher') return 'overview';
+  if (normalized === '/teacher/participants') return 'participants';
+  if (normalized === '/teacher/classes') return 'classes';
+  if (normalized === '/teacher/attendance') return 'attendance';
+  if (normalized === '/teacher/announcements') return 'announcements';
+  if (normalized === '/teacher/notifications') return 'notifications';
+  if (normalized === '/teacher/reports') return 'reports';
+  if (normalized === '/teacher/settings') return 'settings';
+  return null;
+}
+
+export function TeacherModulePage({
+  section: explicitSection,
+}: {
+  section?: TeacherSectionKey;
+} = {}) {
   const { user, canManageTeachers } = useAuth();
+  const location = useLocation();
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const routeSection = resolveTeacherSectionFromPath(location.pathname);
+  const section: TeacherSectionKey = explicitSection ?? routeSection ?? 'overview';
   const meta = TEACHER_SECTION_META[section];
 
   const [profiles, setProfiles] = useState<StudentProfile[]>([]);
@@ -203,18 +220,19 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
                 ? profilesLoaded
                 : profilesLoaded || classesLoaded || attendanceLoaded;
 
-  const isBusyLoading = Boolean(user) && !initialWaitExpired && !activeSectionReady;
+  const activeUid = user?.uid ?? null;
+  const isBusyLoading = Boolean(activeUid) && !initialWaitExpired && !activeSectionReady;
   const { showLoader, progress } = useSmoothLoading(isBusyLoading, {
-    maxWaitMs: 8_000,
+    maxWaitMs: 4_500,
   });
 
   useEffect(() => {
-    if (!user) return undefined;
+    if (!activeUid) return undefined;
 
     let active = true;
     const waitCapTimer = window.setTimeout(() => {
       if (active) setInitialWaitExpired(true);
-    }, 6_000);
+    }, 3_500);
 
     const handleSyncError = (error: Error) => {
       reportRuntimeIssue(
@@ -234,7 +252,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       (data) => {
         if (!active) return;
         // Teachers must never appear in the student participant list
-        setProfiles(data.filter((item) => item.uid !== user.uid));
+        setProfiles(data.filter((item) => item.uid !== activeUid));
         setProfilesLoaded(true);
         setSyncError(null);
         setRetryingSync(false);
@@ -314,7 +332,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
     );
 
     const unsubNotifications = subscribeToTeacherNotifications(
-      user.uid,
+      activeUid,
       (data) => {
         if (!active) return;
         setNotifications(data);
@@ -327,7 +345,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
     );
 
     const unsubRtdbUnread = subscribeToUnreadNotificationCount(
-      user.uid,
+      activeUid,
       (count) => {
         if (active) setRtdbUnreadCount(count);
       }
@@ -345,7 +363,14 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       navigate(route);
     });
 
-    void syncExistingPushTokenIfGranted().catch(() => undefined);
+    const prefetchTimer = window.setTimeout(() => {
+      void import('./TeacherParticipantsPanel').catch(() => undefined);
+      void import('./TeacherClassesSection').catch(() => undefined);
+      void import('./TeacherAttendanceSection').catch(() => undefined);
+      void import('./TeacherAnnouncementsSection').catch(() => undefined);
+      void import('./TeacherNotificationsSection').catch(() => undefined);
+      void import('./TeacherSettingsPanel').catch(() => undefined);
+    }, 150);
 
     if (canManageTeachers) {
       const now = Date.now();
@@ -379,22 +404,28 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       }
     }
 
+    let absenceSyncTimer: number | null = null;
     const nowMs = Date.now();
     if (nowMs - lastClosedAbsenceSyncAt >= CLOSED_ABSENCE_SYNC_COOLDOWN_MS) {
       lastClosedAbsenceSyncAt = nowMs;
-      void syncClosedClassAbsences().catch((err) => {
-        lastClosedAbsenceSyncAt = 0;
-        reportRuntimeIssue(
-          'sync-closed-absences',
-          'runtime',
-          'syncClosedClassAbsences failed',
-          err
-        );
-      });
+      absenceSyncTimer = window.setTimeout(() => {
+        if (!active) return;
+        void syncClosedClassAbsences().catch((err) => {
+          lastClosedAbsenceSyncAt = 0;
+          reportRuntimeIssue(
+            'sync-closed-absences',
+            'runtime',
+            'syncClosedClassAbsences failed',
+            err
+          );
+        });
+      }, 1_500);
     }
 
     return () => {
       active = false;
+      window.clearTimeout(prefetchTimer);
+      if (absenceSyncTimer !== null) window.clearTimeout(absenceSyncTimer);
       window.clearTimeout(waitCapTimer);
       unsubProfiles();
       unsubClasses();
@@ -408,7 +439,7 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
       unsubForegroundPush();
       unsubSwNav();
     };
-  }, [user, canManageTeachers, navigate, showToast]);
+  }, [activeUid, canManageTeachers, navigate, showToast]);
 
   const handleRetrySync = () => {
     setSyncError(null);
@@ -422,6 +453,10 @@ export function TeacherModulePage({ section }: { section: TeacherSectionKey }) {
   const unreadCount = notificationsLoaded
     ? firestoreUnreadCount
     : (rtdbUnreadCount ?? firestoreUnreadCount);
+
+  if (!explicitSection && routeSection === null) {
+    return <Navigate to="/teacher" replace />;
+  }
 
   return (
     <DashboardLayout

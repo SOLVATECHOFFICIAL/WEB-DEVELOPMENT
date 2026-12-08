@@ -37,25 +37,18 @@ const ABOUT_CARDS = [
 ] as const;
 
 export function AboutPage() {
-  const {
-    user,
-    role,
-    loading: authLoading,
-    loadingProgress,
-  } = useAuth();
+  const { user, role, loading: authLoading } = useAuth();
   const { loading: regStatusLoading, registrationOpen } =
     useRegistrationStatus();
 
   const isSignedIn = !authLoading && Boolean(user && role);
   const dashboardPath = role === 'TEACHER_ADMIN' ? '/teacher' : '/student';
+  const hasCachedAccount =
+    typeof window !== 'undefined' &&
+    Boolean(window.localStorage.getItem('webdev_saved_device_account_v1'));
 
-  if (authLoading) {
-    return (
-      <AppLoadingScreen
-        message="Opening your account..."
-        progress={loadingProgress}
-      />
-    );
+  if (authLoading && hasCachedAccount) {
+    return <AppLoadingScreen message="Opening your account..." />;
   }
 
   if (isSignedIn) {

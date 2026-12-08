@@ -109,6 +109,7 @@ function sendRouteError(res: express.Response, error: unknown) {
 export function createApiApp(): express.Express {
   const app = express();
   const jsonParser = express.json();
+  const serverStartedAtMs = Date.now();
 
   app.use((req, res, next) => {
     if (Buffer.isBuffer(req.body)) {
@@ -235,7 +236,9 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/time', (_req, res) => {
-    void runBackgroundClassMaintenance(false).catch(() => undefined);
+    if (Date.now() - serverStartedAtMs >= 8_000) {
+      void runBackgroundClassMaintenance(false).catch(() => undefined);
+    }
     const serverTimeMs = Date.now();
     const lagos = getLagosNow(serverTimeMs);
     res.status(200).json({

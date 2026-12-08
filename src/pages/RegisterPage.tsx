@@ -142,13 +142,12 @@ export function RegisterPage() {
     user,
     role,
     loading: authLoading,
-    loadingProgress,
     refreshSession,
   } = useAuth();
 
   const { loading: checkingStatus, registrationOpen } = useRegistrationStatus();
   const { showLoader: showStatusLoader, progress: statusProgress } =
-    useSmoothLoading(checkingStatus);
+    useSmoothLoading(checkingStatus, { maxWaitMs: 4_500 });
   const [activeStep, setActiveStep] = useState<1 | 2 | 3>(1);
 
   const [values, setValues] = useState<RegistrationFormValues>(INITIAL_VALUES);
@@ -322,12 +321,7 @@ export function RegisterPage() {
   };
 
   if (authLoading) {
-    return (
-      <AppLoadingScreen
-        message="Opening your account..."
-        progress={loadingProgress}
-      />
-    );
+    return <AppLoadingScreen message="Opening your account..." />;
   }
 
   if (!submitting && user && role) {

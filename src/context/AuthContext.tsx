@@ -19,7 +19,6 @@ import {
 import { subscribeToStudentProfile } from '../services/studentService';
 import type { StudentAccountStatus, UserRole } from '../types/programme';
 import { getReadableAuthError } from '../utils/firebaseErrors';
-import { useSmoothLoading } from '../hooks/useSmoothLoading';
 import { AuthContext, type AuthContextValue } from './authContext';
 
 const DEVICE_ACCOUNT_STORAGE_KEY = 'webdev_saved_device_account_v1';
@@ -93,10 +92,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [studentStatus, setStudentStatus] = useState<StudentAccountStatus | null>(null);
   const [studentId, setStudentId] = useState<string | undefined>(undefined);
   const [statusReason, setStatusReason] = useState<string | undefined>(undefined);
-  const [rawLoading, setRawLoading] = useState<boolean>(isFirebaseReady);
+  const [loading, setLoading] = useState<boolean>(isFirebaseReady);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authRevision, setAuthRevision] = useState<number>(0);
-  const { showLoader: loading, progress: loadingProgress } = useSmoothLoading(rawLoading);
 
   const syncUserState = useCallback(async (firebaseUser: User | null) => {
     setAuthError(null);
@@ -111,7 +109,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentId(undefined);
       setStatusReason(undefined);
       setAuthRevision((v) => v + 1);
-      setRawLoading(false);
+      setLoading(false);
       return;
     }
 
@@ -124,7 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setStudentId(cached.studentId);
       setStatusReason(cached.statusReason);
       setAuthRevision((v) => v + 1);
-      setRawLoading(false);
+      setLoading(false);
     }
 
     let activeUser = firebaseUser;
@@ -142,18 +140,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    const shouldForceRefreshToken =
+      cached?.studentStatus === 'EMAIL_VERIFICATION_PENDING' &&
+      Boolean(activeUser.emailVerified);
+
     try {
       const resolved = await resolveAccountState(
         activeUser,
-        Boolean(activeUser.emailVerified)
+        shouldForceRefreshToken
       );
+      const changed =
+        !cached ||
+        cached.role !== resolved.role ||
+        Boolean(cached.canManageTeachers) !== Boolean(resolved.canManageTeachers) ||
+        cached.studentStatus !== resolved.studentStatus ||
+        (cached.studentId || undefined) !== (resolved.studentId || undefined) ||
+        (cached.statusReason || undefined) !== (resolved.statusReason || undefined);
+
       setUser(activeUser);
       setRole(resolved.role);
       setCanManageTeachers(resolved.canManageTeachers);
       setStudentStatus(resolved.studentStatus);
       setStudentId(resolved.studentId);
       setStatusReason(resolved.statusReason);
-      setAuthRevision((v) => v + 1);
+      if (changed) {
+        setAuthRevision((v) => v + 1);
+      }
       writeSavedDeviceAccount({
         uid: activeUser.uid,
         email: activeUser.email || '',
@@ -191,7 +203,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthError(getReadableAuthError(error));
       }
     } finally {
-      setRawLoading(false);
+      setLoading(false);
     }
   }, []);
 
@@ -210,7 +222,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       (error) => {
         setAuthError(getReadableAuthError(error));
-        setRawLoading(false);
+        setLoading(false);
       }
     );
 
@@ -223,11 +235,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void syncExistingPushTokenIfGranted().catch(() => undefined);
   }, [user?.uid, user?.emailVerified]);
 
+  const activeUid = user?.uid ?? null;
+  const activeEmail = user?.email ?? '';
+
   useEffect(() => {
-    if (!user || role !== 'STUDENT') return;
+    if (!activeUid || role !== 'STUDENT') return;
 
     const unsubscribe = subscribeToStudentProfile(
-      user.uid,
+      activeUid,
       (profile) => {
         if (!profile) return;
         const nextStatus =
@@ -251,11 +266,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setStatusReason(nextReason);
 
         writeSavedDeviceAccount({
-          uid: user.uid,
-          email: user.email || '',
+          uid: activeUid,
+          email: activeEmail,
           role: 'STUDENT',
           studentStatus:
-            nextStatus ?? readSavedDeviceAccount(user.uid)?.studentStatus ?? null,
+            nextStatus ?? readSavedDeviceAccount(activeUid)?.studentStatus ?? null,
           studentId: nextStudentId,
           statusReason: nextReason,
           savedAt: new Date().toISOString(),
@@ -265,14 +280,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         reportRuntimeIssue(
           'auth-student-profile-listener',
           'runtime',
-          `Student profile sync error for ${user.uid}`,
+          `Student profile sync error for ${activeUid}`,
           err
         );
       }
     );
 
     return () => unsubscribe();
-  }, [user, role]);
+  }, [activeUid, activeEmail, role]);
 
   const refreshSession = useCallback(async () => {
     if (!auth || !auth.currentUser) return;
@@ -382,15 +397,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return task;
   }, []);
 
-  const value = useMemo<AuthContextValue>(
-    () => ({
+  const value = useMemo<AuthContextValue>(() => {
+    void authRevision;
+    return {
       user,
       role,
       studentStatus,
       studentId,
       statusReason,
       loading,
-      loadingProgress,
       firebaseConfigured,
       authError,
       isTeacher: role === 'TEACHER_ADMIN',
@@ -398,23 +413,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       canManageTeachers: role === 'TEACHER_ADMIN' && canManageTeachers,
       refreshSession,
       signOutUser,
-    }),
-    [
-      user,
-      authRevision,
-      role,
-      canManageTeachers,
-      studentStatus,
-      studentId,
-      statusReason,
-      loading,
-      loadingProgress,
-      firebaseConfigured,
-      authError,
-      refreshSession,
-      signOutUser,
-    ]
-  );
+    };
+  }, [
+    user,
+    authRevision,
+    role,
+    canManageTeachers,
+    studentStatus,
+    studentId,
+    statusReason,
+    loading,
+    firebaseConfigured,
+    authError,
+    refreshSession,
+    signOutUser,
+  ]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

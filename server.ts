@@ -216,8 +216,10 @@ async function startServer() {
     console.log(`WEBDEV server listening on http://${HOST}:${PORT}`);
   });
 
-  // Background processor for timed class reminders, attendance window alerts, and auto-absent finalization
-  void runBackgroundClassMaintenance(false).catch(() => undefined);
+  // Defer initial background maintenance slightly so Render cold-start user requests get full CPU/Firestore bandwidth first
+  setTimeout(() => {
+    void runBackgroundClassMaintenance(false).catch(() => undefined);
+  }, 8_000);
   setInterval(() => {
     void runBackgroundClassMaintenance(false).catch(() => undefined);
   }, 25_000);

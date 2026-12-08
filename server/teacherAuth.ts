@@ -18,7 +18,7 @@ export const BOOTSTRAP_TEACHER_EMAIL =
   GITHUB_REPO_SERVER_CONFIG.AUTHORIZED_TEACHER_EMAILS;
 
 const syncedRtdbTeacherUids = new Set<string>();
-const TOKEN_CACHE_MAX_TTL_MS = 15_000;
+const TOKEN_CACHE_MAX_TTL_MS = 60_000;
 const TOKEN_CACHE_MAX_ENTRIES = 500;
 
 export interface VerifiedFirebaseUser {
@@ -330,12 +330,13 @@ export async function verifyTeacherFromIdToken(
   if (authorized && !syncedRtdbTeacherUids.has(user.uid)) {
     const admin = getAdminServices();
     if (admin) {
-      try {
-        await admin.rtdb.ref(`authorizedTeachers/${user.uid}`).set(true);
-        syncedRtdbTeacherUids.add(user.uid);
-      } catch {
-        // Non-fatal if RTDB is temporarily unreachable
-      }
+      void admin.rtdb
+        .ref(`authorizedTeachers/${user.uid}`)
+        .set(true)
+        .then(() => {
+          syncedRtdbTeacherUids.add(user.uid);
+        })
+        .catch(() => undefined);
     }
   }
 

@@ -53,6 +53,11 @@ export async function parseApiResponse<T>(
       errorMessage?: unknown;
       code?: unknown;
     };
+    const isGatewayStatus =
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504;
+
     if (typeof body.errorMessage === 'string' && !body.error) {
       console.warn('[WEBDEV API Error]', response.status, body.errorMessage);
       return {
@@ -60,7 +65,7 @@ export async function parseApiResponse<T>(
         status: response.status,
         isJson: true,
         data: null,
-        code: typeof body.code === 'string' ? body.code : `HTTP_${response.status}`,
+        code: typeof body.code === 'string' ? body.code : 'API_UNAVAILABLE',
         error: `HTTP ${response.status}: ${body.errorMessage}`,
       };
     }
@@ -72,12 +77,19 @@ export async function parseApiResponse<T>(
           ? body.message
           : `HTTP ${response.status} ${response.statusText || 'API error'}`;
 
+    const resolvedCode =
+      typeof body.code === 'string'
+        ? body.code
+        : isGatewayStatus && typeof body.error !== 'string'
+          ? 'API_UNAVAILABLE'
+          : `HTTP_${response.status}`;
+
     return {
       ok: false,
       status: response.status,
       isJson: true,
       data: null,
-      code: typeof body.code === 'string' ? body.code : `HTTP_${response.status}`,
+      code: resolvedCode,
       error: message,
     };
   }

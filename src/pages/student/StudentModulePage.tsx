@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { Lock, LogOut, MailCheck, RefreshCw } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { FirebaseConfigNotice } from '../../components/common/FirebaseConfigNotice';
@@ -19,7 +19,6 @@ import { reportRuntimeIssue } from '../../services/diagnosticsService';
 import {
   subscribeForegroundPushMessages,
   subscribeServiceWorkerNavigation,
-  syncExistingPushTokenIfGranted,
 } from '../../services/pushNotificationService';
 import {
   subscribeToLiveClassState,
@@ -42,6 +41,7 @@ import type {
   StudentProfile,
 } from '../../types/programme';
 import { getReadableAuthError } from '../../utils/firebaseErrors';
+import { StudentHomeSection } from './StudentHomeSection';
 
 const StudentAnnouncementsSection = lazy(() =>
   import('./StudentAnnouncementsSection').then((m) => ({
@@ -56,11 +56,6 @@ const StudentAttendanceSection = lazy(() =>
 const StudentClassesSection = lazy(() =>
   import('./StudentClassesSection').then((m) => ({
     default: m.StudentClassesSection,
-  }))
-);
-const StudentHomeSection = lazy(() =>
-  import('./StudentHomeSection').then((m) => ({
-    default: m.StudentHomeSection,
   }))
 );
 const StudentNotificationsSection = lazy(() =>
@@ -115,7 +110,26 @@ const STUDENT_SECTION_META: Record<
   },
 };
 
-export function StudentModulePage({ section }: { section: StudentSectionKey }) {
+function resolveStudentSectionFromPath(
+  pathname: string
+): StudentSectionKey | null {
+  const normalized = pathname.replace(/\/+$/, '') || '/student';
+  if (normalized === '/student') return 'overview';
+  if (normalized === '/student/classes') return 'classes';
+  if (normalized === '/student/attendance') return 'attendance';
+  if (normalized === '/student/announcements') return 'announcements';
+  if (normalized === '/student/notifications') return 'notifications';
+  if (normalized === '/student/profile' || normalized === '/student/settings') {
+    return 'profile';
+  }
+  return null;
+}
+
+export function StudentModulePage({
+  section: explicitSection,
+}: {
+  section?: StudentSectionKey;
+} = {}) {
   const {
     user,
     studentStatus,
@@ -124,8 +138,11 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     refreshSession,
     signOutUser,
   } = useAuth();
+  const location = useLocation();
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const routeSection = resolveStudentSectionFromPath(location.pathname);
+  const section: StudentSectionKey = explicitSection ?? routeSection ?? 'overview';
   const meta = STUDENT_SECTION_META[section];
 
   const [profile, setProfile] = useState<StudentProfile | null>(null);
@@ -152,6 +169,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     message: string;
   } | null>(null);
 
+  const activeUid = user?.uid ?? null;
   const emailVerified = Boolean(user?.emailVerified);
   const rawProfileOrSessionStatus =
     profile?.accountStatus &&
@@ -181,17 +199,17 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
               ? profileLoaded
               : profileLoaded || classesLoaded || attendanceLoaded;
 
-  const isBusyLoading = Boolean(user) && !initialWaitExpired && !sectionReady;
+  const isBusyLoading = Boolean(activeUid) && !initialWaitExpired && !sectionReady;
   const { showLoader: showProfileLoader, progress: profileProgress } =
-    useSmoothLoading(isBusyLoading, { maxWaitMs: 7_500 });
+    useSmoothLoading(isBusyLoading, { maxWaitMs: 4_500 });
 
   useEffect(() => {
-    if (!user) return;
+    if (!activeUid) return;
 
     let active = true;
     const waitCapTimer = window.setTimeout(() => {
       if (active) setInitialWaitExpired(true);
-    }, 5_500);
+    }, 3_500);
 
     const handleSyncError = (err: Error) => {
       reportRuntimeIssue(
@@ -208,7 +226,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
     };
 
     const unsubProfile = subscribeToStudentProfile(
-      user.uid,
+      activeUid,
       (data) => {
         if (!active) return;
         setProfile(data);
@@ -222,9 +240,9 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       }
     );
 
-    const unsubNotifications = user.emailVerified
+    const unsubNotifications = emailVerified
       ? subscribeToStudentNotifications(
-          user.uid,
+          activeUid,
           (items) => {
             if (!active) return;
             setNotifications(items);
@@ -241,7 +259,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
         })();
 
     const unsubRtdbUnread = subscribeToUnreadNotificationCount(
-      user.uid,
+      activeUid,
       (count) => {
         if (active) setRtdbUnreadCount(count);
       }
@@ -259,12 +277,16 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       navigate(route);
     });
 
-    if (user.emailVerified) {
-      void syncExistingPushTokenIfGranted().catch(() => undefined);
-    }
+    const prefetchTimer = window.setTimeout(() => {
+      void import('./StudentClassesSection').catch(() => undefined);
+      void import('./StudentAnnouncementsSection').catch(() => undefined);
+      void import('./StudentNotificationsSection').catch(() => undefined);
+      void import('./StudentProfileSection').catch(() => undefined);
+    }, 150);
 
     return () => {
       active = false;
+      window.clearTimeout(prefetchTimer);
       window.clearTimeout(waitCapTimer);
       unsubProfile();
       unsubNotifications();
@@ -272,10 +294,10 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       unsubForegroundPush();
       unsubSwNav();
     };
-  }, [user, user?.emailVerified, navigate, showToast]);
+  }, [activeUid, emailVerified, navigate, showToast]);
 
   useEffect(() => {
-    if (!user || !isApproved) {
+    if (!activeUid || !isApproved) {
       return undefined;
     }
 
@@ -308,7 +330,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       }
     );
     const unsubAttendance = subscribeToStudentAttendance(
-      user.uid,
+      activeUid,
       (data) => {
         if (!active) return;
         setAttendance(data);
@@ -341,7 +363,7 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       unsubAnnouncements();
       unsubLiveClass();
     };
-  }, [user, isApproved]);
+  }, [activeUid, isApproved]);
 
   const handleRetrySync = () => {
     setSyncError(null);
@@ -445,6 +467,10 @@ export function StudentModulePage({ section }: { section: StudentSectionKey }) {
       description: 'Contact a programme instructor to restore access.',
     };
   })();
+
+  if (!explicitSection && routeSection === null) {
+    return <Navigate to="/student" replace />;
+  }
 
   return (
     <DashboardLayout
